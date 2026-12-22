@@ -47,7 +47,7 @@ import { createActiveGoal, parseActiveGoal, type ActiveGoal, type ActivePlan } f
 import type { HostToolDefinition, HostUriSchemeDefinition, RpcAvailableSlashCommand, ScheduledPromptInfo, SessionStatsInfo, SlowModeScope, TodoPhase, UsageLimitState } from "@/lib/pi-types";
 import { isRecord } from "@/lib/type-guards";
 import { subscribeSessionsChanged } from "@/lib/session-change-bus";
-import { dropCachedContext, getCachedContext, handlePasswordRequired, putCachedContext } from "@/lib/session-cache";
+import { dropCachedContext, getCachedContext, handlePasswordRequired, scheduleCachedContext } from "@/lib/session-cache";
 import { EVENT_STREAM_CLOSED, EVENT_STREAM_OPEN, addToOutbox, dropFromOutbox, newOutboxId, openEventStream, reconcileOutbox, subscribeOutbox, type EventStream, type LocalOutboxEntry } from "@/lib/event-stream";
 import { createSessionCatchUp, type SessionCatchUp, type SessionLiveFields } from "./useAgentSession-sync";
 import type { SessionLiveSnapshot } from "@/lib/session-sync";
@@ -229,6 +229,9 @@ function currentRunAssistant(context: SessionData["context"], previousEntryIds: 
 /** What a chat screen shows: the server's answer, this browser's saved copy while the server answers, or that copy kept read-only after the server could not be reached. */
 export type SessionCacheState = "live" | "cached" | "stale";
 
+/** How long the first load may take while a saved view is on screen before that view is kept read-only. */
+const CACHED_LOAD_TIMEOUT_MS = 15_000;
+
 export interface UseAgentSessionOptions {
   session: SessionInfo | null;
   newSessionCwd: string | null;
@@ -249,6 +252,10 @@ export interface UseAgentSessionOptions {
   onSessionForked?: (newSessionId: string) => void;
   /** The server confirmed this conversation moved files, not a fork or navigation. */
   onSessionMoved?: (oldId: string, newId: string, sourceDraft?: ChatDraft) => void;
+  /** The first load of this session found it gone (404), whether or not a saved copy was on screen. */
+  onSessionGone?: (sessionId: string) => void;
+  /** How long the first load may take while a saved view is on screen before that view is kept read-only ("stale"). */
+  cachedLoadTimeoutMs?: number;
   chatInputRef?: React.RefObject<ChatInputHandle | null>;
   modelsRefreshKey?: number;
   onBranchDataChange?: (tree: SessionTreeNode[], activeLeafId: string | null, onLeafChange: (leafId: string | null) => void) => void;
@@ -386,6 +393,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const hydrationRef = useRef<Promise<void> | null>(null);
   const sessionHostRef = useRef(session?.hostId);
   sessionHostRef.current = session?.hostId;
+  const onSessionGoneRef = useRef(opts.onSessionGone);
+  onSessionGoneRef.current = opts.onSessionGone;
+  const cachedLoadTimeoutRef = useRef(opts.cachedLoadTimeoutMs ?? CACHED_LOAD_TIMEOUT_MS);
+  cachedLoadTimeoutRef.current = opts.cachedLoadTimeoutMs ?? CACHED_LOAD_TIMEOUT_MS;
   const [activeLeafId, setActiveLeafId] = useState<string | null>(null);
   const [confirmedMessages, setMessages] = useState<AgentMessage[]>([]);
   // A new chat's first prompt, shown until omp's session has it (existing sessions hold theirs in the outbox).
@@ -1320,6 +1331,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         return null;
       }),
     } : null;
+    // A request that never answers must not leave a saved view in "cached" for good: once one is on screen the server
+    // gets this long, then the view is kept read-only with Retry.
+    const loadAbort = new AbortController();
+    const loadTimer = showLoading ? setTimeout(() => {
+      if (cachedViewRef.current) loadAbort.abort(new DOMException("Session load timed out", "TimeoutError"));
+    }, cachedLoadTimeoutRef.current) : undefined;
     try {
       if (showLoading) {
         // A saved view stays on screen, read-only, while the server answers; only an empty screen shows the loading state.
@@ -1327,7 +1344,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         else setLoading(true);
       }
       const params = new URLSearchParams({ deferThinking: "1", deferMedia: "1" });
-      const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}?${params}`);
+      const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}?${params}`, showLoading ? { signal: loadAbort.signal } : undefined);
       if (!hookAliveRef.current || sessionIdRef.current !== sid || contextRequestSeqRef.current !== requestSeq || promptRunIdRef.current !== requestRun) return null;
       // The proxy answers a signed-out browser's API call with this 401: what this device saved goes before the login page loads.
       if (res.status === 401 && await handlePasswordRequired(res)) return null;
@@ -1346,6 +1363,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
             setCacheState("live");
             setCachedAt(null);
           }
+          onSessionGoneRef.current?.(sid);
         }
         return null;
       }
@@ -1456,6 +1474,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (showLoading && includeState) initialHydrationPendingRef.current = false;
       return null;
     } finally {
+      clearTimeout(loadTimer);
       if (showLoading && !messagesLoaded) setLoading(false);
       // Ensure the flag is cleared even if the pre-state early-return path was taken
       if (showLoading && includeState && !messagesLoaded) initialHydrationPendingRef.current = false;
@@ -1485,7 +1504,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (!data || !sid || cacheState !== "live" || data.context.messages.length === 0) return;
     const view = catchUp.view();
     if (view.leafId || view.includePreCompaction) return;
-    void putCachedContext({ sessionId: sid, hostId: sessionHostRef.current, data });
+    scheduleCachedContext({ sessionId: sid, hostId: sessionHostRef.current, data });
   }, [data, cacheState, catchUp]);
 
   // A read-only saved view tries the server again once the browser reports the network is back.
@@ -1500,6 +1519,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, [cacheState, loadSession]);
 
   const loadContext = useCallback(async (sid: string, leafId: string | null, includePreCompaction = false, verifyTip = false): Promise<boolean> => {
+    // A saved view is display-only: nothing may reload or branch from it until the server has answered.
+    if (cachedViewRef.current) return false;
     const seq = ++contextRequestSeqRef.current;
     const runId = promptRunIdRef.current;
     const changingBranch = catchUp.view().leafId !== leafId;
@@ -4161,7 +4182,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   const handleEdit = useCallback(async (entryId: string, content: string): Promise<boolean> => {
     const sid = sessionIdRef.current;
-    if (!hookAliveRef.current || !sid || isNew || !entryId || initialHydrationPendingRef.current
+    if (!hookAliveRef.current || !sid || isNew || !entryId || initialHydrationPendingRef.current || cachedViewRef.current
       || bashRunningRef.current || agentRunningRef.current || isCompactingRef.current
       || forkInFlightRef.current || editInFlightRef.current) return false;
     const edit = { sessionId: sid, pendingHistoryChange: null as AgentEvent | null };
@@ -4260,7 +4281,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // editPrompt: omp's `branch` drops the chosen user prompt from the fork and
   // returns its text — put it in the fork's composer (edit-and-resend).
   const handleFork = useCallback(async (entryId: string, editPrompt: boolean, clone?: boolean) => {
-    if (bashRunningRef.current || agentRunningRef.current || forkInFlightRef.current || editInFlightRef.current) return;
+    if (cachedViewRef.current || bashRunningRef.current || agentRunningRef.current || forkInFlightRef.current || editInFlightRef.current) return;
     const sid = sessionIdRef.current;
     if (!sid) return;
     forkInFlightRef.current = true;
@@ -4300,7 +4321,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, [advisorEnabled, sessionToolPreset, onSessionForked]);
 
   const handleLeafChange = useCallback(async (leafId: string | null) => {
-    if (bashRunningRef.current || agentRunningRef.current || editInFlightRef.current) return;
+    if (cachedViewRef.current || bashRunningRef.current || agentRunningRef.current || editInFlightRef.current) return;
     setActiveLeafId(leafId);
     const sid = sessionIdRef.current;
     if (!sid) return;
@@ -4308,6 +4329,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, [loadContext]);
 
   const handleModelChange = useCallback(async (provider: string, modelId: string) => {
+    // The saved view's session is not connected: a model change has nothing to apply to.
+    if (cachedViewRef.current) return;
     authoritativeModelSeqRef.current += 1;
     modelCommandPendingRef.current += 1;
     const choice = { provider, modelId };
@@ -5140,8 +5163,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   useEffect(() => {
     if (!onBranchDataChange) return;
-    onBranchDataChange(data?.tree ?? [], activeLeafId, handleLeafChange);
-  }, [data?.tree, activeLeafId, handleLeafChange, onBranchDataChange]);
+    // The saved view's tree never reaches the branch navigator: a branch picked there could not be loaded.
+    onBranchDataChange(cacheState === "live" ? data?.tree ?? [] : [], activeLeafId, handleLeafChange);
+  }, [data?.tree, cacheState, activeLeafId, handleLeafChange, onBranchDataChange]);
 
   useEffect(() => {
     window.addEventListener("keydown", markUserScrollIntent);

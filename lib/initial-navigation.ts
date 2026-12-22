@@ -61,9 +61,14 @@ function readLastOpenedSession(storage: Pick<Storage, "getItem">): SessionTarget
   }
 }
 
-export function rememberLastOpenedSession(session: SessionTarget, storage: Pick<Storage, "setItem"> = window.localStorage): void {
+/** The installed app is the only one that reopens its last session, so only it remembers one: a browser tab's visits must not choose where the app starts. */
+export function rememberLastOpenedSession(
+  session: SessionTarget,
+  win: Pick<LastOpenedRestoreEnv, "matchMedia"> & { localStorage: Pick<Storage, "setItem"> } = window,
+): void {
   try {
-    storage.setItem(LAST_OPENED_SESSION_KEY, JSON.stringify({ id: session.id, hostId: session.hostId ?? "local" }));
+    if (!win.matchMedia("(display-mode: standalone)").matches) return;
+    win.localStorage.setItem(LAST_OPENED_SESSION_KEY, JSON.stringify({ id: session.id, hostId: session.hostId ?? "local" }));
   } catch {
     // Storage refused: the next start simply opens no session.
   }

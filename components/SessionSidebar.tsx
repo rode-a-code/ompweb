@@ -86,7 +86,8 @@ interface Props extends SubagentRowsProps {
   initialSessionId?: string | null;
   initialSessionHostId?: string;
   skipInitialProjectSelection?: boolean;
-  onInitialRestoreDone?: () => void;
+  /** The restore target was not in the list; `live` says whether the server's own list (not cached rows) lacked it. */
+  onInitialRestoreDone?: (outcome: { live: boolean }) => void;
   refreshKey?: number;
   onSessionDeleted?: (sessionId: string) => void;
   selectedCwd?: string | null;
@@ -1189,7 +1190,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       restoreRetryRef.current = 0;
       restoredRef.current = true;
       // Session not found — notify parent so it can show the placeholder
-      onInitialRestoreDone?.();
+      onInitialRestoreDone?.({ live: liveRowsRef.current });
     }
     // No restore target: activate the top project (most recently added) so New
     // Session and Explorer have a context. When projects have not loaded yet
