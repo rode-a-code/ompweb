@@ -1714,11 +1714,23 @@ export function AppShell({ appName }: { appName: string }) {
       router.replace("/");
     }
   }, [selectedSession, router, workspaceOptions.projects]);
-  const handleInitialRestoreDone = useCallback(() => {
-    // The session it tried to reopen is gone: the next start must not try it again.
-    if (initialNavigation.sessionId) forgetLastOpenedSession({ id: initialNavigation.sessionId, hostId: initialNavigation.hostId });
+  const handleInitialRestoreDone = useCallback(({ live }: { live: boolean }) => {
+    // Only the server's own list proves the session is gone: cached rows or an unreachable server prove nothing,
+    // and the next start should still try it.
+    if (live && initialNavigation.sessionId) forgetLastOpenedSession({ id: initialNavigation.sessionId, hostId: initialNavigation.hostId });
     setInitialSessionRestored(true);
   }, [initialNavigation]);
+  // A session restored from cached rows can be one the server no longer has: it gets the same not-found placeholder
+  // the list shows when its target is missing, and the next start does not try it again.
+  const handleRestoredSessionGone = useCallback((sessionId: string) => {
+    if (sessionId !== initialNavigation.sessionId) return;
+    forgetLastOpenedSession({ id: sessionId, hostId: initialNavigation.hostId });
+    setOpenSessionTabs((prev) => prev.filter((tab) => tab.id !== sessionId));
+    setRefreshKey((k) => k + 1);
+    setSelectedSession((prev) => (prev?.id === sessionId ? null : prev));
+    setInitialSessionRestored(true);
+    router.replace("/");
+  }, [initialNavigation, router]);
   useEffect(() => {
     if (selectedSession) rememberLastOpenedSession(selectedSession);
   }, [selectedSession]);
@@ -2868,6 +2880,7 @@ export function AppShell({ appName }: { appName: string }) {
               onSessionCreated={handleSessionCreated}
               onSessionForked={handleSessionForked}
               onSessionMoved={handleSessionMoved}
+              onSessionGone={handleRestoredSessionGone}
               modelsRefreshKey={modelsRefreshKey}
               chatInputRef={chatInputRef}
               onOpenFile={selectedSession || !effectivePoolProject ? handleOpenFile : undefined}

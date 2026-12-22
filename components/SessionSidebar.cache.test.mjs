@@ -281,3 +281,42 @@ test("with nothing cached the requests are the same as before the cache existed"
   assert.deepEqual(listRequests, [null]);
   assert.equal(readSessionList().source, "live");
 });
+
+test("cached rows that are read after the live answer never replace it", async () => {
+  await seedCache();
+  idb.hold = true; // the read of the cached list waits behind the store
+  answerList = () => Response.json({ sessions: [session("live-new", "Live new")] });
+  render(React.createElement(SessionSidebar, props()));
+  await screen.findByText("Live new");
+  idb.hold = false;
+  await act(async () => { idb.release(); await new Promise((resolve) => setTimeout(resolve, 40)); });
+  assert.equal(screen.queryByText("Cached keep"), null, "the late read is dropped");
+  assert.ok(screen.getByText("Live new"));
+  assert.equal(readSessionList().source, "live");
+  assert.deepEqual(readSessionList().sessions.map((entry) => entry.id), ["live-new"]);
+});
+
+test("a restore target that neither the cached rows nor the server's list has reports a live miss", async () => {
+  await seedCache();
+  const outcomes = [];
+  render(React.createElement(SessionSidebar, props({
+    skipInitialProjectSelection: false,
+    initialSessionId: "nowhere",
+    onInitialRestoreDone: (outcome) => outcomes.push(outcome),
+  })));
+  await waitFor(() => assert.deepEqual(outcomes, [{ live: true }]), { timeout: 15000 });
+});
+
+test("a restore target missing while the server cannot be reached is never reported as gone", async () => {
+  await seedCache();
+  answerList = () => new Response("down", { status: 503 });
+  const outcomes = [];
+  render(React.createElement(SessionSidebar, props({
+    skipInitialProjectSelection: false,
+    initialSessionId: "nowhere",
+    onInitialRestoreDone: (outcome) => outcomes.push(outcome),
+  })));
+  await screen.findByText(/Failed to load sessions/);
+  await settle(2500);
+  assert.deepEqual(outcomes.filter((outcome) => outcome.live), [], "cached rows and a failed list prove nothing about the session");
+});
