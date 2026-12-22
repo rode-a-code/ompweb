@@ -15,7 +15,7 @@ import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import { ExtensionDialog } from "./ExtensionDialog";
 import { SubagentTranscript } from "./SubagentTranscript";
 import { ChatMinimap, useMessageRefs } from "./ChatMinimap";
-import { ComposerPanels } from "./ComposerPanels";
+import { ComposerPanels, useComposerCardVisibility } from "./ComposerPanels";
 import { BtwHistoryDialog, type BtwPanelProps } from "./BtwPanel";
 import OmpWebLogo from "./OmpWebLogo";
 import { CHAT_COLUMN_MAX_WIDTH, MINIMAP_WIDTH } from "@/lib/chat-layout";
@@ -28,6 +28,7 @@ import { useSpeechSynthesis, SpeechSynthesisProvider } from "@/hooks/useSpeechSy
 import { GithubRepoContext } from "@/lib/github-refs";
 import { useDragDrop } from "@/hooks/useDragDrop";
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { useSoftKeyboardOpen } from "@/hooks/useSoftKeyboardOpen";
 import { useModalDialog } from "@/hooks/useModalDialog";
 import type { SessionStatsInfo, GenerationSpeedInfo } from "@/lib/pi-types";
 import type { ProviderUsageContext } from "@/lib/provider-usage-types";
@@ -414,6 +415,9 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
     : undefined, [onOpenWorkspaceFile, fileSource]);
   const { playDoneSound, unlockAudio } = useAudio();
   const isMobile = useIsMobile();
+  // Phone keyboard up: the transcript keeps the room, so the composer sheds its
+  // minimize chevron and the Tasks / Subagents cards (see ComposerPanels).
+  const softKeyboardOpen = useSoftKeyboardOpen().open && isMobile;
   const internalChatInputRef = useRef<ChatInputHandle | null>(null);
   const composerRef = chatInputRef ?? internalChatInputRef;
   const [composerIdentityMove, setComposerIdentityMove] = useState<{ from: string; to: string; sourceDraft?: ChatDraft }>();
@@ -1046,11 +1050,13 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
     if (askOpen && active instanceof HTMLElement && hiddenComposerRef.current?.contains(active)) active.blur();
   }, [askOpen]);
   // The live status is merged into a ComposerPanels header row (#245)
-  // whenever one exists (todo or subagent row); only then is the
-  // standalone ChatInput status bar suppressed. With no host row, or in
+  // whenever one is shown (todo or subagent row); only then is the
+  // standalone ChatInput status bar suppressed. With no host row (none
+  // exist, or a phone dropped them: finished, or keyboard up), or in
   // the minimized pill bar (which keeps composerStatusText below), the
   // bar stays so the status is never hidden.
-  const hasStatusHostRow = todoPhases.length > 0 || subagents.length > 0;
+  const composerCards = useComposerCardVisibility(todoPhases, subagents);
+  const hasStatusHostRow = composerCards.todo || composerCards.subagents;
   const chatInputElement = (
     <ChatInput
       draftIdentityMove={composerIdentityMove}
@@ -1293,7 +1299,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
       {/* clip, not just hidden: scrollIntoView (scroll to bottom, search jumps) also
           scrolls a hidden-overflow box, which shifted the transcript up and left a blank
           band above the composer. The class stays as the fallback where clip is unknown. */}
-      <div className="relative flex flex-1 overflow-hidden" style={{ minHeight: 0, overflow: "clip" }}>
+      <div className="relative flex flex-1 overflow-hidden" style={{ minHeight: isMobile ? "min(160px, 30dvh)" : 0, overflow: "clip" }}>
         <div
           style={{
             position: "absolute",
@@ -1451,30 +1457,32 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
           panels block below scrolls and the input stays reachable instead of
           being clipped off the bottom. */}
       <div className="relative" style={{ display: composerMinimized ? "none" : "flex", flexDirection: "column", minHeight: 0 }}>
-        {/* Minimize chevron above the composer area */}
-        <div style={{ padding: `0 ${CHAT_COLUMN_PADDING}px`, flexShrink: 0 }}>
-          <div style={{ maxWidth: CHAT_COLUMN_MAX_WIDTH, margin: "0 auto", display: "flex", justifyContent: "center" }}>
-            <button
-              type="button"
-              onClick={handleMinimize}
-              title={t("chatWindow.minimizeComposer")}
-              aria-label={t("chatWindow.minimizeComposer")}
-              style={{
-                display: "flex", alignItems: "center", justifyContent: "center",
-                width: 44, height: 24,
-                background: "none", border: "none",
-                color: "var(--text-dim)",
-                cursor: "pointer", padding: 0,
-                borderRadius: 4,
-                transition: "color var(--dur-fast) var(--ease-out-warm), background var(--dur-fast) var(--ease-out-warm)",
-              }}
-              onMouseEnter={(e) => { e.currentTarget.style.color = "var(--text-muted)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
-              onMouseLeave={(e) => { e.currentTarget.style.color = "var(--text-dim)"; e.currentTarget.style.background = "none"; }}
-            >
-              <ChevronDown size={14} strokeWidth={1.8} />
-            </button>
+        {/* Minimize chevron above the composer area (not while the phone keyboard is up) */}
+        {!softKeyboardOpen && (
+          <div style={{ padding: `0 ${CHAT_COLUMN_PADDING}px`, flexShrink: 0 }}>
+            <div style={{ maxWidth: CHAT_COLUMN_MAX_WIDTH, margin: "0 auto", display: "flex", justifyContent: "center" }}>
+              <button
+                type="button"
+                onClick={handleMinimize}
+                title={t("chatWindow.minimizeComposer")}
+                aria-label={t("chatWindow.minimizeComposer")}
+                style={{
+                  display: "flex", alignItems: "center", justifyContent: "center",
+                  width: 44, height: 24,
+                  background: "none", border: "none",
+                  color: "var(--text-dim)",
+                  cursor: "pointer", padding: 0,
+                  borderRadius: 4,
+                  transition: "color var(--dur-fast) var(--ease-out-warm), background var(--dur-fast) var(--ease-out-warm)",
+                }}
+                onMouseEnter={(e) => { e.currentTarget.style.color = "var(--text-muted)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
+                onMouseLeave={(e) => { e.currentTarget.style.color = "var(--text-dim)"; e.currentTarget.style.background = "none"; }}
+              >
+                <ChevronDown size={14} strokeWidth={1.8} />
+              </button>
+            </div>
           </div>
-        </div>
+        )}
         <div
           style={{
             padding: `0 ${CHAT_COLUMN_PADDING}px`,

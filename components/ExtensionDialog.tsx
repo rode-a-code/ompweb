@@ -1,6 +1,6 @@
 "use client";
 
-import { createElement, Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { createElement, Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import type { HtmlFormData } from "@/lib/pi-types";
 import type { AgentConfirmPayload, UiApprovalAnswer, UiDialogRequest, UiDialogValue } from "@/lib/types";
@@ -8,6 +8,7 @@ import { useI18n } from "@/lib/i18n";
 import { isImeConfirmEnter } from "@/lib/ime-enter";
 import { useModalDialog } from "@/hooks/useModalDialog";
 import { matchMobileViewport } from "@/hooks/useIsMobile";
+import { isKeyboardEntry, touchPointer, useSoftKeyboardOpen } from "@/hooks/useSoftKeyboardOpen";
 import { SessionLink } from "./SessionLink";
 
 // The Other text lives as long as the question: choosing a regular option only
@@ -25,11 +26,6 @@ const TEXT_ENTRY = "input:not([type=radio]):not([type=checkbox]), textarea";
 const DEFAULT_PANEL_MAX_HEIGHT = "min(420px, 60dvh)";
 // Room the browser chrome and the keyboard accessory bar need above the panel.
 const VIEWPORT_BLEED = 12;
-// How much shorter the visual viewport must be before we call it a keyboard.
-const KEYBOARD_INSET = 120;
-// Some mobile browsers open the keyboard without resizing anything we can
-// observe; a slow re-check costs nothing while a question is on screen.
-const KEYBOARD_POLL_MS = 400;
 
 function readPanelMaxHeight(): number | undefined {
   if (typeof window === "undefined") return undefined;
@@ -65,105 +61,6 @@ function useViewportMaxHeight(): number | undefined {
   return useSyncExternalStore(subscribeViewport, readPanelMaxHeight, () => undefined);
 }
 
-/** Height of the visible area, falling back to the layout viewport. */
-function visibleHeight(): number {
-  const visual = window.visualViewport?.height;
-  return typeof visual === "number" && visual > 0 ? visual : window.innerHeight;
-}
-
-/**
- * Per-panel soft-keyboard tracking for a composer-attached request, active
- * only while a text field inside the panel has focus. A panel in the composer
- * is not a modal, so the browser is free to scroll the page when the keyboard
- * opens; this is what keeps the footer (Cancel / Submit) inside the visible
- * area (#236). A focused option or button raises no keyboard, so it must not
- * resize the panel either: that resize made the tap that focused it miss.
- *
- * Two signals, because neither alone is enough: `visualViewport` shrinking is
- * the real keyboard (fingerprint-free), and a coarse pointer means the tap
- * that focused a field will raise one even before the browser has repainted.
- * A slow re-check covers mobile browsers that resize nothing on focus.
- */
-function useMobileInputOpen(panelRef: RefObject<HTMLDivElement | null>, attached: boolean) {
-  const [open, setOpen] = useState(false);
-  useEffect(() => {
-    if (!attached) {
-      setOpen(false);
-      return;
-    }
-    let focused = false;
-    // Browsers cannot report the keyboard itself. It opens when the visible
-    // area drops well below the tallest seen at this width, and closes when
-    // the area grows well above its lowest since then. Comparing to
-    // `innerHeight` cannot work: with `interactive-widget: resizes-content`
-    // (app/index.html) the keyboard shrinks the layout viewport too.
-    let width = window.innerWidth;
-    let fullHeight = Math.max(visibleHeight(), window.innerHeight);
-    // Lowest visible height while the keyboard is up; null while it is down.
-    let keyboardLow: number | null = null;
-    // `pointerType` of the latest press anywhere: a hybrid laptop's primary
-    // pointer is fine, yet a touch tap there still raises a soft keyboard.
-    let lastPointer: string | null = null;
-    const onPointerDown = (event: PointerEvent) => { lastPointer = event.pointerType; };
-    const update = () => {
-      const height = visibleHeight();
-      const touch = lastPointer ? lastPointer !== "mouse" : touchPointer();
-      if (window.innerWidth !== width) {
-        // Rotation or a resized window: the old heights mean nothing at the
-        // new size. An open keyboard stays open; its collapse is still a rise.
-        width = window.innerWidth;
-        fullHeight = height;
-        if (keyboardLow !== null) keyboardLow = height;
-      }
-      fullHeight = Math.max(fullHeight, height);
-      if (!touch) {
-        // No soft keyboard: a window or docked dev tools resizing is not one.
-        keyboardLow = null;
-      } else if (keyboardLow === null) {
-        if (height < fullHeight - KEYBOARD_INSET) keyboardLow = height;
-      } else if (height > keyboardLow + KEYBOARD_INSET) {
-        keyboardLow = null;
-        // Collapsing the keyboard (back button, swipe) keeps the text field
-        // focused, and the next tap anywhere would raise it again for a
-        // moment. A closed keyboard means the user is done typing.
-        if (focused && document.activeElement instanceof HTMLElement) document.activeElement.blur();
-      } else {
-        keyboardLow = Math.min(keyboardLow, height);
-      }
-      // A keyboard over the page (no layout resize) shows on any device.
-      const overlaid = height < window.innerHeight - KEYBOARD_INSET;
-      const isOpen = focused && (touch || overlaid);
-      setOpen((current) => (current === isOpen ? current : isOpen));
-    };
-    const onFocusIn = (event: FocusEvent) => {
-      const target = event.target;
-      focused = target instanceof Element && target.matches(TEXT_ENTRY) && Boolean(panelRef.current?.contains(target));
-      update();
-    };
-    const onFocusOut = (event: FocusEvent) => {
-      const next = event.relatedTarget;
-      focused = next instanceof Element && next.matches(TEXT_ENTRY) && Boolean(panelRef.current?.contains(next));
-      update();
-    };
-    update();
-    document.addEventListener("pointerdown", onPointerDown, true);
-    document.addEventListener("focusin", onFocusIn);
-    document.addEventListener("focusout", onFocusOut);
-    window.addEventListener("resize", update);
-    window.visualViewport?.addEventListener("resize", update);
-    const poll = setInterval(update, KEYBOARD_POLL_MS);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown, true);
-      document.removeEventListener("focusin", onFocusIn);
-      document.removeEventListener("focusout", onFocusOut);
-      window.removeEventListener("resize", update);
-      window.visualViewport?.removeEventListener("resize", update);
-      clearInterval(poll);
-    };
-  }, [attached, panelRef]);
-  return open;
-}
-
 /**
  * Whether a composer-attached request should leave focus alone. Touch input
  * means the browser would raise the on-screen keyboard and yank the panel the
@@ -176,14 +73,6 @@ function useMobileInputOpen(panelRef: RefObject<HTMLDivElement | null>, attached
 export function shouldDeferAttachedFocus(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
   return touchPointer() || matchMobileViewport();
-}
-
-/** The primary pointer is a finger: `(pointer: fine)` is the repo's test for a
- * mouse/trackpad, the same one `lib/composer-prefs.ts` uses for word
- * completion, so an unanswerable media query never counts as touch. */
-function touchPointer(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
-  return !window.matchMedia("(pointer: fine)").matches;
 }
 
 const SENSITIVE_PATTERN = /\b(passwords?|passphrases?|secrets?|tokens?|api[_\s-]?keys?|access[_\s-]?tokens?|private[_\s-]?keys?|auth[_\s-]?tokens?|credentials?)\b/i;
@@ -567,7 +456,12 @@ export function ExtensionDialog({
     // A composer-attached request is a regular in-flow panel, not a modal.
     active: !attached,
   });
-  const keyboardOpen = useMobileInputOpen(panelRef, attached);
+  // The shared soft-keyboard tracker (hooks/useSoftKeyboardOpen) counts for
+  // this panel only while one of its own text boxes has focus: a focused
+  // option or button raises no keyboard and must not resize the panel.
+  const [entryFocused, setEntryFocused] = useState(false);
+  const { open: keyboardUp } = useSoftKeyboardOpen();
+  const keyboardOpen = attached && keyboardUp && entryFocused;
   // While the keyboard is up the panel fills the visible area instead of the
   // taller layout-viewport cap, so the footer with Cancel / Submit stays in
   // reach (#236).
@@ -668,6 +562,12 @@ export function ExtensionDialog({
           if (pointer && pointer !== "mouse" && document.activeElement?.matches(TEXT_ENTRY) && event.currentTarget.contains(document.activeElement) && !target.closest(TEXT_ENTRY)) {
             event.preventDefault();
           }
+        }}
+        onFocus={(event) => { if (isKeyboardEntry(event.target)) setEntryFocused(true); }}
+        onBlur={(event) => {
+          // Focus moving to another text box in the panel keeps the keyboard ours.
+          const next = event.relatedTarget;
+          if (!isKeyboardEntry(next) || !event.currentTarget.contains(next)) setEntryFocused(false);
         }}
         className={attached ? undefined : "animate-scale-in"}
         style={{
