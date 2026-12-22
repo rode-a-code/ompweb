@@ -145,9 +145,49 @@ async function transact<T = undefined>(mode: IDBTransactionMode, run: (store: ID
 
 const sessionRecordId = (key: string) => `${SESSION_PREFIX}${key}`;
 
-async function readIndex(): Promise<SessionCacheEntryMeta[]> {
-  const raw = await transact<unknown>("readonly", (store) => store.get(INDEX_KEY));
+function parseIndex(raw: unknown): SessionCacheEntryMeta[] {
   return isRecord(raw) && Array.isArray(raw.sessions) ? raw.sessions.filter((entry): entry is SessionCacheEntryMeta => isRecord(entry) && typeof entry.key === "string") : [];
+}
+
+/**
+ * Reads the index and writes what `plan` makes of it in ONE readwrite
+ * transaction, so two tabs cannot interleave and drop each other's entries
+ * (and with them the caps). `plan` queues its own requests on the store and
+ * returns the new index; null leaves the index as it is.
+ */
+async function mutateIndex(plan: (index: SessionCacheEntryMeta[], store: IDBObjectStore) => SessionCacheEntryMeta[] | null): Promise<void> {
+  const db = await openDb();
+  try {
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    const transaction = db.transaction(STORE, "readwrite");
+    const store = transaction.objectStore(STORE);
+    const read = store.get(INDEX_KEY);
+    read.onsuccess = () => {
+      try {
+        const sessions = plan(parseIndex(read.result), store);
+        if (sessions) store.put({ id: INDEX_KEY, sessions } satisfies StoredIndex);
+      } catch (error) {
+        reject(error);
+        transaction.abort();
+      }
+    };
+    transaction.oncomplete = () => resolve();
+    transaction.onabort = () => reject(transaction.error ?? new Error("IndexedDB transaction aborted"));
+    await promise;
+  } finally {
+    db.close();
+  }
+}
+
+/** A hung or blocked IndexedDB must not hold a screen: reads give up after this and the caller carries on without a cache. */
+const READ_TIMEOUT_MS = 3_000;
+/** Signing out must not wait on a cache that cannot be emptied. */
+const CLEAR_TIMEOUT_MS = 1_500;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  const { promise: expired, resolve } = Promise.withResolvers<T>();
+  const timer = setTimeout(resolve, ms, fallback);
+  return Promise.race([promise, expired]).finally(() => clearTimeout(timer));
 }
 
 /** Writes run one after another: each reads the index the previous one left. */
@@ -171,7 +211,7 @@ function parseCachedList(raw: unknown): CachedSessionList | null {
 export async function getCachedList(): Promise<CachedSessionList | null> {
   if (!sessionCacheEnabled()) return null;
   try {
-    return parseCachedList(await transact<unknown>("readonly", (store) => store.get(LIST_KEY)));
+    return parseCachedList(await withTimeout(transact<unknown>("readonly", (store) => store.get(LIST_KEY)), READ_TIMEOUT_MS, undefined));
   } catch {
     return null;
   }
@@ -204,7 +244,7 @@ function parseCachedContext(sessionId: string, hostId: string | undefined, raw: 
 export async function getCachedContext(sessionId: string, hostId?: string): Promise<CachedSessionContext | null> {
   if (!sessionCacheEnabled()) return null;
   try {
-    const raw = await transact<unknown>("readonly", (store) => store.get(sessionRecordId(sessionCacheKey(hostId, sessionId))));
+    const raw = await withTimeout(transact<unknown>("readonly", (store) => store.get(sessionRecordId(sessionCacheKey(hostId, sessionId)))), READ_TIMEOUT_MS, undefined);
     return parseCachedContext(sessionId, hostId, raw);
   } catch {
     return null;
@@ -249,10 +289,10 @@ async function storeContext(value: ContextWrite): Promise<void> {
   const bytes = oversized ? DEFAULT_CAPS.maxEntryBytes + 1 : json.length > DEFAULT_CAPS.maxEntryBytes ? json.length : new Blob([json]).size;
   const key = sessionCacheKey(value.hostId, value.sessionId);
   const now = Date.now();
-  const others = (await readIndex()).filter((entry) => entry.key !== key);
-  const self: SessionCacheEntryMeta = { key, lastOpenedAt: now, bytes };
-  const evicted = new Set(planEviction([...others, self]));
-  await transact("readwrite", (store) => {
+  await mutateIndex((current, store) => {
+    const others = current.filter((entry) => entry.key !== key);
+    const self: SessionCacheEntryMeta = { key, lastOpenedAt: now, bytes };
+    const evicted = new Set(planEviction([...others, self]));
     store.delete(sessionRecordId(key));
     if (!evicted.has(key)) {
       const record: StoredSession = { id: sessionRecordId(key), key, sessionId: value.sessionId, hostId: value.hostId ?? "local", lastOpenedAt: now, bytes, savedAt: now, json };
@@ -261,8 +301,7 @@ async function storeContext(value: ContextWrite): Promise<void> {
     for (const entry of others) {
       if (evicted.has(entry.key)) store.delete(sessionRecordId(entry.key));
     }
-    const index: StoredIndex = { id: INDEX_KEY, sessions: [...others, self].filter((entry) => !evicted.has(entry.key)) };
-    store.put(index);
+    return [...others, self].filter((entry) => !evicted.has(entry.key));
   });
 }
 
@@ -289,11 +328,61 @@ export function putCachedContext(value: ContextWrite): Promise<void> {
   return entry.done;
 }
 
+/** Delay before a view handed to `scheduleCachedContext` is written; bursts of history commits inside it store one view. */
+export const CONTEXT_WRITE_DELAY_MS = 1_000;
+const scheduledContexts = new Map<string, ContextWrite>();
+let scheduleTimer: ReturnType<typeof setTimeout> | undefined;
+let listeningForPageHide = false;
+
+/** Writes every scheduled view now. */
+export function flushScheduledContexts(): Promise<void> {
+  clearTimeout(scheduleTimer);
+  scheduleTimer = undefined;
+  const writes = [...scheduledContexts.values()];
+  scheduledContexts.clear();
+  return Promise.all(writes.map((value) => putCachedContext(value))).then(() => undefined);
+}
+
+function listenForPageHide(): void {
+  if (listeningForPageHide || typeof window === "undefined") return;
+  listeningForPageHide = true;
+  // The page may not come back: whatever is waiting goes now.
+  window.addEventListener("pagehide", () => void flushScheduledContexts());
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") void flushScheduledContexts();
+  });
+}
+
+/**
+ * `putCachedContext` for the hot path (every history commit while a run
+ * streams): the latest view per session is stored once the burst has been
+ * quiet for a second, in an idle callback, so measuring and serializing the
+ * whole transcript never competes with rendering. A hidden or closing page
+ * flushes at once.
+ */
+export function scheduleCachedContext(value: ContextWrite): void {
+  if (!sessionCacheEnabled()) return;
+  listenForPageHide();
+  scheduledContexts.set(sessionCacheKey(value.hostId, value.sessionId), value);
+  clearTimeout(scheduleTimer);
+  scheduleTimer = setTimeout(() => {
+    scheduleTimer = undefined;
+    if (typeof requestIdleCallback === "function") requestIdleCallback(() => void flushScheduledContexts(), { timeout: 2_000 });
+    else void flushScheduledContexts();
+  }, CONTEXT_WRITE_DELAY_MS);
+}
+
 function voidQueuedContexts(key?: string): void {
   for (const [queuedKey, queued] of queuedContexts) {
     if (key !== undefined && queuedKey !== key) continue;
     queued.value = null;
     queuedContexts.delete(queuedKey);
+  }
+  if (key === undefined) scheduledContexts.clear();
+  else scheduledContexts.delete(key);
+  if (scheduledContexts.size === 0) {
+    clearTimeout(scheduleTimer);
+    scheduleTimer = undefined;
   }
 }
 
@@ -302,14 +391,10 @@ export async function dropCachedContext(sessionId: string, hostId?: string): Pro
   const key = sessionCacheKey(hostId, sessionId);
   voidQueuedContexts(key);
   try {
-    await serialized(async () => {
-      const sessions = (await readIndex()).filter((entry) => entry.key !== key);
-      await transact("readwrite", (store) => {
-        store.delete(sessionRecordId(key));
-        const index: StoredIndex = { id: INDEX_KEY, sessions };
-        store.put(index);
-      });
-    });
+    await serialized(() => mutateIndex((current, store) => {
+      store.delete(sessionRecordId(key));
+      return current.filter((entry) => entry.key !== key);
+    }));
   } catch {
     // Nothing to drop without a store.
   }
@@ -319,11 +404,13 @@ export async function dropCachedContext(sessionId: string, hostId?: string): Pro
 export async function clearSessionCache(): Promise<number> {
   voidQueuedContexts();
   try {
-    return await serialized(async () => {
-      const count = (await readIndex()).length;
-      await transact("readwrite", (store) => store.clear());
-      return count;
-    });
+    let count = 0;
+    await serialized(() => mutateIndex((current, store) => {
+      count = current.length;
+      store.clear();
+      return null;
+    }));
+    return count;
   } catch {
     return 0;
   }
@@ -342,14 +429,24 @@ export function isPasswordRequired(res: Response): Promise<boolean> {
   }
 }
 
+/** Where a signed-out browser goes: the login page, carrying the open session so sign-in comes back to it. */
+export function loginUrl(location: Pick<Location, "pathname" | "search"> = window.location): string {
+  // The login page only follows a `next` that points back into the app root.
+  return location.pathname === "/" && location.search ? `/login?${new URLSearchParams({ next: `/${location.search}` })}` : "/login";
+}
+
 /**
  * A `password_required` 401 on the session list or a transcript read means this
- * device is signed out: its cached copy goes before the login page loads.
+ * device is signed out: its cached copy goes before the login page loads (but
+ * the page loads even when the cache cannot be emptied).
  * Resolves to false for any other response.
  */
 export async function handlePasswordRequired(res: Response, navigate: (url: string) => void = (url) => window.location.assign(url)): Promise<boolean> {
   if (!(await isPasswordRequired(res))) return false;
-  await clearSessionCache();
-  navigate("/login");
+  try {
+    await withTimeout(clearSessionCache(), CLEAR_TIMEOUT_MS, 0);
+  } finally {
+    navigate(loginUrl());
+  }
   return true;
 }
