@@ -40,7 +40,7 @@ import { getFileApiUrl, getFileName, getRelativeFilePath, joinFilePath } from "@
 import { normalizeLocalPath } from "@/lib/file-links";
 import type { WorkspaceFileSource } from "@/lib/workspace-types";
 import { buildAtMentionText, buildFileAtMentionsText, buildFileLineMentionText } from "@/lib/file-fuzzy";
-import { findSessionTarget, getInitialNavigation, initialSessionMatches, sameSessionTarget, sessionNavigationUrl } from "@/lib/initial-navigation";
+import { findSessionTarget, forgetLastOpenedSession, getInitialNavigation, initialSessionMatches, rememberLastOpenedSession, restoreLastOpenedSession, sameSessionTarget, sessionNavigationUrl } from "@/lib/initial-navigation";
 import type { SubagentInfo } from "@/lib/subagent-types";
 import { agentLinkTarget } from "@/lib/agent-links";
 import { comparableProjectPath } from "@/lib/comparable-path";
@@ -151,6 +151,9 @@ type TimerHandle = NodeJS.Timeout;
 
 export function AppShell({ appName }: { appName: string }) {
   const router = useRouter();
+  // An installed app started without a session in its address reopens the last one it showed, through the
+  // same ?session= restore a session link takes, so the address must be settled before it is first read.
+  useState(() => restoreLastOpenedSession());
   const searchParams = useSearchParams();
   const [initialNavigation] = useState(() => getInitialNavigation(searchParams));
   const { t, locale } = useI18n();
@@ -1712,8 +1715,13 @@ export function AppShell({ appName }: { appName: string }) {
     }
   }, [selectedSession, router, workspaceOptions.projects]);
   const handleInitialRestoreDone = useCallback(() => {
+    // The session it tried to reopen is gone: the next start must not try it again.
+    if (initialNavigation.sessionId) forgetLastOpenedSession({ id: initialNavigation.sessionId, hostId: initialNavigation.hostId });
     setInitialSessionRestored(true);
-  }, []);
+  }, [initialNavigation]);
+  useEffect(() => {
+    if (selectedSession) rememberLastOpenedSession(selectedSession);
+  }, [selectedSession]);
 
   const handleArchiveRestored = useCallback(async (sessionId: string) => {
     setArchiveBrowserOpen(false);
