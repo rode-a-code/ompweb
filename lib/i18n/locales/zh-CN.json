@@ -2123,5 +2123,11 @@
   "hostResources.loadFailed": "无法加载主机资源。",
   "hostResources.unavailable": "不可用",
   "hostResources.unknownHost": "此主机已不再关联。",
-  "hostResources.lowWarning": "有主机的内存或磁盘空间不足"
+  "hostResources.lowWarning": "有主机的内存或磁盘空间不足",
+  "pwa.install": "安装应用",
+  "pwa.installAction": "安装",
+  "pwa.installHint": "将 omp web 添加到此设备，像应用一样打开",
+  "pwa.notNow": "暂不",
+  "pwa.reload": "重新加载",
+  "pwa.updateAvailable": "新版本已就绪"
 }

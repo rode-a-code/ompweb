@@ -1,7 +1,7 @@
 /**
  * Browser side of notifications: device identity, per-device preferences,
  * service worker registration, Web Push subscription, and system notifications.
- * Server routing lives in lib/notification-hub.ts.
+ * Server routing lives in lib/notification-hub.ts; the worker is registered through lib/app-worker.ts.
  */
 import {
   DEFAULT_NOTIFICATION_PREFS,
@@ -10,6 +10,7 @@ import {
   type NotificationPrefs,
   type RenderedNotification,
 } from "./notification-events";
+import { ensureAppWorker } from "./app-worker";
 
 const DEVICE_KEY = "omp-notify-device";
 const PREFS_KEY = "omp-notify-prefs";
@@ -136,11 +137,11 @@ export function getNotificationSupport(): NotificationSupport {
 
 // ---------------------------------------------------------------- service worker + push
 
-/** Registers the worker and resolves once one is active (subscribing needs an active worker). */
+/** Registers the worker (the app's one registration path, lib/app-worker.ts) and resolves once one is active (subscribing
+ * needs an active worker). */
 export async function registerNotificationWorker(): Promise<ServiceWorkerRegistration | null> {
-  if (!("serviceWorker" in navigator) || !window.isSecureContext) return null;
+  if (!(await ensureAppWorker())) return null;
   try {
-    await navigator.serviceWorker.register("/sw.js", { scope: "/" });
     return await navigator.serviceWorker.ready;
   } catch {
     return null;

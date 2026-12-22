@@ -2186,5 +2186,11 @@
   "hostResources.loadFailed": "Prostředky hostitelů nelze načíst.",
   "hostResources.unavailable": "Nedostupné",
   "hostResources.unknownHost": "Tento hostitel již není propojen.",
-  "hostResources.lowWarning": "Hostiteli dochází paměť nebo místo na disku"
+  "hostResources.lowWarning": "Hostiteli dochází paměť nebo místo na disku",
+  "pwa.install": "Nainstalovat aplikaci",
+  "pwa.installAction": "Nainstalovat",
+  "pwa.installHint": "Přidejte omp web do tohoto zařízení a otevírejte ho jako aplikaci",
+  "pwa.notNow": "Teď ne",
+  "pwa.reload": "Znovu načíst",
+  "pwa.updateAvailable": "Je připravena nová verze"
 }
