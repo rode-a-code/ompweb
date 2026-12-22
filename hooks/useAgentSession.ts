@@ -47,6 +47,7 @@ import { createActiveGoal, parseActiveGoal, type ActiveGoal, type ActivePlan } f
 import type { HostToolDefinition, HostUriSchemeDefinition, RpcAvailableSlashCommand, ScheduledPromptInfo, SessionStatsInfo, SlowModeScope, TodoPhase, UsageLimitState } from "@/lib/pi-types";
 import { isRecord } from "@/lib/type-guards";
 import { subscribeSessionsChanged } from "@/lib/session-change-bus";
+import { dropCachedContext, getCachedContext, handlePasswordRequired, putCachedContext } from "@/lib/session-cache";
 import { EVENT_STREAM_CLOSED, EVENT_STREAM_OPEN, addToOutbox, dropFromOutbox, newOutboxId, openEventStream, reconcileOutbox, subscribeOutbox, type EventStream, type LocalOutboxEntry } from "@/lib/event-stream";
 import { createSessionCatchUp, type SessionCatchUp, type SessionLiveFields } from "./useAgentSession-sync";
 import type { SessionLiveSnapshot } from "@/lib/session-sync";
@@ -225,6 +226,9 @@ function currentRunAssistant(context: SessionData["context"], previousEntryIds: 
   return null;
 }
 
+/** What a chat screen shows: the server's answer, this browser's saved copy while the server answers, or that copy kept read-only after the server could not be reached. */
+export type SessionCacheState = "live" | "cached" | "stale";
+
 export interface UseAgentSessionOptions {
   session: SessionInfo | null;
   newSessionCwd: string | null;
@@ -370,6 +374,18 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [data, setData] = useState<SessionData | null>(null);
   const [loading, setLoading] = useState(!isNew);
   const [error, setError] = useState<string | null>(null);
+  // What the screen holds: "live" came from the server; "cached" is this browser's saved tip view while the server has
+  // yet to answer; "stale" is that saved view kept read-only after the server could not be reached.
+  const [cacheState, setCacheState] = useState<SessionCacheState>("live");
+  const [cachedAt, setCachedAt] = useState<number | null>(null);
+  // A saved view is on screen and no server answer has replaced it.
+  const cachedViewRef = useRef(false);
+  // The server answered (a page, or a 404): a saved view read after that must not be shown.
+  const serverAnsweredRef = useRef(false);
+  // The read of the saved view; a failed first load waits for it before choosing between "stale" and the error screen.
+  const hydrationRef = useRef<Promise<void> | null>(null);
+  const sessionHostRef = useRef(session?.hostId);
+  sessionHostRef.current = session?.hostId;
   const [activeLeafId, setActiveLeafId] = useState<string | null>(null);
   const [confirmedMessages, setMessages] = useState<AgentMessage[]>([]);
   // A new chat's first prompt, shown until omp's session has it (existing sessions hold theirs in the outbox).
@@ -824,6 +840,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       scope: () => hookAliveRef.current && !editInFlightRef.current ? `${sessionIdRef.current}:${promptRunIdRef.current}:${contextRequestSeqRef.current}` : null,
       metadataVersion: () => authoritativeModelSeqRef.current,
       history: (context, leafId, metadata) => {
+        // The server's own answer replaces a saved view wholesale and ends any read-only state.
+        cachedViewRef.current = false;
+        serverAnsweredRef.current = true;
+        setCacheState("live");
+        setCachedAt(null);
         confirmedViewRef.current = { ...(catchUpRef.current?.view() ?? { leafId: null, includePreCompaction: false }), activeLeafId: leafId };
         setShowPreCompactionHistory(confirmedViewRef.current.includePreCompaction);
         const pending = unconfirmedErrorNoticeRef.current;
@@ -1300,16 +1321,31 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }),
     } : null;
     try {
-      if (showLoading) setLoading(true);
+      if (showLoading) {
+        // A saved view stays on screen, read-only, while the server answers; only an empty screen shows the loading state.
+        if (cachedViewRef.current) setCacheState("cached");
+        else setLoading(true);
+      }
       const params = new URLSearchParams({ deferThinking: "1", deferMedia: "1" });
       const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}?${params}`);
       if (!hookAliveRef.current || sessionIdRef.current !== sid || contextRequestSeqRef.current !== requestSeq || promptRunIdRef.current !== requestRun) return null;
+      // The proxy answers a signed-out browser's API call with this 401: what this device saved goes before the login page loads.
+      if (res.status === 401 && await handlePasswordRequired(res)) return null;
       if (res.status === 404) {
+        // The session is gone, and so is any saved copy of it.
+        serverAnsweredRef.current = true;
+        void dropCachedContext(sid, sessionHostRef.current);
         if (showLoading) {
           setData(null);
           setActiveLeafId(null);
           setMessages([]);
           setError(null);
+          if (cachedViewRef.current) {
+            cachedViewRef.current = false;
+            setEntryIds([]);
+            setCacheState("live");
+            setCachedAt(null);
+          }
         }
         return null;
       }
@@ -1333,6 +1369,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setShowPreCompactionHistory(false);
       }
       setData(d);
+      cachedViewRef.current = false;
+      serverAnsweredRef.current = true;
+      setCacheState("live");
+      setCachedAt(null);
       // Recover on-disk subagent history (task toolResults) for this session —
       // populates the composer roster for finished/past runs.
       void refreshSubagentHistory(sid);
@@ -1407,8 +1447,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // watcher, agent_end, bash, compaction) with showLoading=false. A
       // transient failure there must not replace the chat with an error
       // screen — only surface it when the user is actively waiting.
-      if (showLoading) setError(String(e));
-      else console.warn("Background loadSession failed:", e);
+      if (showLoading) {
+        // A saved view stays, read-only, when the server cannot be reached; only an empty screen becomes the error screen.
+        await hydrationRef.current;
+        if (cachedViewRef.current) setCacheState("stale");
+        else setError(String(e));
+      } else console.warn("Background loadSession failed:", e);
       if (showLoading && includeState) initialHydrationPendingRef.current = false;
       return null;
     } finally {
@@ -1417,6 +1461,43 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (showLoading && includeState && !messagesLoaded) initialHydrationPendingRef.current = false;
     }
   }, [catchUp, refreshSubagentHistory, applyAuthoritativeModel, applyLiveThinking, beginAuthoritativeModelSync, applyQueueStateSnapshot]);
+
+  // Shows this browser's saved tip view of the session while the server's answer is in flight. Display state only: the
+  // saved copy never goes through catch-up (no cursor, no outbox reconciliation) and the first server answer replaces it.
+  const hydrateFromCache = useCallback(async (sid: string, hostId: string | undefined) => {
+    const cached = await getCachedContext(sid, hostId);
+    if (!cached || !hookAliveRef.current || sessionIdRef.current !== sid || serverAnsweredRef.current || cachedViewRef.current) return;
+    const { data: view } = cached;
+    cachedViewRef.current = true;
+    setData(view);
+    setMessages(view.context.messages);
+    setEntryIds(view.context.entryIds);
+    setActiveLeafId(view.leafId);
+    setCachedAt(cached.savedAt);
+    setCacheState("cached");
+    setLoading(false);
+  }, []);
+
+  // Every server answer the screen holds (a successful load, a history commit) is saved for the next open. Only the
+  // tip view is: a branch or pre-compaction view is not what the next open shows first.
+  useEffect(() => {
+    const sid = sessionIdRef.current;
+    if (!data || !sid || cacheState !== "live" || data.context.messages.length === 0) return;
+    const view = catchUp.view();
+    if (view.leafId || view.includePreCompaction) return;
+    void putCachedContext({ sessionId: sid, hostId: sessionHostRef.current, data });
+  }, [data, cacheState, catchUp]);
+
+  // A read-only saved view tries the server again once the browser reports the network is back.
+  useEffect(() => {
+    if (cacheState !== "stale") return;
+    const retry = () => {
+      const sid = sessionIdRef.current;
+      if (sid && hookAliveRef.current) void loadSession(sid, true, true);
+    };
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, [cacheState, loadSession]);
 
   const loadContext = useCallback(async (sid: string, leafId: string | null, includePreCompaction = false, verifyTip = false): Promise<boolean> => {
     const seq = ++contextRequestSeqRef.current;
@@ -2560,8 +2641,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // the sync endpoint for the duration — otherwise the current turn sits folded
   // and frozen while the agent works (#136).
   const externalRunActive = useMemo(
-    () => !agentRunning && !bashRunning && looksLikeRunningTurn(messages),
-    [agentRunning, bashRunning, messages],
+    () => cacheState === "live" && !agentRunning && !bashRunning && looksLikeRunningTurn(messages),
+    [cacheState, agentRunning, bashRunning, messages],
   );
   // Wall-clock of the last transcript change; bounds the poll so a permanently
   // "awaiting a tool result" tail (crashed foreign omp, interrupted run) does
@@ -5014,6 +5095,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       catchUp.select({ leafId: null, includePreCompaction: false });
       const compactionGen = compactionGenRef.current;
       mountLoadingRef.current = session.id;
+      hydrationRef.current = hydrateFromCache(session.id, session.hostId);
       loadSession(session.id, true, true).then((loaded) => {
         if (mountLoadingRef.current === session.id) mountLoadingRef.current = null;
         if (!hookAliveRef.current || sessionIdRef.current !== session.id) return;
@@ -5216,7 +5298,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   return {
     // State
-    data, loading, error, activeLeafId, messages, entryIds, showPreCompactionHistory, streamState,
+    data, loading, error, cacheState, cachedAt, activeLeafId, messages, entryIds, showPreCompactionHistory, streamState,
     agentRunning, modelNames, modelList, modelsLoading, modelError, modelThinkingLevels, modelThinkingLevelMaps, newSessionModel, toolPreset, sessionToolPreset, thinkingLevel, fastModeEnabled, fastModeActive, slowModeSupported, slowModeEnabled, slowModeScope, usageLimit, scheduledPrompt, autoRetryEnabled, interruptMode, autoCompactionEnabled, steeringMode, followUpMode,
     configuredThinkingLevel: isNew && !sessionIdRef.current ? thinkingLevel : configuredThinkingLevel,
     observedThinkingLevel, thinkingLevelPending, thinkingLevelDisabled: thinkingLevelPending || branchConfirmPending || catchUp.view().leafId !== null,
