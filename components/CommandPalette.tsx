@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Command } from "cmdk";
 import { Check, MessageSquare, Monitor, Moon, Plus, Sparkles, Sun } from "lucide-react";
@@ -8,6 +8,7 @@ import type { SessionInfo } from "@/lib/types";
 import { useI18n } from "@/lib/i18n";
 import { ALL_THEMES, useTheme } from "@/hooks/useTheme";
 import { useModalDialog } from "@/hooks/useModalDialog";
+import { useSessionList } from "@/hooks/useSessionList";
 type Props = {
   onSelectSession: (session: SessionInfo) => void;
   onNewSession: () => void;
@@ -33,32 +34,10 @@ export const CommandPalette = memo(function CommandPalette({ onSelectSession, on
   useEffect(() => {
     if (openRequest > 0) setOpen(true);
   }, [openRequest]);
-  const [sessions, setSessions] = useState<SessionInfo[]>([]);
-  const [loading, setLoading] = useState(false);
-  const loadSeqRef = useRef(0);
+  // The sidebar fetches and publishes the list (lib/session-list-store.ts);
+  // reading it here means one request per refresh instead of one per consumer.
+  const { sessions, source } = useSessionList();
   const lastFocusedElementRef = useRef<HTMLElement | null>(null);
-
-  const loadSessions = useCallback(() => {
-    // Sequence-guard: open→close→reopen within one RTT must not let response
-    // #1 clobber #2 or drop the spinner early.
-    const seq = ++loadSeqRef.current;
-    setLoading(true);
-    void fetch("/api/sessions")
-      .then((response) => response.ok ? response.json() as Promise<{ sessions?: SessionInfo[] }> : Promise.reject(new Error("request failed")))
-      .then((data) => {
-        if (seq !== loadSeqRef.current) return;
-        setSessions(data.sessions ?? []);
-      })
-      .catch(() => {
-        if (seq !== loadSeqRef.current) return;
-        setSessions([]);
-      })
-      .finally(() => {
-        if (seq !== loadSeqRef.current) return;
-        setLoading(false);
-      });
-  }, []);
-
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -84,7 +63,6 @@ export const CommandPalette = memo(function CommandPalette({ onSelectSession, on
     }
   }, [open]);
 
-  useEffect(() => { if (open) loadSessions(); }, [open, loadSessions]);
   if (!open || typeof document === "undefined") return null;
 
   const choose = (action: () => void) => { action(); setOpen(false); };
@@ -95,7 +73,7 @@ export const CommandPalette = memo(function CommandPalette({ onSelectSession, on
           <Command.Input autoFocus placeholder={t("commandPalette.placeholder")} style={{ width: "100%", border: 0, outline: 0, background: "transparent", color: "var(--text)", fontSize: 15 }} />
         </div>
         <Command.List style={{ padding: "8px", overflowY: "auto", maxHeight: "min(55vh, 440px)" }}>
-          <Command.Empty style={{ padding: 20, textAlign: "center", color: "var(--text-muted)", fontSize: 13 }}>{loading ? t("appShell.loading") : t("commandPalette.empty")}</Command.Empty>
+          <Command.Empty style={{ padding: 20, textAlign: "center", color: "var(--text-muted)", fontSize: 13 }}>{source === "none" ? t("appShell.loading") : t("commandPalette.empty")}</Command.Empty>
           <Command.Group heading={t("commandPalette.sessions")}>
             {sessions.map((session) => <Command.Item key={session.id} value={`${session.name ?? session.id} ${session.cwd}`} onSelect={() => choose(() => onSelectSession(session))} style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 10px", borderRadius: "var(--radius-control)", color: "var(--text)", cursor: "pointer" }}><MessageSquare size={15} color="var(--accent)" /><span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{session.name || session.id}</span><span style={{ color: "var(--text-dim)", fontSize: 11 }}>{relativeTime(session.modified, locale)}</span></Command.Item>)}
           </Command.Group>
