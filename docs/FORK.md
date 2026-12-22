@@ -24,7 +24,7 @@ Both launchers set `OMP_WEB_DISABLE_AUTOUPDATE=1` unless it is already set. That
 
 Keep `publish.yml` and `prerelease.yml` disabled in this fork's Actions settings. Pushing an upstream-style `v*` tag would run the npm publish workflow, and a `main` push could publish a binary prerelease. Never push `v*` tags and never use `git push --tags`; push only the `rode-v*` tag you mean to release.
 
-GitHub Actions is off in this fork, so a release is the `releases` branch, published by hand (step 3). `rode-release.yml` is ready for when Actions is turned on: on `rode-v*` tags (or by hand with a tag input) it checks the tag equals `rode-v<package version>`, runs `npm ci`, packs the package, renames the tarball to `ompweb.tgz`, writes `ompweb.tgz.sha256`, and creates the latest GitHub Release with both files and the matching `CHANGELOG.md` section as notes.
+GitHub Actions is off in this fork, so a release is the `releases` branch, published by `scripts/release-fork.sh`. `rode-release.yml` is ready for when Actions is turned on: on `rode-v*` tags (or by hand with a tag input) it checks the tag equals `rode-v<package version>`, runs `npm ci`, packs the package, renames the tarball to `ompweb.tgz`, writes `ompweb.tgz.sha256`, and creates the latest GitHub Release with both files and the matching `CHANGELOG.md` section as notes.
 
 1. Add a `CHANGELOG.md` section headed `## [v<version>]` (for example `## [v0.9.0-rode.2]`) and bump the version:
 
@@ -32,31 +32,13 @@ GitHub Actions is off in this fork, so a release is the `releases` branch, publi
    npm version --no-git-tag-version <version>
    ```
 
-2. Commit the release, then push `owner/main` and the tag:
+2. Commit the release on `owner/main`, then publish it (`--dry-run` builds and pushes nothing):
 
    ```bash
-   version="$(node -p 'require("./package.json").version')"
-   git tag "rode-v$version"
-   git push origin owner/main "rode-v$version"
+   bash scripts/release-fork.sh
    ```
 
-3. Build and publish the package. The branch is replaced by one new commit, so old packages do not pile up in clones:
-
-   ```bash
-   npm run build && npm pack && mv kahme247-ompweb-*.tgz ompweb.tgz
-   pkg="$(git hash-object -w --no-filters ompweb.tgz)"
-   sum="$(sha256sum ompweb.tgz | git hash-object -w --stdin)"
-   readme="$(printf 'ompweb fork %s. Install and update: see docs/FORK.md on owner/main.\n' "$version" | git hash-object -w --stdin)"
-   tree="$(printf '100644 blob %s\t%s\n' "$readme" README.md "$pkg" ompweb.tgz "$sum" ompweb.tgz.sha256 | git mktree)"
-   git push --force origin "$(git commit-tree "$tree" -m "release: $version"):refs/heads/releases"
-   rm ompweb.tgz
-   ```
-
-   With Actions on, rerun or start the GitHub release for an existing tag by hand:
-
-   ```bash
-   gh workflow run rode-release.yml --repo rode-a-code/ompweb -f tag="rode-v$version"
-   ```
+   It builds the package, pushes `owner/main` and the `rode-v<version>` tag, and replaces the `releases` branch with one new commit, so old packages do not pile up in clones.
 
 ## Merging upstream
 
