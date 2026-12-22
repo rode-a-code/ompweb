@@ -2,6 +2,7 @@
 
 import { memo, useEffect, useLayoutEffect, useState, useCallback, useRef, useMemo, useDeferredValue } from "react";
 import type { ExitedRpcSession, ManagedProject, ProjectLaunchConfig, SessionInfo } from "@/lib/types";
+import type { RunningRpcSession } from "@/lib/rpc-manager";
 import { useI18n } from "@/lib/i18n";
 import { formatApiError } from "@/lib/i18n/api-error";
 import { DirectoryPicker } from "./DirectoryPicker";
@@ -19,6 +20,8 @@ import { partitionPinnedSessions, pinBeforeForDrop, restoreSessionPin, withSessi
 import { comparableProjectPath } from "@/lib/comparable-path";
 import type { WorktreeCleanup } from "@/lib/workspace-types";
 import { initialSessionMatches } from "@/lib/initial-navigation";
+import { getCachedList, handlePasswordRequired, putCachedList } from "@/lib/session-cache";
+import { publishSessionList, readSessionList } from "@/lib/session-list-store";
 import type { SearchMatchTarget } from "./SessionSearchMatches";
 import { compileSearchQuery, scoreSearchFields, searchField, TITLE_WEIGHT } from "@/lib/session-search";
 import { Archive, ArrowDownUp, ArrowLeft, ArrowRight, Check, ChevronRight, FileUp, Loader2, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, X } from "lucide-react";
@@ -164,6 +167,9 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     setPinnedSessionIds(next);
   }, []);
   const [loading, setLoading] = useState(true);
+  // True while the rows on screen are this browser's cached copy and the first
+  // live answer has not settled; the initial restore waits it out.
+  const [cachedRowsPending, setCachedRowsPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedCwd, setSelectedCwd] = useState<string | null>(null);
   // Host of selectedCwd: the same path can be a workspace on several hosts.
@@ -293,6 +299,9 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   // Set once the first /api/sessions fetch settles (success OR failure) so the
   // initial-restore effect can stop waiting on a load that never yields rows.
   const initialLoadedRef = useRef(false);
+  // Set once the server's rows arrived: cached rows must never replace them,
+  // not even an empty live list (the cache could still name deleted sessions).
+  const liveRowsRef = useRef(false);
   const refreshQueuedRef = useRef(false);
   const loadSessions = useCallback(async function loadSessions(showLoading = false, background = false): Promise<void> {
     // Repeated activity can otherwise cancel every download before its body arrives.
@@ -321,12 +330,23 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
         setError(null);
         return;
       }
+      if (res.status === 401 && await handlePasswordRequired(res)) return;
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json() as { sessions: SessionInfo[]; runningSessionIds?: string[]; runningSessions?: Array<LivePlace & { id: string }>; pinnedSessionIds?: string[] };
+      const data = await res.json() as { sessions: SessionInfo[]; runningSessionIds?: string[]; runningSessions?: RunningRpcSession[]; pinnedSessionIds?: string[] };
       controller.signal.throwIfAborted();
       // A truncated body must not leave a validator for rows we never received.
       sessionsEtagRef.current = res.headers.get("ETag");
+      liveRowsRef.current = true;
       setAllSessions(data.sessions);
+      // Only the rows and pins are cached, never running state (a cached
+      // "running" would read as a run that finished once the server says
+      // otherwise) and never the validator above; both stay live-only.
+      void putCachedList({ sessions: data.sessions, pinnedSessionIds: data.pinnedSessionIds ?? [] });
+      // The tabs and the command palette read this instead of polling. Once
+      // the running channel is live it owns the running state, as below.
+      publishSessionList(sseAuthoritativeRef.current
+        ? { sessions: data.sessions, source: "live" }
+        : { sessions: data.sessions, runningSessionIds: data.runningSessionIds ?? [], runningSessions: data.runningSessions ?? [], source: "live" });
       const pins = data.pinnedSessionIds ?? [];
       const currentPins = pinnedSessionIdsRef.current;
       if (currentPins.length !== pins.length || currentPins.some((id, index) => id !== pins[index])) commitPinnedSessionIds(pins);
@@ -370,6 +390,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       if (sessionsAbortRef.current === controller) {
         sessionsAbortRef.current = null;
         initialLoadedRef.current = true;
+        setCachedRowsPending(false);
         setLoading(false);
         if (refreshQueuedRef.current) void loadSessions(false, true);
       }
@@ -387,6 +408,22 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     initialLoadDone.current = true;
     loadSessions(isFirst);
   }, [loadSessions, refreshKey]);
+
+  // Rows this browser cached paint at once; the first live answer replaces
+  // them, and a failed first load leaves them under the error banner. Running
+  // state and the list's validator are never taken from the cache.
+  useEffect(() => {
+    let cancelled = false;
+    void getCachedList().then((cached) => {
+      if (cancelled || !cached || liveRowsRef.current) return;
+      setAllSessions(cached.sessions);
+      if (cached.pinnedSessionIds.length > 0) commitPinnedSessionIds(cached.pinnedSessionIds);
+      if (!initialLoadedRef.current) setCachedRowsPending(true);
+      // A remounted sidebar must not turn the shared list from live back into cache.
+      if (readSessionList().source === "none") publishSessionList({ sessions: cached.sessions, source: "cache", fetchedAt: cached.savedAt });
+    });
+    return () => { cancelled = true; };
+  }, [commitPinnedSessionIds]);
 
   const projectsLoadSeqRef = useRef(0);
   const loadProjects = useCallback(async () => {
@@ -496,7 +533,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
         const data = JSON.parse(e.data) as {
           type?: string;
           runningSessionIds?: string[];
-          runningSessions?: Array<LivePlace & { id: string }>;
+          runningSessions?: RunningRpcSession[];
           exitedSessions?: ExitedRpcSession[];
           refreshSessionList?: boolean;
           sessionIds?: string[];
@@ -504,6 +541,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
         if (data.type === "running") {
           sseAuthoritativeRef.current = true;
           setRunningSessionIds(new Set(data.runningSessionIds ?? []));
+          publishSessionList({ runningSessionIds: data.runningSessionIds ?? [], ...(data.runningSessions ? { runningSessions: data.runningSessions } : {}) });
           setExitedSessions(new Map((data.exitedSessions ?? []).map((session) => [session.id, session])));
           if (data.runningSessions) {
             const nextPlaces: Record<string, LivePlace> = {};
@@ -1133,6 +1171,9 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
         onSelectSession(target, true);
         return;
       }
+      // Cached rows can lack a session the server has; retrying now would abort
+      // the first live answer, so the not-found path waits for it.
+      if (cachedRowsPending) return;
       if (restoreRetryRef.current < INITIAL_RESTORE_MAX_ATTEMPTS) {
         restoreRetryRef.current += 1;
         if (restoreRetryTimerRef.current) {
@@ -1163,7 +1204,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     setSelectedHostId(projectTargetId(top));
     expandProject(workspaceKeyOf(top), projectTargetId(top));
     provisionalSelectionRef.current = allSessions.length === 0;
-  }, [allSessions, selectedCwd, selectedPoolKey, initialSessionId, initialSessionHostId, skipInitialProjectSelection, onSelectSession, onInitialRestoreDone, sortedProjects, expandProject, loadSessions]);
+  }, [allSessions, cachedRowsPending, selectedCwd, selectedPoolKey, initialSessionId, initialSessionHostId, skipInitialProjectSelection, onSelectSession, onInitialRestoreDone, sortedProjects, expandProject, loadSessions]);
 
   // Default expansion: when the user has never stored an expansion choice,
   // expand only the active project.
@@ -1642,6 +1683,9 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     loadSessions();
   }, [onSessionDeleted, loadSessions]);
 
+  // Cached rows replace the skeleton once the workspaces they group under are known.
+  const showSkeleton = loading && !(cachedRowsPending && projects.length > 0);
+
   return (
     <div className="sidebar-shell" style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden", paddingBottom: "env(safe-area-inset-bottom)" }}>
       {addProjectOpen && (
@@ -1953,7 +1997,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
             minHeight: 80,
           }}
         >
-          {loading && (
+          {showSkeleton && (
             <div role="status" aria-live="polite" aria-label={t("sessionSidebar.loading")} style={{ display: "grid", gap: 10, padding: "10px 4px" }}>
               <div aria-hidden="true" className="skeleton" style={{ width: "78%", height: 18 }} />
               <div aria-hidden="true" className="skeleton" style={{ width: "92%", height: 30 }} />
@@ -1978,19 +2022,19 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
               <button className="load-retry-button" type="button" onClick={() => { loadSessions(false); void loadProjects(); }} style={{ minHeight: 32, padding: "4px 8px", border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "var(--bg-panel)", color: "var(--text)", cursor: "pointer", fontSize: 11, fontWeight: 600 }}>{t("sessionSidebar.refresh")}</button>
             </div>
           )}
-          {!loading && !projectsError && !error && sortedProjects.length === 0 && (
+          {!showSkeleton && !projectsError && !error && sortedProjects.length === 0 && (
             <div style={{ padding: "10px 4px", color: "var(--text-muted)", fontSize: 12, lineHeight: 1.5 }}>
               {t("projects.noProjects")}
             </div>
           )}
-          {!loading && !projectsError && !error && sortedProjects.length > 0 && visibleProjectEntries.length === 0 && (
+          {!showSkeleton && !projectsError && !error && sortedProjects.length > 0 && visibleProjectEntries.length === 0 && (
             <div style={{ padding: "14px 4px", color: "var(--text-dim)", fontSize: 11.5, lineHeight: 1.5 }}>
               {t("sessionSidebar.noMatches")}
             </div>
           )}
 
           <SubagentRowsContext.Provider value={subagentRows}>
-          {!loading && (pinnedSessions.length > 0 || (sessionDragActive && !filtersActive)) && (
+          {!showSkeleton && (pinnedSessions.length > 0 || (sessionDragActive && !filtersActive)) && (
             <PinnedSessionsGroup
               sessions={pinnedSessions}
               collapsed={pinnedCollapsed}

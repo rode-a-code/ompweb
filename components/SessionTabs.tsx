@@ -1,17 +1,16 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useMemo } from "react";
 import { X } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import type { SessionInfo } from "@/lib/types";
+import { useSessionList } from "@/hooks/useSessionList";
 
 /** One open session tab: the session id plus its host (sessions on different hosts can share ids). */
 export interface SessionTab {
   id: string;
   hostId?: string;
 }
-
-const REFRESH_MS = 15_000;
 
 function tabKey(tab: SessionTab): string {
   return `${tab.hostId ?? "local"}:${tab.id}`;
@@ -29,7 +28,7 @@ function sessionTitle(session: SessionInfo, untitled: string): string {
  * Tab strip above the chat for sessions opened this browser: click a tab to
  * switch to it, × to close the tab (the session itself is untouched — it
  * stays in the sidebar). Titles, running state and input-waiting state come
- * from the same `/api/sessions` list the sidebar reads.
+ * from the session list the sidebar publishes (lib/session-list-store.ts).
  *
  * Minimal scope: switching remounts the chat (like picking a session in the
  * sidebar), so per-tab scroll position is not preserved yet.
@@ -42,29 +41,9 @@ export function SessionTabs({ tabs, selectedId, onSelect, onClose }: {
   onClose: (tab: SessionTab, next: SessionInfo | null) => void;
 }) {
   const { t } = useI18n();
-  const [sessions, setSessions] = useState<SessionInfo[]>([]);
-  const [runningIds, setRunningIds] = useState<Set<string>>(new Set());
-  const [awaitingIds, setAwaitingIds] = useState<Set<string>>(new Set());
-
-  useEffect(() => {
-    let cancelled = false;
-    const load = async () => {
-      try {
-        const res = await fetch("/api/sessions");
-        if (!res.ok || cancelled) return;
-        const data = await res.json() as { sessions?: SessionInfo[]; runningSessionIds?: string[]; runningSessions?: Array<{ id: string; awaitingInput?: boolean }> };
-        if (cancelled) return;
-        setSessions(Array.isArray(data.sessions) ? data.sessions : []);
-        setRunningIds(new Set(data.runningSessionIds ?? []));
-        setAwaitingIds(new Set((data.runningSessions ?? []).filter((entry) => entry.awaitingInput).map((entry) => entry.id)));
-      } catch {
-        // Keep the last good list; the sidebar owns the load error state.
-      }
-    };
-    void load();
-    const timer = setInterval(() => void load(), REFRESH_MS);
-    return () => { cancelled = true; clearInterval(timer); };
-  }, []);
+  const { sessions, runningSessionIds, runningSessions } = useSessionList();
+  const runningIds = useMemo(() => new Set(runningSessionIds), [runningSessionIds]);
+  const awaitingIds = useMemo(() => new Set(runningSessions.filter((entry) => entry.awaitingInput).map((entry) => entry.id)), [runningSessions]);
 
   if (tabs.length === 0) return null;
   const byId = new Map(sessions.map((session) => [session.id, session]));

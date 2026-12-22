@@ -90,6 +90,7 @@ export function fakeIndexedDB() {
             }, true);
           },
           delete: (id) => request(() => { data.delete(id); }, true),
+          clear: () => request(() => { data.clear(); }, true),
           get: (id) => request(() => structuredClone(data.get(id))),
           getAll: () => request(() => [...data].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, value]) => structuredClone(value))),
         }),

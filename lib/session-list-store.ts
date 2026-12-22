@@ -1,0 +1,50 @@
+import type { RunningRpcSession } from "./rpc-manager";
+import type { SessionInfo } from "./types";
+
+/**
+ * The session list as the sidebar last received it, shared with the session
+ * tabs and the command palette. The sidebar stays the only fetcher of
+ * `/api/sessions` and publishes here after every live answer and every running
+ * frame; nothing in this module talks to the server.
+ */
+
+export type SessionListSource = "none" | "cache" | "live";
+
+export interface SessionListSnapshot {
+  sessions: SessionInfo[];
+  runningSessionIds: string[];
+  runningSessions: RunningRpcSession[];
+  /** Where `sessions` came from: nothing yet, this browser's cache, or the server. */
+  source: SessionListSource;
+  /** When the server produced these rows (the cache's save time for cached rows); null before that. */
+  fetchedAt: number | null;
+}
+
+const EMPTY: SessionListSnapshot = { sessions: [], runningSessionIds: [], runningSessions: [], source: "none", fetchedAt: null };
+
+let current = EMPTY;
+const listeners = new Set<() => void>();
+
+export function readSessionList(): SessionListSnapshot {
+  return current;
+}
+
+export function subscribeSessionList(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+/** Replaces the given fields; the others keep their value. Publishing `source: "live"` stamps `fetchedAt` unless given. */
+export function publishSessionList(update: Partial<SessionListSnapshot>): void {
+  const next: SessionListSnapshot = { ...current, ...update };
+  if (update.source === "live" && update.fetchedAt === undefined) next.fetchedAt = Date.now();
+  if (update.source === "none") next.fetchedAt = null;
+  current = next;
+  for (const listener of listeners) listener();
+}
+
+export function resetSessionListStoreForTests(): void {
+  current = EMPTY;
+}

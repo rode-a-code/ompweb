@@ -16,6 +16,7 @@ import { ExtensionDialog } from "./ExtensionDialog";
 import { SubagentTranscript } from "./SubagentTranscript";
 import { ChatMinimap, useMessageRefs } from "./ChatMinimap";
 import { ComposerPanels, useComposerCardVisibility } from "./ComposerPanels";
+import { CacheStatusBanner } from "./CacheStatusBanner";
 import { BtwHistoryDialog, type BtwPanelProps } from "./BtwPanel";
 import OmpWebLogo from "./OmpWebLogo";
 import { CHAT_COLUMN_MAX_WIDTH, MINIMAP_WIDTH } from "@/lib/chat-layout";
@@ -455,7 +456,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
   }, [onAgentEnd]);
 
   const {
-    loading, error, messages, entryIds, showPreCompactionHistory, streamState,
+    loading, error, cacheState, cachedAt, messages, entryIds, showPreCompactionHistory, streamState,
     agentRunning, bashRunning, pendingBash, deferredBash, modelNames, modelList, modelsLoading, modelError, modelThinkingLevels, modelThinkingLevelMaps, configuredThinkingLevel, observedThinkingLevel, thinkingLevelDisabled, fastModeEnabled, fastModeActive, slowModeSupported, slowModeEnabled, slowModeScope, usageLimit, scheduledPrompt,
     externalRunActive,
     toolPreset, sessionToolPreset,
@@ -1070,7 +1071,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
       onFollowUp={agentRunning ? handleFollowUp : undefined}
       outbox={!isNew}
       isStreaming={sessionBusy}
-      submissionBlocked={editingEntryId !== null || Boolean(selectedSubagentId)}
+      submissionBlocked={editingEntryId !== null || Boolean(selectedSubagentId) || cacheState !== "live"}
       model={displayModelValue}
       isAutoModelSelection={isAutoModelSelection}
       modelNames={modelNames}
@@ -1296,6 +1297,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
       ) : (
       <>
       {hostBanner}
+      <CacheStatusBanner state={cacheState} cachedAt={cachedAt} onRetry={retrySession} inset={CHAT_COLUMN_PADDING} />
       {/* clip, not just hidden: scrollIntoView (scroll to bottom, search jumps) also
           scrolls a hidden-overflow box, which shifted the transcript up and left a blank
           band above the composer. The class stays as the fallback where clip is unknown. */}
