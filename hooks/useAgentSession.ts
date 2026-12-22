@@ -71,6 +71,7 @@ export type { SubagentInfo } from "@/lib/subagent-types";
 // Pure helpers extracted to sibling modules (extraction only — no logic changes).
 import { EMPTY_QUEUE, EMPTY_SERVER_OUTBOX, applyOutboxSnapshot, isQueuedWhileShellRunning, markOutboxUncertain, mergeHeldMessages, rememberLocalOutbox, rememberOutboxEntries, representOutboxIds } from "./useAgentSession-queue";
 import { readQueueSnapshot } from "@/lib/client-message-ids";
+import { AT_BOTTOM_PX } from "@/lib/chat-lazy-load";
 import type { QueuedMessages, ServerOutbox } from "./useAgentSession-queue";
 import {
   NOTICE_ERROR_VISIBLE_MS,
@@ -4952,7 +4953,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     // Recompute even while idle: otherwise the flag stays false after a run
     // ends while the user is scrolled up, and a message that arrives outside
     // a run (queued follow-up, steering reply) would never auto-scroll.
-    completionScrollAllowedRef.current = end.getBoundingClientRect().bottom - container.getBoundingClientRect().bottom <= 24;
+    completionScrollAllowedRef.current = end.getBoundingClientRect().bottom - container.getBoundingClientRect().bottom <= AT_BOTTOM_PX;
+  }, []);
+
+  // Opening a tool call, a thinking block or a long message pushes the end of the chat away without a scroll event:
+  // the reader is in what they opened, so the next update must not pull them to the bottom.
+  const handleExpandClick = useCallback((event: MouseEvent) => {
+    if (event.target instanceof Element && event.target.closest('[aria-expanded="false"]:not([aria-haspopup]), details:not([open]) > summary')) completionScrollAllowedRef.current = false;
   }, []);
 
   // Apply a run omp has going for `sid` to this chat: its phase, bridges, roster and settlement waits.
@@ -5200,13 +5207,15 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     container.addEventListener("touchstart", markUserScrollIntent, { passive: true });
     container.addEventListener("touchmove", markUserScrollIntent, { passive: true });
     container.addEventListener("scroll", handleScrollPositionChange, { passive: true });
+    container.addEventListener("click", handleExpandClick);
     return () => {
       container.removeEventListener("wheel", markUserScrollIntent);
       container.removeEventListener("touchstart", markUserScrollIntent);
       container.removeEventListener("touchmove", markUserScrollIntent);
       container.removeEventListener("scroll", handleScrollPositionChange);
+      container.removeEventListener("click", handleExpandClick);
     };
-  }, [messages.length, loading, handleScrollPositionChange, markUserScrollIntent]);
+  }, [messages.length, loading, handleScrollPositionChange, handleExpandClick, markUserScrollIntent]);
 
   // Follow the conversation: scroll to the user's latest message when they
   // send one, then keep the newest content in view while the agent streams.

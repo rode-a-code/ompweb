@@ -160,7 +160,7 @@ interface ProjectRowProps {
   onMoveProject: (project: ManagedProject, delta: -1 | 1) => void;
   /** A real sort is active: only pinned rows reorder by hand, the rest follow the sort. */
   sorted: boolean;
-  onTogglePin: (project: ManagedProject) => Promise<void>;
+  onTogglePin: (project: ManagedProject) => void;
   isDragTarget: boolean;
   removeBusy: boolean;
   onSelectSession: (s: SessionInfo) => void;
@@ -448,7 +448,7 @@ function ProjectRow({
           <button
             type="button"
             className="sidebar-project-action"
-            onClick={() => void onTogglePin(project)}
+            onClick={() => onTogglePin(project)}
             aria-label={t("projects.pin", { name: label })}
             title={pinned ? t("projects.unpin", { name: label }) : t("projects.pin", { name: label })}
             aria-pressed={pinned}

@@ -38,6 +38,7 @@ import { resolveAvailableThinkingLevels } from "@/lib/thinking-levels";
 import { asBracketedPaste, toTerminalKeyData } from "@/lib/terminal-input";
 import { AgentLinkContext, agentLinkTarget } from "@/lib/agent-links";
 import {
+  AT_BOTTOM_PX,
   captureScrollDistance,
   getNextVisibleCount,
   INITIAL_VISIBLE_COUNT,
@@ -709,10 +710,11 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
     };
     // A scroller that shrinks (the phone keyboard opening, the composer or an
     // ask panel growing) keeps its top edge, so the newest messages slide
-    // under the composer. Keep a reader whose old view reached the bottom there.
+    // under the composer. Keep a reader whose old view reached the bottom there;
+    // one who scrolled up, however little, keeps the lines they are reading.
     let height = el.clientHeight;
     const resize = new ResizeObserver(() => {
-      const wasAtBottom = el.scrollTop + height >= el.scrollHeight - 96;
+      const wasAtBottom = el.scrollTop + height >= el.scrollHeight - AT_BOTTOM_PX;
       height = el.clientHeight;
       if (wasAtBottom) el.scrollTop = el.scrollHeight;
     });

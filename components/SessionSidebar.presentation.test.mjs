@@ -262,6 +262,59 @@ test("workspace pins lead in every sort mode, and Move and drag stay within one 
   }
 });
 
+test("a workspace pin shows before the server answered, a second pin is not dropped meanwhile, and a refused one goes back", async () => {
+  const original = { fetch: globalThis.fetch, Worker: globalThis.Worker, SharedWorker: globalThis.SharedWorker, matchMedia: window.matchMedia, error: toast.error };
+  globalThis.Worker = FakeWorker;
+  globalThis.SharedWorker = undefined;
+  window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  const errors = [];
+  toast.error = (message) => { errors.push(message); };
+  const stored = new Map([["/w/a", undefined], ["/w/b", undefined], ["/w/c", undefined]]);
+  const held = [];
+  globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(String(input), "http://localhost");
+    if (url.pathname === "/api/projects" && init.method === "PATCH") {
+      const body = JSON.parse(init.body);
+      return new Promise((resolve) => held.push({
+        body,
+        accept: () => { stored.set(body.cwd, body.pinOrder ?? undefined); resolve(Response.json({ projects: [] })); },
+        refuse: () => resolve(Response.json({ error: "Workspace update refused" }, { status: 400 })),
+      }));
+    }
+    if (url.pathname === "/api/projects") {
+      return Response.json({ projects: [...stored].map(([path, pinOrder], sortOrder) => ({ path, alias: path.slice(3), sortOrder, pinOrder })) });
+    }
+    if (url.pathname === "/api/sessions") return Response.json({ sessions: [] });
+    return Response.json({});
+  };
+  const names = () => [...document.querySelectorAll(".sidebar-project-header .sidebar-project-identity")].map((node) => node.textContent);
+  const pin = (name) => fireEvent.click(screen.getByRole("button", { name: translate("projects.pin", { name }) }));
+  try {
+    render(React.createElement(SessionSidebar, { selectedSessionId: null, skipInitialProjectSelection: true, onSelectSession() {}, addProjectOpen: false, setAddProjectOpen() {}, usageVisible: false }));
+    await waitFor(() => assert.deepEqual(names(), ["a", "b", "c"]));
+
+    pin("c");
+    assert.deepEqual(names(), ["c", "a", "b"], "shown while the write is unanswered");
+    pin("b");
+    assert.deepEqual(names(), ["c", "b", "a"]);
+    await waitFor(() => assert.equal(held.length, 1, "the second write waits for the first"));
+    await act(async () => { held[0].accept(); });
+    await waitFor(() => assert.equal(held.length, 2));
+    assert.deepEqual(held[1].body, { cwd: "/w/b", pinOrder: 1 });
+    await act(async () => { held[1].refuse(); });
+    await waitFor(() => assert.deepEqual(names(), ["c", "a", "b"]));
+    assert.deepEqual(errors, ["Workspace update refused"]);
+  } finally {
+    cleanup();
+    localStorage.clear();
+    toast.error = original.error;
+    globalThis.fetch = original.fetch;
+    globalThis.Worker = original.Worker;
+    globalThis.SharedWorker = original.SharedWorker;
+    window.matchMedia = original.matchMedia;
+  }
+});
+
 test("the sidebar refetches its projects and sessions when the loaded pools change, not on their first load or an unchanged frame", async () => {
   const original = { fetch: globalThis.fetch, Worker: globalThis.Worker, SharedWorker: globalThis.SharedWorker, matchMedia: window.matchMedia };
   globalThis.Worker = FakeWorker;

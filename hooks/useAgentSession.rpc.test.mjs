@@ -9604,3 +9604,25 @@ test("an offline send follows its held bubble when the worker list arrives befor
   assert.ok(followed > 0, "a committed Send follows the held bubble without waiting for another server frame");
 });
 
+test("an update does not pull a reader to the bottom after they opened a tool call there", async () => {
+  resetWorld();
+  primeSession("expand-scroll", [userMsg("before", "before")]);
+  const { w, es } = await startRun("expand-scroll", "go");
+  const container = document.createElement("div");
+  const toggle = document.createElement("button");
+  toggle.setAttribute("aria-expanded", "false");
+  container.append(toggle);
+  const end = document.createElement("div");
+  let followed = 0;
+  Object.defineProperty(end, "scrollIntoView", { value: () => { followed++; }, configurable: true });
+  w.latest.scrollContainerRef.current = container;
+  w.latest.messagesEndRef.current = end;
+  const reply = (id) => act(async () => { es.emit({ type: "message_end", message: assistantMsg(id, `answer ${id}`) }); await sleep(60); });
+  await reply("a1");
+  assert.ok(followed > 0, "a reader at the bottom follows the reply");
+  toggle.click();
+  followed = 0;
+  await reply("a2");
+  assert.equal(followed, 0);
+});
+

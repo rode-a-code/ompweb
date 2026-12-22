@@ -2,6 +2,8 @@
 export const INITIAL_VISIBLE_COUNT = 20;
 /** Rows added each time the user scrolls up to the oldest drawn one. */
 export const VISIBLE_PAGE_SIZE = 50;
+/** A reader this close to the end of the chat is at the bottom: new messages and a resized chat area keep them there. */
+export const AT_BOTTOM_PX = 24;
 
 export function getVisibleRenderWindow(totalCount: number, visibleCount: number): {
   startIndex: number;

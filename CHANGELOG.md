@@ -6,6 +6,15 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ## [Unreleased]
 
+## [v0.9.0-rode.3] - 2026-12-22
+
+### Changed
+- **Pinning a workspace shows at once.** The workspace moves the moment you click its pin; before, nothing happened until the server had read the whole workspace list again. Several pins in a row are all kept, and one the server refuses goes back with a message.
+
+### Fixed
+- **The chat no longer jumps to the bottom while you type.** When you had scrolled up a little (less than about four lines), every line the composer gained or lost, and the phone keyboard opening, moved the chat to the very bottom. Now only a chat that is at the bottom stays there.
+- **Opening a tool call or a long message at the end of the chat is no longer undone by the next update**, which used to scroll past it to the bottom.
+
 ## [v0.9.0-rode.2] - 2026-12-22
 
 Changes of the `rode-a-code/ompweb` fork on top of v0.9.0 (see `docs/FORK.md`).

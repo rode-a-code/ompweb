@@ -1283,19 +1283,23 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     }
   }, [addProjectBusy, addProjectHostId, loadProjects, activateProject, setAddProjectOpen]);
 
-  const handleUpdateProjectPresentation = useCallback(async (project: ManagedProject, updates: { alias?: string | null; sortOrder?: number | null; pinOrder?: number | null; launchConfig?: ProjectLaunchConfig | null }) => {
+  type PresentationUpdates = { alias?: string | null; sortOrder?: number | null; pinOrder?: number | null; launchConfig?: ProjectLaunchConfig | null };
+  const patchProject = useCallback(async (project: ManagedProject, updates: PresentationUpdates) => {
+    const response = await fetch("/api/projects", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...projectRequestTarget(project), ...updates }) });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({})) as { error?: string; code?: string };
+      throw new Error(body.error || body.code ? formatApiError(body) : t("projects.updateFailed"));
+    }
+  }, [t]);
+  const handleUpdateProjectPresentation = useCallback(async (project: ManagedProject, updates: PresentationUpdates) => {
     try {
-      const response = await fetch("/api/projects", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...projectRequestTarget(project), ...updates }) });
-      if (!response.ok) {
-        const body = await response.json().catch(() => ({})) as { error?: string; code?: string };
-        throw new Error(body.error || body.code ? formatApiError(body) : t("projects.updateFailed"));
-      }
+      await patchProject(project, updates);
       await loadProjects();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
       throw error;
     }
-  }, [loadProjects, t]);
+  }, [patchProject, loadProjects]);
 
   /** Whether two projects can trade places by hand: same sidebar group and same
    *  pin state. Order and pins are per group; the cluster is one group, pool
@@ -1395,19 +1399,34 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     await persistProjectOrder(moved, next);
   }, [reorderableProjects, persistProjectOrder]);
 
-  /** Pin to the end of the pinned group, or unpin. */
-  const handleTogglePin = useCallback(async (project: ManagedProject) => {
-    if (orderWriteBusyRef.current) return;
-    orderWriteBusyRef.current = true;
+  // Pins show at once and are written one after another; the list is read again after the last one.
+  const pinWritesRef = useRef<{ pending: number; tail: Promise<void> }>({ pending: 0, tail: Promise.resolve() });
+  /** Pin to the end of the pinned group, or unpin. A refused write puts the workspace back. */
+  const handleTogglePin = useCallback((project: ManagedProject) => {
+    const writes = pinWritesRef.current;
+    if (orderWriteBusyRef.current && writes.pending === 0) return;
+    const id = projectIdentity(project);
+    const show = (pinOrder: number | undefined) => setProjects((list) => list.map((entry) => (projectIdentity(entry) === id ? { ...entry, pinOrder } : entry)));
     const pinOrder = project.pinOrder !== undefined ? null : nextPinOrder(sortedProjects.filter((other) => projectTargetId(other, pools) === projectTargetId(project, pools)));
-    try {
-      await handleUpdateProjectPresentation(project, { pinOrder });
-    } catch {
-      // handleUpdateProjectPresentation already toasted the failure.
-    } finally {
+    // A read that started before this click would bring the old order back.
+    projectsLoadSeqRef.current += 1;
+    projectsLoadingRef.current = false;
+    show(pinOrder ?? undefined);
+    orderWriteBusyRef.current = true;
+    writes.pending += 1;
+    writes.tail = writes.tail.then(async () => {
+      try {
+        await patchProject(project, { pinOrder });
+      } catch (error) {
+        show(project.pinOrder);
+        toast.error(error instanceof Error ? error.message : String(error));
+      }
+      writes.pending -= 1;
+      if (writes.pending > 0) return;
       orderWriteBusyRef.current = false;
-    }
-  }, [pools, sortedProjects, handleUpdateProjectPresentation]);
+      void loadProjects();
+    });
+  }, [pools, sortedProjects, patchProject, loadProjects]);
 
   /** Write one pin change: the list shows `next` at once and reverts if the
    *  server refuses. */
