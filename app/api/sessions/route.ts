@@ -1,6 +1,8 @@
 import { createHash } from "crypto";
-import { ifNoneMatchSatisfied } from "@/lib/api-utils";
-import { listSessionsAllHosts } from "@/lib/hosts/session-index";
+import { apiErrorResponse, ifNoneMatchSatisfied } from "@/lib/api-utils";
+import { createServerTiming, withServerTiming } from "@/lib/load-timing";
+import { HostOpError } from "@/lib/hosts/link-protocol";
+import { assertLocalListKnown, listSessionsAllHosts } from "@/lib/hosts/session-index";
 import { getRunningRpcSessions } from "@/lib/rpc-manager";
 import { loadSessionPins } from "@/lib/session-pin-registry";
 
@@ -15,37 +17,42 @@ const SESSION_LIST_HEADERS = {
 } as const;
 
 export async function GET(req: Request) {
+  const timing = createServerTiming();
   try {
     const filterId = new URL(req.url).searchParams.get("id");
 
-    const sessions = await listSessionsAllHosts();
-    const runningSessions = getRunningRpcSessions();
+    const sessions = await timing.timeAsync("host-list", () => listSessionsAllHosts());
+    if (sessions.length === 0) assertLocalListKnown();
+    const runningSessions = timing.time("running", () => getRunningRpcSessions());
     const runningSessionIds = runningSessions.map((s) => s.id);
 
     if (filterId) {
       const matched = sessions.filter((s) => s.id === filterId);
       const body = { sessions: matched, runningSessionIds, runningSessions };
-      const bodyJson = JSON.stringify(body);
-      return new Response(bodyJson, {
+      const bodyJson = timing.time("serialise", () => JSON.stringify(body));
+      return withServerTiming(new Response(bodyJson, {
         headers: { "Content-Type": "application/json", ...SESSION_LIST_HEADERS },
-      });
+      }), timing);
     }
 
     // Pins are read fresh (a tiny file) so a pin made on another device shows on
     // the next poll. Pins whose session is gone (deleted or archived elsewhere)
     // are left out; live sessions not yet flushed to disk keep theirs.
     const listedIds = new Set([...sessions.map((s) => s.id), ...runningSessionIds]);
-    const pinnedSessionIds = loadSessionPins().filter((id) => listedIds.has(id));
+    const pinnedSessionIds = timing.time("pins", () => loadSessionPins().filter((id) => listedIds.has(id)));
     const body = { sessions, runningSessionIds, runningSessions, pinnedSessionIds };
-    const bodyJson = JSON.stringify(body);
     // Gzip and identity carry the same JSON but not the same bytes.
-    const etag = `W/"${createHash("sha1").update(bodyJson).digest("hex").slice(0, 16)}"`;
+    const { bodyJson, etag } = timing.time("serialise", () => {
+      const json = JSON.stringify(body);
+      return { bodyJson: json, etag: `W/"${createHash("sha1").update(json).digest("hex").slice(0, 16)}"` };
+    });
     const headers = { ...SESSION_LIST_HEADERS, ETag: etag, Vary: "Cookie, Accept-Encoding" };
     if (ifNoneMatchSatisfied(req.headers.get("if-none-match"), etag)) {
-      return new Response(null, { status: 304, headers });
+      return withServerTiming(new Response(null, { status: 304, headers }), timing);
     }
-    return new Response(bodyJson, { headers: { ...headers, "Content-Type": "application/json" } });
+    return withServerTiming(new Response(bodyJson, { headers: { ...headers, "Content-Type": "application/json" } }), timing);
   } catch (error) {
+    if (error instanceof HostOpError) return apiErrorResponse(error);
     return Response.json(
       { error: error instanceof Error ? error.message : String(error), code: "internal_error" },
       { status: 500, headers: { "Cache-Control": "no-store" } },

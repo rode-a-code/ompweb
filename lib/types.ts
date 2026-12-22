@@ -514,8 +514,8 @@ export interface ManagedProject {
   alias?: string;
   /** Explicit sidebar position for registered projects. */
   sortOrder?: number;
-  /** Set when pinned: position among pinned workspaces (lower first). Pins
-   *  only apply while the sidebar sorts by name or activity. */
+  /** Set when pinned: position among pinned workspaces (lower first); pinned
+   *  ones lead in every sort mode. */
   pinOrder?: number;
   /** Workspace-level omp launch configuration. */
   launchConfig?: ProjectLaunchConfig;

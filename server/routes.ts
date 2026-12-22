@@ -36,6 +36,7 @@ import * as hosts from "@/app/api/hosts/route";
 import * as hostsIdCluster from "@/app/api/hosts/[id]/cluster/route";
 import * as hostsIdUpdates from "@/app/api/hosts/[id]/updates/route";
 import * as hostsIdMaintenance from "@/app/api/hosts/[id]/maintenance/route";
+import * as loadTimings from "@/app/api/load-timings/route";
 import * as manifest from "@/app/api/manifest/route";
 import * as mcp from "@/app/api/mcp/route";
 import * as mediaHash from "@/app/api/media/[hash]/route";
@@ -148,6 +149,7 @@ export const ROUTE_MODULES: Record<string, RouteModule> = {
   "hosts/[id]/cluster": hostsIdCluster,
   "hosts/[id]/maintenance": hostsIdMaintenance,
   "hosts/[id]/updates": hostsIdUpdates,
+  "load-timings": loadTimings,
   "manifest": manifest,
   "mcp": mcp,
   "media/[hash]": mediaHash,

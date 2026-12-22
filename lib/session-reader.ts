@@ -55,8 +55,13 @@ function matchParentSessionId(
   return knownIds.has(parentSession) ? parentSession : undefined;
 }
 
+/** A cold list slower than this is logged in one line: durations and counts, never a path. */
+const SLOW_SESSION_LIST_MS = 500;
+
 async function loadAllSessions(): Promise<SessionInfo[]> {
+  const startedAt = Date.now();
   const ompSessions: OmpSessionInfo[] = await listAllSessionInfos();
+  const scannedAt = Date.now();
   const pathToId = new Map<string, string>();
   const knownIds = new Set<string>();
   for (const s of ompSessions) {
@@ -66,15 +71,19 @@ async function loadAllSessions(): Promise<SessionInfo[]> {
 
   // Resolve each unique cwd to its project root (main repo shared by all
   // worktrees). resolveProject caches per-cwd, so this is cheap after warmup.
-  // Bound concurrency so 100+ unique cwds don't spawn 100 parallel git processes.
+  // Bound concurrency: a cwd may cost a git process or a slow network read.
   const uniqueCwds = [...new Set(ompSessions.map((s) => s.cwd).filter(Boolean))];
   const projectByCwd = new Map<string, ProjectInfo>();
   const CONCURRENCY = 6;
   for (let i = 0; i < uniqueCwds.length; i += CONCURRENCY) {
     const chunk = uniqueCwds.slice(i, i + CONCURRENCY);
     await Promise.all(chunk.map(async (cwd) => {
-      projectByCwd.set(cwd, await resolveProject(cwd));
+      projectByCwd.set(cwd, await resolveProject(cwd, { allowStale: true }));
     }));
+  }
+  const resolvedAt = Date.now();
+  if (resolvedAt - startedAt > SLOW_SESSION_LIST_MS) {
+    console.warn(`[omp-web] cold session list: scan ${scannedAt - startedAt} ms, resolve ${resolvedAt - scannedAt} ms, ${ompSessions.length} sessions, ${uniqueCwds.length} cwds`);
   }
 
   return ompSessions.map((s) => {
@@ -280,8 +289,14 @@ export async function resolveSessionIdByPath(filePath: string): Promise<string |
  */
 export async function resolveParentSessionId(parentSession: string): Promise<string | undefined> {
   if (!parentSession) return undefined;
-  const byPath = await resolveSessionIdByPath(parentSession);
+  // Both cache lookups answer without a list: a parent the scan has already seen (by path, or by id while its
+  // file is still there) must not wait for the full list the path lookup falls back to.
+  const byPath = getPathToIdCache().get(sessionPathKey(parentSession));
   if (byPath) return byPath;
+  const knownPath = getPathCache().get(parentSession);
+  if (knownPath && existsSync(knownPath)) return parentSession;
+  const listed = await resolveSessionIdByPath(parentSession);
+  if (listed) return listed;
   // Id form: only accept it when a session file with that id still exists.
   return (await resolveSessionPath(parentSession)) ? parentSession : undefined;
 }

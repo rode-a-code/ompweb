@@ -339,6 +339,7 @@ test("expanded oversized user message can be collapsed again", (t) => {
 
   const view = render(React.createElement(MessageView, { message: { role: "user", content: "long\n\n".repeat(200) } }));
   const resize = () => act(() => { for (const observer of observers) observer.callback([]); });
+  resize(); // A browser reports once right after observe().
   fireEvent.click(view.getByRole("button", { name: "Show full input" }));
   resize();
   const toggle = view.getByRole("button", { name: "Collapse input" });

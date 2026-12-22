@@ -3645,10 +3645,12 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                     <line x1="20" y1="9" x2="23" y2="9" /><line x1="20" y1="14" x2="23" y2="14" />
                     <line x1="1" y1="9" x2="4" y2="9" /><line x1="1" y1="14" x2="4" y2="14" />
                   </svg>
-                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
-                    {currentName ?? (modelOptions.length > 0
-                      ? t("chatInput.selectModel")
-                      : showModelsLoading ? t("chatInput.loadingModels") : t("chatInput.noModels"))}
+                  <span className="composer-model-label" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
+                    <bdi>
+                      {currentName ?? (modelOptions.length > 0
+                        ? t("chatInput.selectModel")
+                        : showModelsLoading ? t("chatInput.loadingModels") : t("chatInput.noModels"))}
+                    </bdi>
                   </span>
                   <ChevronDown size={12} strokeWidth={1.8} style={{ flexShrink: 0, opacity: 0.7, transform: modelDropdownOpen ? "rotate(180deg)" : "none", transition: "transform var(--dur-fast) var(--ease-out-warm)" }} aria-hidden="true" />
                 </button>

@@ -14,14 +14,16 @@ import type { WorkspaceOwner } from "./workspace-types";
 const SESSION_NOT_FOUND = { error: "Session not found", code: "session_not_found" } as const;
 
 /** Resolve a session id to the host holding its file: a live session's own host first, then the
- * hosts' lists. A 404 JSON response only when absence is confirmed across all hosts; otherwise 503. */
+ * hosts' lists. A 404 JSON response only when absence is confirmed across all hosts; otherwise 503.
+ * `fresh` forgoes the cached positive: a caller about to declare a session gone must re-ask the lists. */
 export async function resolveSessionHostOr404(
   id: string,
+  { fresh = false }: { fresh?: boolean } = {},
 ): Promise<{ host: Host } | { response: Response }> {
   const live = getRpcSession(id);
   if (live?.isAlive()) return { host: live.host };
   try {
-    const host = await hostForSessionId(id);
+    const host = await hostForSessionId(id, { fresh });
     return host ? { host } : { response: Response.json(SESSION_NOT_FOUND, { status: 404 }) };
   } catch (error) {
     // Nothing was sent: a command the composer holds is refused, not lost.

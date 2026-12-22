@@ -248,7 +248,10 @@ lib/
   session-match-listing.ts   server: lists a session's search hits counted per rendered text node (remark parse)
   session-pins.ts      pure pinned-session helpers: parse, pin/unpin, failed-toggle restore, Pinned-group partition (client + tests)
   session-pin-registry.ts  on-disk pinned sessions (~/.omp/agent/omp-web/session-pins.json)
-  session-cache.ts     browser: IndexedDB copy of the session list and the newest tip view of recent transcripts (`ompweb-session-cache`; paints a screen before the server answers; Settings toggle `ompweb.sessionCache.enabled`)
+  session-cache.ts     browser: IndexedDB copy of the session list, the workspaces and the newest tip view of recent transcripts (`ompweb-session-cache`; paints a screen before the server answers; cached workspaces only paint: they never prune expansion keys or fix the auto-selected project; Settings toggle `ompweb.sessionCache.enabled`)
+  load-timing.ts       shared load-timing schema (enums and numbers only, never a free string) and the `Server-Timing` helper
+  load-timing-client.ts  browser: `startSessionLoad()` opens a session record, `markLoad()` marks plus resource timings fill it and the app-load record; a session record ends at `transcript-painted` (after React's commit, not when the data arrives); each is POSTed to `/api/load-timings` a second after it ends
+  load-timing-store.ts   records rebuilt field by field → `<agent dir>/omp-web/load-timings.jsonl` (renamed to `.jsonl.1` above 2 MiB)
   session-list-store.ts  browser: the sidebar's last `/api/sessions` result, published for SessionTabs and CommandPalette
   session-resume.ts    running-session list for auto-resume after a restart
   web-auth.ts          password-hash check + session cookie signing
@@ -336,6 +339,7 @@ scripts/
   licenses.ts         the release's `licenses/`: license files of every npm package the server and client bundles hold (Bun.build metafiles; build-client.ts writes build/client-packages.json) and `bun-LICENSE-<version>.md`, the vendored license of the embedded Bun runtime. Bumping Bun: vendor its LICENSE.md for the new version (build-binary.ts otherwise falls back to the newest vendored one with a warning, scripts/bun-license.ts)
 
 .github/workflows/verify-pr.yml  downloads the committed pin's runner (`fetch-runner.ts`) for the smoke tests, the binary build and the upgrade test; `publish.yml` and `prerelease.yml` pin the newest matching fork release first (`fetch-runner.ts --latest`) and record it in `omp-runner.json` of the build and in the release notes. There are no runner-only releases and no runner build here: the fork's `oml` build compiles and releases the runners (`ompweb-omp-<platform>[.exe]`, `ompweb-omp.sha256`, `ompweb-omp.json`)
+.github/workflows/rode-release.yml  this fork's releases: `ompweb.tgz` and its SHA-256 on `rode-v*` tags (`docs/FORK.md`). Both launchers default `OMP_WEB_DISABLE_AUTOUPDATE=1`; never push `v*` tags here, upstream's `publish.yml` runs on them
 
 dist/                 build output (git-ignored, shipped in the package); the production server reads index.html and assets from here
 omp-runner.json       `{ repo, tag }`: the oh-my-pi fork release this ompweb build fetches its runner from (`OMP_RUNNER_PIN`, `lib/omp/omp-cli.ts`); shipped in the npm package and baked into the binary
@@ -1754,10 +1758,12 @@ during the wait.
   The header sort button (`omp-web:project-sort` in `localStorage`, per
   browser) switches to Alphabetical (label A→Z) or Last updated (newest last
   message first: `lastMessageAt` from the session tail scan, else the file
-  mtime) — the latter deliberately reorders on activity. While a
-  sort is active, rows get a pin toggle: pinned projects (`pinOrder` in the
-  registry, pinned to the end of the group) lead in their own manual order and
-  alone keep Move up/down and drag; pins are ignored under "None".
+  mtime) — the latter deliberately reorders on activity. Every row has a pin
+  toggle: pinned projects (`pinOrder` in the registry, pinned to the end of the
+  group) lead in their own order in every sort mode. Move up/down and drag work
+  only between rows of the same pin state; while a sort is active only pinned
+  rows move. An unpinned move numbers `sortOrder` over the group's whole manual
+  order, pinned rows keeping their slots (`manualOrderWithUnpinned`).
   Expanded project paths live
   in `localStorage` (`omp-web:expanded-projects`), defaulting to only the
   active/restored project expanded, and stale keys are pruned against the
@@ -1855,7 +1861,10 @@ during the wait.
 
 ### Session list caching — new sessions must appear immediately
 - The sidebar and command palette list sessions per host: `listSessionsAllHosts()` (`lib/hosts/session-index.ts`) calls each host's `listSessions` op and caches it 30 s per host (`LIST_TTL_MS`, the daemon's own TTL). **This machine's list is its daemon's**; a host that fails or is offline keeps its last list. Nothing on main parses session files to build it.
-- **A lookup miss is not deletion while any host's list is unavailable.** `hostForSessionId()` returns no host only after successful current-generation discovery across all registered hosts; offline or failed-refresh lists produce retryable 503, including a cold remote cache after main restarts while the local daemon is already online. Cached positive mappings remain usable. Outbox acceptance retains validated messages during unknown ownership and normal host-hello dispatch resolves them later; never guess a local owner or trust a caller's host hint.
+- **An empty answer needs a known local list.** `/api/sessions` and `/api/projects` call `assertLocalListKnown()` before answering with nothing: until the daemon has listed once they answer a retryable 503, never `[]`. The sidebar asks again every 3 s (`FIRST_LOAD_RETRY_MS`) until its first success, and AppShell shows Get Started only after a successful empty workspace list.
+- **A lookup miss is not deletion while any host's list is unavailable.** `hostForSessionId()` returns no host only after successful current-generation discovery across all registered hosts; offline or failed-refresh lists produce retryable 503, including a cold remote cache after main restarts while the local daemon is already online. Cached positive mappings remain usable. Outbox acceptance retains validated messages during unknown ownership and normal host-hello dispatch resolves them later; never guess a local owner or trust a caller's host hint. A session in an online host's cached list, expired or invalidated, is answered at once and refreshes nothing; an online host earlier in sidebar order that has no list yet keeps the lookup on the waiting path. `sessionSpawnTarget` asks the host `sessionFileExists` for a cached entry before omp is started with it (501 from an older daemon: unchecked), and the outbox's final check uses `resolveSessionHostOr404(id, { fresh: true })`.
+- **`resolveProject` runs git only** for a `.git` file, a `.git` directory with a `commondir` file or an unusual HEAD; a plain checkout is read from its own `.git/HEAD`, and a cwd without `.git` spawns no git. The session list passes `allowStale`, and removed-worktree lookups share one registry read for 5 s.
+- **A `set_model` answered with exactly omp's `Model not found: <provider>/<id>`** replaces the child once (`replaceableForModelSwitch`, `lib/agent-command.ts`) when it is idle and its session file exists: omp loads credentials and the catalog only at startup.
 - The daemon's `listSessions` is `listAllSessions()` (`lib/session-reader.ts`): a 30 s TTL list cache plus an mtime-keyed directory walk in `lib/omp/session-files.ts` (`listSessionFiles`), both in the daemon process.
 - The walk cache keys on the **sessions root** mtime. On Windows/NTFS a new
   `.jsonl` inside an existing project subdirectory does NOT bump the root
@@ -1959,7 +1968,10 @@ during the wait.
   composer), in-memory per page load. It is **omp-web's own stack**, never the
   browser History API — the app only ever `router.replace`s `?session=`, and
   the real history stack belongs to the mobile back-gesture / exit-guard
-  machinery (`useSidebarHistory` + the popstate bridge).
+  machinery (`useSidebarHistory` + the popstate bridge). Back also closes the
+  compact right panel and, on every layout, full-page Settings first. Settings
+  overlays `<main>`: the sidebar and chat stay mounted (the chat `inert`,
+  `ChatWindow covered`), and closing it bumps `refreshKey` once.
 - AppShell records views from one effect keyed on
   `(selectedSession?.id, newSessionCwd)`: recording the entry the cursor
   already sits on is a no-op, which is what makes back/forward

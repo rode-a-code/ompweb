@@ -1,13 +1,13 @@
 import type { SessionData } from "@/hooks/useAgentSession-stream";
 import { isRecord } from "./type-guards";
-import type { SessionInfo } from "./types";
+import type { ManagedProject, SessionInfo } from "./types";
 
 /**
- * This browser's copy of what the server answered last: the session list and
- * the newest tip view of recently opened transcripts, in IndexedDB
- * (unencrypted, this device only). It only paints a screen before the server
- * answers; a live answer replaces it wholesale. Running state is never stored
- * and a cached validator is never sent, so omp stays the only authority.
+ * This browser's copy of what the server answered last: the session list, the
+ * workspaces and the newest tip view of recently opened transcripts, in
+ * IndexedDB (unencrypted, this device only). It only paints a screen before the
+ * server answers; a live answer replaces it wholesale. Running state is never
+ * stored and a cached validator is never sent, so omp stays the only authority.
  *
  * Every call is a no-op when IndexedDB or storage is unavailable.
  */
@@ -18,9 +18,10 @@ export const SESSION_CACHE_VERSION = 1;
 export const SESSION_CACHE_ENABLED_KEY = "ompweb.sessionCache.enabled";
 export const DEFAULT_CAPS = { maxSessions: 12, maxBytes: 32 * 1024 * 1024, maxEntryBytes: 4 * 1024 * 1024 };
 
-/** One object store: the list under `list`, the per-session index under `index`, each transcript under `session:<key>`. */
+/** One object store: the session list under `list`, the workspaces under `projects`, the per-session index under `index`, each transcript under `session:<key>`. */
 const STORE = "entries";
 const LIST_KEY = "list";
+const PROJECTS_KEY = "projects";
 const INDEX_KEY = "index";
 const SESSION_PREFIX = "session:";
 
@@ -222,6 +223,29 @@ export async function putCachedList(value: { sessions: SessionInfo[]; pinnedSess
   try {
     await serialized(() => transact("readwrite", (store) => {
       store.put({ id: LIST_KEY, sessions: value.sessions, pinnedSessionIds: value.pinnedSessionIds, savedAt: Date.now() });
+    }));
+  } catch {
+    // Quota or a missing store: the next live load paints without a cache.
+  }
+}
+
+/** The workspaces this browser last received from the server, or null without any. Stored apart from the session list: the two come from separate requests. */
+export async function getCachedProjects(): Promise<ManagedProject[] | null> {
+  if (!sessionCacheEnabled()) return null;
+  try {
+    const raw = await withTimeout(transact<unknown>("readonly", (store) => store.get(PROJECTS_KEY)), READ_TIMEOUT_MS, undefined);
+    if (!isRecord(raw) || !Array.isArray(raw.projects)) return null;
+    return raw.projects.filter((project): project is ManagedProject => isRecord(project) && typeof project.path === "string");
+  } catch {
+    return null;
+  }
+}
+
+export async function putCachedProjects(projects: ManagedProject[]): Promise<void> {
+  if (!sessionCacheEnabled()) return;
+  try {
+    await serialized(() => transact("readwrite", (store) => {
+      store.put({ id: PROJECTS_KEY, projects });
     }));
   } catch {
     // Quota or a missing store: the next live load paints without a cache.

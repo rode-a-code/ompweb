@@ -1,3 +1,6 @@
+/** Rows drawn when a chat opens. Drawing is the largest part of an open on a phone; older rows follow on scrolling up. */
+export const INITIAL_VISIBLE_COUNT = 20;
+/** Rows added each time the user scrolls up to the oldest drawn one. */
 export const VISIBLE_PAGE_SIZE = 50;
 
 export function getVisibleRenderWindow(totalCount: number, visibleCount: number): {

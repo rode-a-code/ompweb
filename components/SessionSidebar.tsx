@@ -12,7 +12,7 @@ import { HostResourcesBar } from "./HostResources";
 import { Tooltip } from "./ui/primitives";
 import { toast } from "./ui/toast";
 import { workspaceKeyOf } from "@/lib/workspace-memory";
-import { LOCAL_HOST_ID, foldedHostProjectKey, groupProjectsByHost, groupSessionsByProject, hostProjectKey, projectIdentity, projectTargetId, nextPinOrder, orderProjects, projectActivityCounts, remoteHostId, type ProjectSortMode } from "@/lib/project-ordering";
+import { LOCAL_HOST_ID, foldedHostProjectKey, groupProjectsByHost, groupSessionsByProject, hostProjectKey, manualOrderWithUnpinned, projectIdentity, projectTargetId, nextPinOrder, orderProjects, projectActivityCounts, remoteHostId, type ProjectSortMode } from "@/lib/project-ordering";
 import { isLinkUp } from "@/lib/hosts/host";
 import { useHostRows } from "@/hooks/useHostRows";
 import { HOST_STATUS_COLOR, hostName, hostStatusText } from "./host-status";
@@ -20,7 +20,8 @@ import { partitionPinnedSessions, pinBeforeForDrop, restoreSessionPin, withSessi
 import { comparableProjectPath } from "@/lib/comparable-path";
 import type { WorktreeCleanup } from "@/lib/workspace-types";
 import { initialSessionMatches } from "@/lib/initial-navigation";
-import { getCachedList, handlePasswordRequired, putCachedList } from "@/lib/session-cache";
+import { getCachedList, getCachedProjects, handlePasswordRequired, putCachedList, putCachedProjects } from "@/lib/session-cache";
+import { markLoad } from "@/lib/load-timing-client";
 import { publishSessionList, readSessionList } from "@/lib/session-list-store";
 import type { SearchMatchTarget } from "./SessionSearchMatches";
 import { compileSearchQuery, scoreSearchFields, searchField, TITLE_WEIGHT } from "@/lib/session-search";
@@ -66,6 +67,8 @@ import { HostGroup, isSessionDrag, PinnedSessionsGroup, ProjectRow, SubagentRows
 /** Deadline for one /api/sessions fetch. A wedged-but-listening server never
  * answers; without this the initial spinner would pend forever. */
 const SESSIONS_FETCH_TIMEOUT_MS = 15_000;
+/** Until the first sessions and workspaces arrived, a failed request is repeated: the server may still be connecting. */
+const FIRST_LOAD_RETRY_MS = 3_000;
 /** Stable empty list: sort modes that ignore sessions keep their memo inputs fixed. */
 const NO_SESSIONS: SessionInfo[] = [];
 
@@ -95,7 +98,8 @@ interface Props extends SubagentRowsProps {
   selectedHostId?: string | null;
   selectedLogicalProjectKey?: string | null;
   onCwdChange?: (cwd: string | null, projectRoot: string | null, hostId: string, project?: ManagedProject) => void;
-  onWorkspaceOptionsChange?: (projects: ManagedProject[], selectedProject: string | null, cwd: string | null, hostId: string) => void;
+  /** `settled`: the server answered for the workspaces; until then an empty list means "loading". */
+  onWorkspaceOptionsChange?: (projects: ManagedProject[], selectedProject: string | null, cwd: string | null, hostId: string, settled: boolean) => void;
   /** The active Git workspace's worktrees and actions (null when the active
    *  workspace is not a Git top-level repo); rendered by the file panel. */
   onWorktreeContextChange?: (ctx: WorktreeContext | null) => void;
@@ -279,7 +283,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   const [searchQuery, setSearchQuery] = useState("");
   const [runningOnly, setRunningOnly] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  // Workspace sort (per browser). Pins apply only while a sort is active.
+  // Workspace sort (per browser). Pinned projects lead in every mode.
   // The sidebar is server-rendered: start at "none" and read storage after mount.
   const [projectSortMode, setProjectSortMode] = useState<ProjectSortMode>("none");
   useEffect(() => setProjectSortMode(loadProjectSortMode()), []);
@@ -288,7 +292,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const sortButtonRef = useRef<HTMLButtonElement>(null);
   const closeSortMenu = useCallback(() => setSortMenuOpen(false), []);
-  const pinsActive = projectSortMode !== "none";
+  const sortActive = projectSortMode !== "none";
 
   // Once the SSE stream has delivered a frame it is the source of truth for
   // running state; late /api/sessions responses must not overwrite it.
@@ -303,7 +307,12 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   // Set once the server's rows arrived: cached rows must never replace them,
   // not even an empty live list (the cache could still name deleted sessions).
   const liveRowsRef = useRef(false);
+  /** Set once the first /api/projects fetch succeeds: cached projects must not
+   *  replace live ones, and only live ones may prune expansion keys. */
+  const projectsLoadedRef = useRef(false);
+  const [projectsSettled, setProjectsSettled] = useState(false);
   const refreshQueuedRef = useRef(false);
+  const [failedFirstLoads, setFailedFirstLoads] = useState(0);
   const loadSessions = useCallback(async function loadSessions(showLoading = false, background = false): Promise<void> {
     // Repeated activity can otherwise cancel every download before its body arrives.
     // Explicit refreshes and mutations still supersede an in-flight read.
@@ -337,6 +346,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       controller.signal.throwIfAborted();
       // A truncated body must not leave a validator for rows we never received.
       sessionsEtagRef.current = res.headers.get("ETag");
+      if (!liveRowsRef.current) markLoad("list-live");
       liveRowsRef.current = true;
       setAllSessions(data.sessions);
       // Only the rows and pins are cached, never running state (a cached
@@ -386,6 +396,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     } catch (e) {
       if (sessionsAbortRef.current !== controller || (e as Error)?.name === "AbortError") return;
       setError(t("sessionSidebar.loadFailed", { detail: e instanceof Error ? e.message : String(e) }));
+      if (!liveRowsRef.current) setFailedFirstLoads((count) => count + 1);
     } finally {
       clearTimeout(timeout);
       if (sessionsAbortRef.current === controller) {
@@ -422,31 +433,58 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       if (!initialLoadedRef.current) setCachedRowsPending(true);
       // A remounted sidebar must not turn the shared list from live back into cache.
       if (readSessionList().source === "none") publishSessionList({ sessions: cached.sessions, source: "cache", fetchedAt: cached.savedAt });
+      markLoad("list-cached");
+    });
+    // The workspaces those rows group under: /api/projects waits for the
+    // server's whole session list. Cached ones leave projectsLoadedRef unset,
+    // so no expansion key is pruned and an auto-selected project stays provisional.
+    void getCachedProjects().then((cached) => {
+      if (cancelled || !cached || projectsLoadedRef.current) return;
+      setProjects(cached);
+      markLoad("projects-cached");
     });
     return () => { cancelled = true; };
   }, [commitPinnedSessionIds]);
 
   const projectsLoadSeqRef = useRef(0);
+  const projectsLoadingRef = useRef(false);
   const loadProjects = useCallback(async () => {
     const seq = ++projectsLoadSeqRef.current;
+    projectsLoadingRef.current = true;
     try {
       const res = await fetch("/api/projects");
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json() as { projects?: ManagedProject[] };
       // A newer request superseded this one — drop the stale response.
       if (seq !== projectsLoadSeqRef.current) return;
-      setProjects(data.projects ?? []);
-      setProjectsError(null);
+      const live = data.projects ?? [];
+      if (!projectsLoadedRef.current) markLoad("projects-live");
       projectsLoadedRef.current = true;
+      setProjects(live);
+      setProjectsError(null);
+      setProjectsSettled(true);
+      void putCachedProjects(live);
     } catch (e) {
       if (seq !== projectsLoadSeqRef.current) return;
       setProjectsError(t("projects.loadFailed", { detail: e instanceof Error ? e.message : String(e) }));
+      if (!projectsLoadedRef.current) setFailedFirstLoads((count) => count + 1);
+    } finally {
+      if (seq === projectsLoadSeqRef.current) projectsLoadingRef.current = false;
     }
   }, [t]);
 
   useEffect(() => {
     void loadProjects();
   }, [loadProjects, refreshKey]);
+
+  useEffect(() => {
+    if (failedFirstLoads === 0) return;
+    const timer = setTimeout(() => {
+      if (!liveRowsRef.current) void loadSessions(false, true);
+      if (!projectsLoadedRef.current && !projectsLoadingRef.current) void loadProjects();
+    }, FIRST_LOAD_RETRY_MS);
+    return () => clearTimeout(timer);
+  }, [failedFirstLoads, loadSessions, loadProjects]);
 
   useEffect(() => {
     const interval = setInterval(() => setRelativeTimeNow(Date.now()), 60_000);
@@ -665,9 +703,6 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
 
 
   const restoredRef = useRef(false);
-  /** Set once the first /api/projects fetch succeeds; guards the expansion
-   *  prune against running on an empty (still-loading) project list. */
-  const projectsLoadedRef = useRef(false);
 
   /** Resolve the project root for a cwd from the freshest data available.
    *  The worktree/branch cache is keyed per repository, so this lookup is
@@ -973,8 +1008,8 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     }
   }, [hasPendingNewSession, orderingKey, sortedProjectsBase]);
   useEffect(() => {
-    onWorkspaceOptionsChange?.(sortedProjects, selectedProject, selectedCwd, selectedHostId);
-  }, [onWorkspaceOptionsChange, sortedProjects, selectedProject, selectedCwd, selectedHostId]);
+    onWorkspaceOptionsChange?.(sortedProjects, selectedProject, selectedCwd, selectedHostId, projectsSettled);
+  }, [onWorkspaceOptionsChange, sortedProjects, selectedProject, selectedCwd, selectedHostId, projectsSettled]);
   // Client-side filtering (Workspaces header: search + "running only").
   // While a filter is active, workspaces with no matching sessions are hidden
   // so the list reads as a genuine result set; at rest every workspace stays.
@@ -1192,10 +1227,10 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       // Session not found — notify parent so it can show the placeholder
       onInitialRestoreDone?.({ live: liveRowsRef.current });
     }
-    // No restore target: activate the top project (most recently added) so New
-    // Session and Explorer have a context. When projects have not loaded yet
-    // the ordering is provisional — re-pick once they arrive, unless the user
-    // already activated a project by hand.
+    // No restore target: activate the top project (pinned first, else the most
+    // recently added) so New Session and Explorer have a context. Until the
+    // live projects and some sessions have loaded the ordering is provisional:
+    // re-pick once they arrive, unless the user already activated a project by hand.
     if ((selectedCwd !== null || selectedPoolKey !== null) && !provisionalSelectionRef.current) return;
     // Only this machine's projects: a remote host may be offline.
     const top = sortedProjects.find((project) => project.poolId || hostOf(project) === LOCAL_HOST_ID);
@@ -1204,7 +1239,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     setSelectedCwd(top.poolId ? null : top.path);
     setSelectedHostId(projectTargetId(top));
     expandProject(workspaceKeyOf(top), projectTargetId(top));
-    provisionalSelectionRef.current = allSessions.length === 0;
+    provisionalSelectionRef.current = allSessions.length === 0 || !projectsLoadedRef.current;
   }, [allSessions, cachedRowsPending, selectedCwd, selectedPoolKey, initialSessionId, initialSessionHostId, skipInitialProjectSelection, onSelectSession, onInitialRestoreDone, sortedProjects, expandProject, loadSessions]);
 
   // Default expansion: when the user has never stored an expansion choice,
@@ -1262,34 +1297,45 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     }
   }, [loadProjects, t]);
 
-  /** Projects of one sidebar group that Move up/down and drag can reorder: all
-   *  of them in manual mode, only the pinned ones while a sort is active (the
-   *  rest follow the sort). Order and pins are per group; the cluster is one
-   *  group, pool projects and its members' own projects together. */
+  /** Whether two projects can trade places by hand: same sidebar group and same
+   *  pin state. Order and pins are per group; the cluster is one group, pool
+   *  projects and its members' own projects together. */
+  const sharesOrder = useCallback(
+    (a: ManagedProject, b: ManagedProject) => projectTargetId(a, pools) === projectTargetId(b, pools) && (a.pinOrder === undefined) === (b.pinOrder === undefined),
+    [pools],
+  );
+  /** The rows Move up/down and drag can reorder `moved` among, as listed. While
+   *  a sort is active only pinned rows move (the rest follow the sort). */
   const reorderableProjects = useCallback(
-    (targetId: string) => sortedProjects.filter((project) => projectTargetId(project, pools) === targetId && (!pinsActive || project.pinOrder !== undefined)),
-    [pinsActive, pools, sortedProjects],
+    (moved: ManagedProject) => sortedProjects.filter((project) => sharesOrder(project, moved)),
+    [sharesOrder, sortedProjects],
   );
 
   // One ordering write (reorder or pin) at a time: each computes its payload
   // from the list on screen, which is stale until the previous write reloads it.
   const orderWriteBusyRef = useRef(false);
 
-  /** Persist one group's whole order: one batched PATCH per store (the pool
-   *  registry, or one host's registry), each project at its index in `next`. */
-  const persistProjectOrder = useCallback(async (next: ManagedProject[]) => {
+  /** Persist a hand move (`reordered`: the rows sharing the moved project's pin
+   *  state, in their new order): a pinned move numbers `pinOrder` over the
+   *  pinned rows, an unpinned one `sortOrder` over the group's whole manual
+   *  order. One batched PATCH per store (the pool registry, or one host's
+   *  registry), each project at its index. */
+  const persistProjectOrder = useCallback(async (moved: ManagedProject, reordered: ManagedProject[]) => {
     if (orderWriteBusyRef.current) return;
     orderWriteBusyRef.current = true;
+    const field = moved.pinOrder === undefined ? "sortOrder" : "pinOrder";
+    const targetId = projectTargetId(moved, pools);
+    const next = field === "pinOrder" ? reordered : manualOrderWithUnpinned(sortedProjects.filter((project) => projectTargetId(project, pools) === targetId), reordered);
     // A cluster group spans the pool's registry and each member host's.
     const batches = new Map<string, { target: Record<string, string | undefined>; updates: Record<string, unknown>[] }>();
     next.forEach((project, index) => {
       // Only what moved: an unchanged store (an offline member's, say) gets no request it would have to answer.
-      if ((pinsActive ? project.pinOrder : project.sortOrder) === index) return;
+      if (project[field] === index) return;
       const store = project.poolId ? `pool:${project.poolId}` : hostOf(project);
       const batch = batches.get(store) ?? { target: project.poolId ? { poolId: project.poolId } : { hostId: remoteHostId(project.hostId) }, updates: [] };
       batch.updates.push({
         ...(project.poolId ? { projectId: project.projectId } : { cwd: project.path }),
-        ...(pinsActive ? { pinOrder: index } : { sortOrder: index }),
+        [field]: index,
       });
       batches.set(store, batch);
     });
@@ -1320,34 +1366,34 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     } finally {
       orderWriteBusyRef.current = false;
     }
-  }, [hostUnavailableReason, loadProjects, pinsActive, t]);
+  }, [hostUnavailableReason, loadProjects, pools, sortedProjects, t]);
 
   const handleProjectDrop = useCallback(async (target: ManagedProject) => {
     const source = draggedProject;
     setDraggedProject(null);
-    // Order is per host: a drop onto another host's project means nothing.
-    if (!source || projectTargetId(source, pools) !== projectTargetId(target, pools)) return;
-    const next = [...reorderableProjects(projectTargetId(target, pools))];
+    if (!source) return;
+    // A drop outside the source's group or pin state means nothing: the target is not in this list.
+    const next = reorderableProjects(source);
     const from = next.findIndex((project) => projectIdentity(project) === projectIdentity(source));
     const to = next.findIndex((project) => projectIdentity(project) === projectIdentity(target));
     if (from < 0 || to < 0 || from === to) return;
     const [moved] = next.splice(from, 1);
     if (!moved) return;
     next.splice(to, 0, moved);
-    await persistProjectOrder(next);
-  }, [draggedProject, pools, reorderableProjects, persistProjectOrder]);
+    await persistProjectOrder(moved, next);
+  }, [draggedProject, reorderableProjects, persistProjectOrder]);
 
   /** Keyboard-accessible reorder: move one project up/down the list. */
   const handleMoveProject = useCallback(async (project: ManagedProject, delta: -1 | 1) => {
-    const next = [...reorderableProjects(projectTargetId(project, pools))];
+    const next = reorderableProjects(project);
     const index = next.findIndex((candidate) => projectIdentity(candidate) === projectIdentity(project));
     const target = index + delta;
     if (index < 0 || target < 0 || target >= next.length) return;
     const [moved] = next.splice(index, 1);
     if (!moved) return;
     next.splice(target, 0, moved);
-    await persistProjectOrder(next);
-  }, [pools, reorderableProjects, persistProjectOrder]);
+    await persistProjectOrder(moved, next);
+  }, [reorderableProjects, persistProjectOrder]);
 
   /** Pin to the end of the pinned group, or unpin. */
   const handleTogglePin = useCallback(async (project: ManagedProject) => {
@@ -1883,7 +1929,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
         <SidebarIconButton
           ref={sortButtonRef}
           label={t("projects.sort")}
-          active={pinsActive || sortMenuOpen}
+          active={sortActive || sortMenuOpen}
           menuExpanded={sortMenuOpen}
           onClick={() => setSortMenuOpen((open) => !open)}
         >
@@ -2096,9 +2142,9 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
                   onDragProjectChange={setDraggedProject}
                   onDropProject={(target) => void handleProjectDrop(target)}
                   onMoveProject={(target, delta) => void handleMoveProject(target, delta)}
-                  pinnable={pinsActive}
+                  sorted={sortActive}
                   onTogglePin={handleTogglePin}
-                  isDragTarget={draggedProject !== null && projectTargetId(draggedProject, pools) === projectTargetId(project, pools) && projectIdentity(draggedProject) !== projectKey && (!pinsActive || project.pinOrder !== undefined)}
+                  isDragTarget={draggedProject !== null && sharesOrder(draggedProject, project) && projectIdentity(draggedProject) !== projectKey}
                   removeBusy={removeProjectKey === projectKey}
                   onSelectSession={handleSelectSessionFromList}
                   searchQuery={trimmedSearchQuery || undefined}

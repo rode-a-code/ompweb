@@ -201,7 +201,7 @@ export function AppShell({ appName }: { appName: string }) {
     setNewSessionCreation((current) => current.id === newSessionCreationId && current.initialization === undefined ? { ...current, initialization } : current);
   }, [newSessionCreationId]);
   const [newSessionPoolProject, setNewSessionPoolProject] = useState<ManagedProject | null>(null);
-  const [workspaceOptions, setWorkspaceOptions] = useState<{ projects: ManagedProject[]; selectedProject: string | null; cwd: string | null; hostId: string }>({ projects: [], selectedProject: null, cwd: null, hostId: LOCAL_HOST_ID });
+  const [workspaceOptions, setWorkspaceOptions] = useState<{ projects: ManagedProject[]; selectedProject: string | null; cwd: string | null; hostId: string; settled: boolean }>({ projects: [], selectedProject: null, cwd: null, hostId: LOCAL_HOST_ID, settled: false });
   const [addProjectOpen, setAddProjectOpen] = useState(false);
   const [addProjectHostId, setAddProjectHostId] = useState<string>(LOCAL_HOST_ID);
   const openAddProject = useCallback((open: boolean, hostId: string = LOCAL_HOST_ID) => {
@@ -209,8 +209,8 @@ export function AppShell({ appName }: { appName: string }) {
     setAddProjectOpen(open);
   }, []);
   const { hosts, pools, poolsLoaded } = useHostRows();
-  const handleWorkspaceOptionsChange = useCallback((projects: ManagedProject[], selectedProject: string | null, cwd: string | null, hostId: string) => {
-    setWorkspaceOptions({ projects, selectedProject, cwd, hostId });
+  const handleWorkspaceOptionsChange = useCallback((projects: ManagedProject[], selectedProject: string | null, cwd: string | null, hostId: string, settled: boolean) => {
+    setWorkspaceOptions({ projects, selectedProject, cwd, hostId, settled });
   }, []);
   const [initialCwdStatus, setInitialCwdStatus] = useState<"idle" | "validating" | "ready" | "error">(
     () => initialNavigation.requestedCwd ? "validating" : "idle",
@@ -221,6 +221,14 @@ export function AppShell({ appName }: { appName: string }) {
   const [explorerRefreshKey, setExplorerRefreshKey] = useState(0);
   const [explorerRefreshing, setExplorerRefreshing] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
+  const settingsOpen = settingsTab !== null;
+  const closeSettings = useCallback(() => setSettingsTab(null), []);
+  // The sidebar stays mounted behind Settings, so closing it revalidates the lists once, however it was closed.
+  const settingsWasOpenRef = useRef(settingsOpen);
+  useEffect(() => {
+    if (settingsWasOpenRef.current && !settingsOpen) setRefreshKey((k) => k + 1);
+    settingsWasOpenRef.current = settingsOpen;
+  }, [settingsOpen]);
   const [archiveBrowserOpen, setArchiveBrowserOpen] = useState(false);
   const [modelsRefreshKey, setModelsRefreshKey] = useState(0);
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -1147,9 +1155,10 @@ export function AppShell({ appName }: { appName: string }) {
   useEffect(() => {
     if (!isMobile) setRightView((view) => view === "notifications" ? "explorer" : view);
   }, [isMobile]);
-  // Settings replaces the top bar; the popover must not reopen on the way back.
+  // Settings covers the top bar: its popover and dropdowns must not linger over it or take its Escape.
   useEffect(() => {
     if (isMobile || settingsTab) setNotificationsOpen(false);
+    if (settingsTab) setActiveTopPanel(null);
   }, [isMobile, settingsTab]);
   // Unread entries stay highlighted while the notifications are shown and
   // become read once the user leaves them (switches tab, closes the panel or popover).
@@ -2077,9 +2086,14 @@ export function AppShell({ appName }: { appName: string }) {
       observer.disconnect();
       document.fonts.removeEventListener("loadingdone", update);
     };
-  }, [isMobile, locale, settingsTab, showChat]);
+  }, [isMobile, locale, showChat]);
   // While restoring initial session from URL, don't show the placeholder
   const showPlaceholder = initialSessionRestored && !showChat;
+
+  // Closing Settings on a phone lands on the open conversation, not the drawer it may have been opened from.
+  useEffect(() => {
+    if (isMobile && settingsOpen && showChat) setSidebarOpen(false);
+  }, [isMobile, settingsOpen, showChat]);
 
   const sidebarHistory = useSidebarHistory({
     active: isMobile && (showChat || Boolean(initialSessionId)),
@@ -2088,6 +2102,8 @@ export function AppShell({ appName }: { appName: string }) {
     setSidebarOpen,
     panelOpen: rightPanelIsModal,
     closePanel: closeRightPanel,
+    settingsOpen,
+    closeSettings,
     url: searchParams.toString(),
   });
   useEffect(() => {
@@ -2274,9 +2290,7 @@ export function AppShell({ appName }: { appName: string }) {
     </style>
     <a href="#main-content" className="skip-link">{t("appShell.skipToContent")}</a>
     <div style={{ display: "flex", height: "100%", flex: 1, minHeight: 0, minWidth: 0, overflow: "hidden", background: "var(--bg)" }}>
-      {/* Left sidebar: hidden on full-page Settings */}
-      {!settingsTab && (
-        <>
+      {/* Left sidebar: hidden, not unmounted, on full-page Settings */}
       <nav
         id="workspace-sidebar"
         role={isMobile ? "dialog" : undefined}
@@ -2290,7 +2304,7 @@ export function AppShell({ appName }: { appName: string }) {
         style={{
           background: "var(--bg-panel)",
           borderRight: isMobile ? "none" : "1px solid var(--border)",
-          display: "flex",
+          display: settingsTab ? "none" : "flex",
           flexDirection: "column",
           flexShrink: 0,
           zIndex: 200,
@@ -2302,7 +2316,7 @@ export function AppShell({ appName }: { appName: string }) {
       </nav>
 
       {/* Resize handle — desktop only, hidden while the sidebar is closed */}
-      {!isMobile && sidebarOpen && (
+      {!settingsTab && !isMobile && sidebarOpen && (
         <div
           className="sidebar-resize-handle"
           role="separator"
@@ -2329,12 +2343,12 @@ export function AppShell({ appName }: { appName: string }) {
           onBlur={(e) => { e.currentTarget.style.background = "transparent"; }}
         />
       )}
-        </>
-      )}
 
       {/* Center: chat */}
-      <main id="main-content" tabIndex={-1} inert={rightPanelIsModal ? true : undefined} style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "hidden" }}>
-        {settingsTab ? (
+      <main id="main-content" tabIndex={-1} inert={rightPanelIsModal ? true : undefined} style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "hidden", position: "relative" }}>
+        {settingsTab && (
+        // zIndex: the phone breadcrumb sets its own visibility and would show through.
+        <div style={{ position: "absolute", inset: 0, zIndex: 1, display: "flex", flexDirection: "column" }}>
           <SettingsConfig
             activeTab={settingsTab}
             toolCallsDefaultCollapsed={toolCallsDefaultCollapsed}
@@ -2364,10 +2378,13 @@ export function AppShell({ appName }: { appName: string }) {
             onRefreshAppUpdate={refreshAppUpdate}
             onRequestAppUpdate={requestAppUpdateFromSettings}
             onSelectTab={setSettingsTab}
-            onClose={() => setSettingsTab(null)}
+            onClose={closeSettings}
           />
-        ) : (
-          <>
+        </div>
+        )}
+        {/* Stays mounted behind Settings, so closing it reloads nothing and a run keeps streaming.
+            visibility, not display, keeps the transcript's scroll position. */}
+        <div inert={settingsOpen ? true : undefined} style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0, visibility: settingsOpen ? "hidden" : undefined }}>
         {/* Top bar: 3-zone segmented control bar */}
         <div ref={topBarRef} className="shell-topbar" style={{
           position: "relative",
@@ -2774,6 +2791,7 @@ export function AppShell({ appName }: { appName: string }) {
               key={sessionKey}
               session={selectedSession}
               selectedSubagentId={childId}
+              covered={settingsOpen}
               onSelectSubagent={selectChild}
               onSubagentsChange={onSubagentsChange}
               newSessionCwd={effectiveNewSessionCwd}
@@ -2921,12 +2939,12 @@ export function AppShell({ appName }: { appName: string }) {
                 </>
               )}
             />
-          ) : !showPlaceholder ? (
+          ) : !showPlaceholder || (!activeCwd && workspaceOptions.projects.length === 0 && !workspaceOptions.settled) ? (
             <PanelLoadingFallback />
-          ) : activeCwd ? (
+          ) : activeCwd || workspaceOptions.projects.length > 0 ? (
             <WorkspaceState kind="empty" title={t("appShell.selectSessionHint")} />
           ) : (
-              <div style={{ position: "absolute", top: 12, left: 12, display: "flex", alignItems: "flex-start", gap: 8, userSelect: "none" }}>
+              <div style={{ padding: 12, display: "flex", alignItems: "flex-start", gap: 8, userSelect: "none" }}>
                 <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" style={{ opacity: 0.7, flexShrink: 0 }}>
                   <line x1="20" y1="12" x2="4" y2="12" /><polyline points="10 6 4 12 10 18" />
                 </svg>
@@ -2964,8 +2982,7 @@ export function AppShell({ appName }: { appName: string }) {
               </div>
           )}
         </div>
-          </>
-        )}
+        </div>
       </main>
       {rightPanelIsModal && (
         <div

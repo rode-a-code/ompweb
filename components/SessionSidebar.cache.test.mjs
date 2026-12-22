@@ -10,7 +10,7 @@ const { act, cleanup, render, screen, waitFor } = await import("@testing-library
 // first live answer replace it wholesale.
 
 const { SessionSidebar } = await import("./SessionSidebar.tsx");
-const { SESSION_CACHE_ENABLED_KEY, getCachedList, putCachedList } = await import("../lib/session-cache.ts");
+const { SESSION_CACHE_ENABLED_KEY, getCachedList, getCachedProjects, putCachedList, putCachedProjects } = await import("../lib/session-cache.ts");
 const { readSessionList, resetSessionListStoreForTests } = await import("../lib/session-list-store.ts");
 
 const PROJECT = "/work/alpha";
@@ -44,6 +44,8 @@ let idb;
 let listRequests;
 /** Answers /api/sessions; a test replaces it to hold or fail the live load. */
 let answerList;
+/** Answers /api/projects. */
+let answerProjects;
 
 beforeEach(() => {
   idb = fakeIndexedDB();
@@ -55,13 +57,14 @@ beforeEach(() => {
   resetSessionListStoreForTests();
   listRequests = [];
   answerList = () => Response.json({ sessions: CACHED });
+  answerProjects = () => Response.json({ projects: [{ path: PROJECT }] });
   globalThis.fetch = (url, init = {}) => {
     const path = String(url).split("?")[0];
     if (path === "/api/sessions") {
       listRequests.push(init.headers?.["If-None-Match"] ?? null);
       return Promise.resolve(answerList(init));
     }
-    if (path === "/api/projects") return Promise.resolve(Response.json({ projects: [{ path: PROJECT }] }));
+    if (path === "/api/projects") return Promise.resolve(answerProjects());
     return Promise.resolve(Response.json({}));
   };
 });
@@ -77,6 +80,13 @@ afterEach(() => {
 function heldList() {
   const held = {};
   answerList = () => new Promise((resolve) => { held.release = (body, init) => resolve(Response.json(body, init)); });
+  return held;
+}
+
+/** A workspace list the test releases itself. */
+function heldProjects() {
+  const held = {};
+  answerProjects = () => new Promise((resolve) => { held.release = (projects) => resolve(Response.json({ projects })); });
   return held;
 }
 
@@ -245,11 +255,43 @@ test("a failed live load ends the wait so the not-found path can run", async () 
 
 test("a password_required 401 on the list clears the cache and shows no error", async () => {
   await seedCache();
-  answerList = () => Response.json({ error: "Password required", code: "password_required" }, { status: 401 });
+  const signedOut = () => Response.json({ error: "Password required", code: "password_required" }, { status: 401 });
+  answerList = signedOut;
+  answerProjects = signedOut;
   render(React.createElement(SessionSidebar, props()));
   await waitFor(() => assert.equal(idb.entries.size, 0), { timeout: 3000 });
   assert.equal(screen.queryByText(/Failed to load sessions/), null);
   assert.equal(readSessionList().source === "live", false, "a signed-out answer is not a live list");
+});
+
+test("cached workspaces and their sessions paint before /api/projects answers, without pruning expansion state", async () => {
+  await seedCache();
+  await putCachedProjects([{ path: PROJECT }]);
+  const storedExpansion = () => JSON.parse(localStorage.getItem("omp-web:expanded-projects"));
+  localStorage.setItem("omp-web:expanded-projects", JSON.stringify([PROJECT, "/work/added-elsewhere"]));
+  const list = heldList();
+  const projects = heldProjects();
+  render(React.createElement(SessionSidebar, props()));
+  await screen.findByText("Cached keep");
+  await act(async () => { list.release({ sessions: CACHED }); });
+  await settle();
+  assert.ok(storedExpansion().includes("/work/added-elsewhere"), "cached workspaces prune nothing");
+
+  await act(async () => { projects.release([{ path: PROJECT }, { path: "/work/live-only" }]); });
+  await waitFor(() => assert.ok(!storedExpansion().includes("/work/added-elsewhere")));
+  await waitFor(async () => assert.deepEqual(await getCachedProjects(), [{ path: PROJECT }, { path: "/work/live-only" }]));
+});
+
+test("a workspace auto-selected from the cache is picked again from the live list", async () => {
+  await seedCache();
+  await putCachedProjects([{ path: "/work/old" }]);
+  const projects = heldProjects();
+  const cwds = [];
+  render(React.createElement(SessionSidebar, props({ skipInitialProjectSelection: false, onCwdChange: (cwd) => cwds.push(cwd) })));
+  await waitFor(() => assert.deepEqual(cwds, ["/work/old"]));
+  await waitFor(() => assert.equal(readSessionList().source, "live"));
+  await act(async () => { projects.release([{ path: PROJECT }]); });
+  await waitFor(() => assert.deepEqual(cwds, ["/work/old", PROJECT]));
 });
 
 test("another 401 is an ordinary load failure and keeps the cache", async () => {

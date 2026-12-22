@@ -2318,6 +2318,15 @@ html[data-touch-targets="accessible"] :is(.image-lightbox-stepper button, .image
 .composer-model-control > button > span {
   max-width: 96px;
 }
+/* Clip a long name from the start: its end ("Opus 5.6") tells models apart. <bdi> keeps the text itself in order. */
+.composer-model-label {
+  direction: rtl;
+  text-align: left;
+}
+@media (max-width: 640px) {
+  /* The control still shrinks with the toolbar, so the name may use whatever is free. */
+  .composer-model-control > button > .composer-model-label { max-width: none; }
+}
 .composer-thinking-control {
   flex: 0 1 auto;
   min-width: 24px !important;

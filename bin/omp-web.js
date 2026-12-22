@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 "use strict";
 
+// This fork releases from GitHub, not npm: keep the npm-based updater off unless OMP_WEB_DISABLE_AUTOUPDATE is set.
+process.env.OMP_WEB_DISABLE_AUTOUPDATE ??= "1";
+
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 require("./node-version").exitIfUnsupportedNode();
 

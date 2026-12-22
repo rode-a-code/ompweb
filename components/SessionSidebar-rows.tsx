@@ -158,8 +158,8 @@ interface ProjectRowProps {
   onDragProjectChange: (project: ManagedProject | null) => void;
   onDropProject: (project: ManagedProject) => void;
   onMoveProject: (project: ManagedProject, delta: -1 | 1) => void;
-  /** A sort is active: show the pin toggle; only pinned rows reorder by hand. */
-  pinnable: boolean;
+  /** A real sort is active: only pinned rows reorder by hand, the rest follow the sort. */
+  sorted: boolean;
   onTogglePin: (project: ManagedProject) => Promise<void>;
   isDragTarget: boolean;
   removeBusy: boolean;
@@ -203,7 +203,7 @@ function ProjectRow({
   onDragProjectChange,
   onDropProject,
   onMoveProject,
-  pinnable,
+  sorted,
   onTogglePin,
   isDragTarget,
   removeBusy,
@@ -250,8 +250,8 @@ function ProjectRow({
     void onUpdatePresentation(project, { alias }).catch(() => {});
   }, [aliasValue, project, onUpdatePresentation]);
   const label = project.alias ?? project.name ?? projectLabel(project.path);
-  const pinned = pinnable && project.pinOrder !== undefined;
-  const canReorder = !pinnable || pinned;
+  const pinned = project.pinOrder !== undefined;
+  const canReorder = !sorted || pinned;
   const hasActivity = Boolean(activity && (activity.running > 0 || activity.unread > 0 || activity.exited > 0));
   const visibleRoots = hiddenCount > 0 && !showAllSessions
     ? tree.slice(0, MAX_PROJECT_SESSIONS)
@@ -445,19 +445,17 @@ function ProjectRow({
             flexShrink: 0,
           }}
         >
-          {pinnable && (
-            <button
-              type="button"
-              className="sidebar-project-action"
-              onClick={() => void onTogglePin(project)}
-              aria-label={t("projects.pin", { name: label })}
-              title={pinned ? t("projects.unpin", { name: label }) : t("projects.pin", { name: label })}
-              aria-pressed={pinned}
-              style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 24, height: 24, padding: 0, border: "none", borderRadius: "var(--radius-control)", background: "transparent", color: pinned ? "var(--accent)" : "var(--text-dim)", cursor: "pointer", lineHeight: 0, transition: SIDEBAR_BUTTON_TRANSITION }}
-            >
-              <Pin size={13} strokeWidth={2} fill={pinned ? "currentColor" : "none"} aria-hidden="true" />
-            </button>
-          )}
+          <button
+            type="button"
+            className="sidebar-project-action"
+            onClick={() => void onTogglePin(project)}
+            aria-label={t("projects.pin", { name: label })}
+            title={pinned ? t("projects.unpin", { name: label }) : t("projects.pin", { name: label })}
+            aria-pressed={pinned}
+            style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 24, height: 24, padding: 0, border: "none", borderRadius: "var(--radius-control)", background: "transparent", color: pinned ? "var(--accent)" : "var(--text-dim)", cursor: "pointer", lineHeight: 0, transition: SIDEBAR_BUTTON_TRANSITION }}
+          >
+            <Pin size={13} strokeWidth={2} fill={pinned ? "currentColor" : "none"} aria-hidden="true" />
+          </button>
           <button
             type="button"
             ref={actionButtonRef}

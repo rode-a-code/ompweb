@@ -1132,9 +1132,11 @@ async function refused(entry: Row, response: Response, sent: boolean): Promise<O
       return "wait";
     }
     // The archive and active lists are separate reads: a restore can move the session between them after the
-    // command's 404. Before declaring it gone, discover its active owner again. A discovery failure is uncertainty,
-    // not deletion; a deferred host-change wake must likewise get a chance to resume this still-unsent entry.
-    const resolved = await resolveSessionHostOr404(entry.session_id);
+    // command's 404. Before declaring it gone, discover its active owner again under the waiting lookup's rules:
+    // a cached positive only says where the session was, and would keep a deleted one retrying. A discovery failure
+    // is uncertainty, not deletion; a deferred host-change wake must likewise get a chance to resume this still-unsent
+    // entry.
+    const resolved = await resolveSessionHostOr404(entry.session_id, { fresh: true });
     if ("host" in resolved) {
       if (outbox().wakes?.has(entry.session_id)) {
         if (!setState(entry.id, "held")) return "next";

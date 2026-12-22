@@ -117,8 +117,10 @@ async function mount({ open = false, strict = false, active = true, panel = fals
     const [sidebarOpen, setSidebarOpen] = React.useState(open);
     const [panelOpen, setPanelOpen] = React.useState(panel);
     const closePanel = React.useCallback(() => setPanelOpen(false), []);
-    const navigation = useSidebarHistory({ active, ready: true, sidebarOpen, setSidebarOpen, panelOpen, closePanel, url });
-    return { ...navigation, sidebarOpen, setSidebarOpen, panelOpen, setPanelOpen };
+    const [settingsOpen, setSettingsOpen] = React.useState(false);
+    const closeSettings = React.useCallback(() => setSettingsOpen(false), []);
+    const navigation = useSidebarHistory({ active, ready: true, sidebarOpen, setSidebarOpen, panelOpen, closePanel, settingsOpen, closeSettings, url });
+    return { ...navigation, sidebarOpen, setSidebarOpen, panelOpen, setPanelOpen, settingsOpen, setSettingsOpen };
   }, {
     initialProps: { url: "first" },
     wrapper: strict ? React.StrictMode : undefined,
@@ -167,6 +169,77 @@ test("Back closes an open full-screen panel first and keeps the conversation and
     await world.flush();
     assert.equal(shell.api.sidebarOpen, true);
     assert.equal(world.departed, false);
+  } finally { await shell.unmount(); }
+});
+
+test("Back closes Settings first and keeps the conversation; the next Back opens the sidebar", async () => {
+  const world = browserHistory();
+  const shell = await mount();
+  try {
+    world.activate();
+    await act(() => shell.api.setSettingsOpen(true));
+    world.nativeBack();
+    await world.flush();
+    assert.equal(shell.api.settingsOpen, false);
+    assert.equal(shell.api.sidebarOpen, false);
+    assert.equal(world.departed, false);
+    world.nativeBack();
+    await world.flush();
+    assert.equal(shell.api.sidebarOpen, true);
+    assert.equal(world.departed, false);
+  } finally { await shell.unmount(); }
+});
+
+test("Settings opened from the drawer without a conversation: Back closes it, the next Back leaves", async () => {
+  const world = browserHistory();
+  const shell = await mount({ open: true, active: false });
+  try {
+    world.activate();
+    await act(() => shell.api.setSettingsOpen(true));
+    world.nativeBack();
+    await world.flush();
+    assert.equal(shell.api.settingsOpen, false);
+    assert.equal(shell.api.sidebarOpen, true);
+    assert.equal(world.departed, false);
+    world.window.history.back();
+    await world.flush();
+    assert.equal(world.departed, true);
+  } finally { await shell.unmount(); }
+});
+
+test("closing Settings in the app uses up its Back step, so the next Back does what it did before", async () => {
+  const world = browserHistory();
+  const shell = await mount({ open: true, active: false });
+  try {
+    world.activate();
+    await act(() => shell.api.setSettingsOpen(true));
+    await act(() => shell.api.setSettingsOpen(false));
+    await world.flush();
+    assert.equal(world.departed, false);
+    world.window.history.back();
+    await world.flush();
+    assert.equal(world.departed, true);
+  } finally { await shell.unmount(); }
+});
+
+test("after an in-app Settings close over a conversation, Back opens the sidebar and then leaves", async () => {
+  const world = browserHistory();
+  const shell = await mount({ open: true });
+  try {
+    world.activate();
+    await act(() => shell.api.setSettingsOpen(true));
+    // The shell closes the drawer under Settings when a conversation is open.
+    await act(() => shell.api.setSidebarOpen(false));
+    await act(() => shell.api.setSettingsOpen(false));
+    await world.flush();
+    assert.equal(shell.api.sidebarOpen, false);
+    world.window.history.back();
+    await world.flush();
+    assert.equal(shell.api.sidebarOpen, true);
+    assert.equal(world.departed, false);
+    world.window.history.back();
+    await world.flush();
+    assert.equal(world.departed, true);
   } finally { await shell.unmount(); }
 });
 

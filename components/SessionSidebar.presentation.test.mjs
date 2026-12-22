@@ -74,7 +74,7 @@ test("a pinned project row names its node; other rows carry no node label", () =
     project: { path: "/srv/app", hostId: "h1" }, isActive: false, isExpanded: false, activity: undefined, tree: [], hiddenCount: 0,
     selectedSessionId: null, runningSessionIds: new Set(), unreadSessionIds: new Set(), exitedSessions: new Map(), relativeTimeNow: 0,
     onActivate: noop, onToggleExpand: noop, onRemoveProject: noop, onEditLaunchConfig: noop, onUpdatePresentation: noop,
-    onDragProjectChange: noop, onDropProject: noop, onMoveProject: noop, pinnable: false, onTogglePin: noop, isDragTarget: false,
+    onDragProjectChange: noop, onDropProject: noop, onMoveProject: noop, sorted: false, onTogglePin: noop, isDragTarget: false,
     removeBusy: false, onSelectSession: noop, ...extra,
   });
   try {
@@ -167,6 +167,94 @@ test("the sidebar orders a cluster's pool projects and its members' projects as 
     }
   } finally {
     cleanup();
+    globalThis.fetch = original.fetch;
+    globalThis.Worker = original.Worker;
+    globalThis.SharedWorker = original.SharedWorker;
+    window.matchMedia = original.matchMedia;
+  }
+});
+
+test("workspace pins lead in every sort mode, and Move and drag stay within one pin state", async () => {
+  const original = { fetch: globalThis.fetch, Worker: globalThis.Worker, SharedWorker: globalThis.SharedWorker, matchMedia: window.matchMedia };
+  globalThis.Worker = FakeWorker;
+  globalThis.SharedWorker = undefined;
+  window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  const writes = [];
+  globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(String(input), "http://localhost");
+    if (url.pathname === "/api/projects" && init.method === "PATCH") {
+      writes.push(JSON.parse(init.body));
+      return Response.json({ projects: [] });
+    }
+    if (url.pathname === "/api/projects") {
+      return Response.json({ projects: [
+        { path: "/w/a", alias: "a", sortOrder: 0 },
+        { path: "/w/p1", alias: "p1", sortOrder: 1, pinOrder: 0 },
+        { path: "/w/b", alias: "b", sortOrder: 2 },
+        { path: "/w/p2", alias: "p2", sortOrder: 3, pinOrder: 1 },
+      ] });
+    }
+    if (url.pathname === "/api/sessions") return Response.json({ sessions: [] });
+    return Response.json({});
+  };
+  const props = { selectedSessionId: null, skipInitialProjectSelection: true, onSelectSession() {}, addProjectOpen: false, setAddProjectOpen() {}, usageVisible: false };
+  const headers = () => [...document.querySelectorAll(".sidebar-project-header")];
+  const names = () => headers().map((header) => header.querySelector(".sidebar-project-identity").textContent);
+  const header = (name) => headers()[names().indexOf(name)];
+  const openMenu = (name) => fireEvent.click(header(name).querySelector(`[aria-label="${translate("commandPalette.actions")}"]`));
+  // A write holds the next one back until the reloaded list arrived.
+  const written = async (count) => {
+    await waitFor(() => assert.equal(writes.length, count));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  };
+  const dataTransfer = { types: [], setData() {} };
+  const drag = (from, to) => {
+    fireEvent.dragStart(header(from), { dataTransfer });
+    fireEvent.drop(header(to), { dataTransfer });
+    fireEvent.dragEnd(header(from), { dataTransfer });
+  };
+  const unpinnedOrder = { updates: [{ cwd: "/w/b", sortOrder: 0 }, { cwd: "/w/a", sortOrder: 2 }] };
+  const pinnedOrder = { updates: [{ cwd: "/w/p2", pinOrder: 0 }, { cwd: "/w/p1", pinOrder: 1 }] };
+  try {
+    render(React.createElement(SessionSidebar, props));
+    await waitFor(() => assert.deepEqual(names(), ["p1", "p2", "a", "b"]));
+
+    openMenu("a");
+    fireEvent.click(await screen.findByRole("menuitem", { name: translate("projects.moveDown") }));
+    await written(1);
+    assert.deepEqual(writes[0], unpinnedOrder, "numbered over the whole group, pinned rows keeping their slots");
+
+    openMenu("p1");
+    fireEvent.click(await screen.findByRole("menuitem", { name: translate("projects.moveDown") }));
+    await written(2);
+    assert.deepEqual(writes[1], pinnedOrder);
+
+    drag("p1", "a");
+    drag("a", "p1");
+    drag("b", "a");
+    await written(3);
+    assert.deepEqual(writes[2], unpinnedOrder, "drops across pin states write nothing");
+
+    drag("p1", "p2");
+    await written(4);
+    assert.deepEqual(writes[3], pinnedOrder);
+
+    fireEvent.click(screen.getByRole("button", { name: translate("projects.pin", { name: "a" }) }));
+    await written(5);
+    assert.deepEqual(writes[4], { cwd: "/w/a", pinOrder: 2 });
+    cleanup();
+
+    localStorage.setItem("omp-web:project-sort", "alphabetical");
+    render(React.createElement(SessionSidebar, props));
+    await waitFor(() => assert.deepEqual(names(), ["p1", "p2", "a", "b"]));
+    assert.equal(header("a").getAttribute("draggable"), "false", "unpinned rows follow the sort");
+    assert.equal(header("p1").getAttribute("draggable"), "true");
+    openMenu("a");
+    await screen.findByRole("menuitem", { name: translate("projects.editAlias") });
+    assert.equal(screen.queryByRole("menuitem", { name: translate("projects.moveUp") }), null);
+  } finally {
+    cleanup();
+    localStorage.clear();
     globalThis.fetch = original.fetch;
     globalThis.Worker = original.Worker;
     globalThis.SharedWorker = original.SharedWorker;

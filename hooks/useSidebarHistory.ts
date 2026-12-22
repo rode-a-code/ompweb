@@ -12,7 +12,7 @@ type SidebarEntry = {
 };
 type HistorySnapshot = { marker: SidebarEntry; state: Record<string, unknown>; href: string };
 
-export function useSidebarHistory({ active, ready, sidebarOpen, setSidebarOpen, panelOpen, closePanel, url }: {
+export function useSidebarHistory({ active, ready, sidebarOpen, setSidebarOpen, panelOpen, closePanel, settingsOpen, closeSettings, url }: {
   active: boolean;
   ready: boolean;
   sidebarOpen: boolean;
@@ -20,6 +20,9 @@ export function useSidebarHistory({ active, ready, sidebarOpen, setSidebarOpen, 
   /** A full-screen panel (the compact right panel) that Back closes first. */
   panelOpen: boolean;
   closePanel: () => void;
+  /** Full-page Settings, which Back closes first on every layout. */
+  settingsOpen: boolean;
+  closeSettings: () => void;
   url: string;
 }) {
   const [exitConfirmationOpen, setExitConfirmationOpen] = useState(false);
@@ -28,8 +31,8 @@ export function useSidebarHistory({ active, ready, sidebarOpen, setSidebarOpen, 
   const snapshot = useRef<HistorySnapshot | null>(null);
   const pending = useRef<"collapse" | "leave" | { sidebarOpen: boolean } | null>(null);
   const leaveAllowed = useRef(false);
-  const latest = useRef({ active, sidebarOpen, setSidebarOpen, panelOpen, closePanel });
-  latest.current = { active, sidebarOpen, setSidebarOpen, panelOpen, closePanel };
+  const latest = useRef({ active, sidebarOpen, setSidebarOpen, panelOpen, closePanel, settingsOpen, closeSettings });
+  latest.current = { active, sidebarOpen, setSidebarOpen, panelOpen, closePanel, settingsOpen, closeSettings };
 
   const subscribe = useCallback((onChange: () => void) => subscribeDrafts(() => {
     // A new edit invalidates an earlier authorization to discard, including
@@ -82,17 +85,18 @@ export function useSidebarHistory({ active, ready, sidebarOpen, setSidebarOpen, 
           writeEntry("top", action.sidebarOpen);
         } else if (action === "leave") {
           leaveFromBase();
-        } else if ((latest.current.active && !latest.current.sidebarOpen) || latest.current.panelOpen || hasUnsentDrafts()) {
+        } else if ((latest.current.active && !latest.current.sidebarOpen) || latest.current.panelOpen || latest.current.settingsOpen || hasUnsentDrafts()) {
           pending.current = { sidebarOpen: latest.current.sidebarOpen };
           window.history.forward();
         }
         return;
       }
       if (leaveAllowed.current) return;
-      if (marker.entry === "base" && latest.current.panelOpen) {
-        // The panel covers the whole screen: Back closes it and nothing else.
-        latest.current.closePanel();
-        // `latest` still reports the panel open until the next render.
+      if (marker.entry === "base" && (latest.current.panelOpen || latest.current.settingsOpen)) {
+        // The overlay covers the whole screen: Back closes it and nothing else.
+        if (latest.current.settingsOpen) latest.current.closeSettings();
+        else latest.current.closePanel();
+        // `latest` still reports the overlay open until the next render.
         if ((latest.current.active && !latest.current.sidebarOpen) || hasUnsentDrafts()) {
           pending.current = { sidebarOpen: latest.current.sidebarOpen };
           window.history.forward();
@@ -160,7 +164,7 @@ export function useSidebarHistory({ active, ready, sidebarOpen, setSidebarOpen, 
       writeEntry(marker.entry, sidebarOpen);
       return;
     }
-    const needsTop = (active && !sidebarOpen) || dirty || panelOpen;
+    const needsTop = (active && !sidebarOpen) || dirty || panelOpen || settingsOpen;
     if (needsTop && marker.entry === "base") {
       writeEntry("base", true);
       writeEntry("top", sidebarOpen, true);
@@ -170,7 +174,7 @@ export function useSidebarHistory({ active, ready, sidebarOpen, setSidebarOpen, 
     } else {
       writeEntry(marker.entry, sidebarOpen);
     }
-  }, [active, ready, sidebarOpen, panelOpen, dirty, url, exitNeedsNativeBack, restoreVersion, writeEntry]);
+  }, [active, ready, sidebarOpen, panelOpen, settingsOpen, dirty, url, exitNeedsNativeBack, restoreVersion, writeEntry]);
 
   useEffect(() => {
     if (!dirty) return;

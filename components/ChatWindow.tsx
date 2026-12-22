@@ -40,8 +40,8 @@ import { AgentLinkContext, agentLinkTarget } from "@/lib/agent-links";
 import {
   captureScrollDistance,
   getNextVisibleCount,
+  INITIAL_VISIBLE_COUNT,
   restoreScrollTop,
-  VISIBLE_PAGE_SIZE,
 } from "@/lib/chat-lazy-load";
 import { getDraftSummary, type ChatDraft } from "@/lib/draft-store";
 import { isLinkUp, type HostStatus } from "@/lib/hosts/host";
@@ -53,6 +53,8 @@ import { getFileName } from "@/lib/file-paths";
 interface Props {
   session: SessionInfo | null;
   selectedSubagentId?: string;
+  /** Full-page Settings lies over the chat: it stays mounted and streaming, but takes no keys. */
+  covered?: boolean;
   onSelectSubagent: (agent: SubagentInfo | null) => void;
   onSubagentsChange?: (agents: SubagentInfo[]) => void;
   newSessionCwd: string | null;
@@ -407,7 +409,7 @@ const CommittedTranscript = memo(function CommittedTranscript({
   );
 });
 
-export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSubagentsChange, newSessionCwd, newSessionHostId, newSessionCreationId, newSessionPoolId, newSessionProjectId, newSessionInitialization, onNewSessionInitialization, hostStatus: channelHostStatus, hostLabel, newSessionWorkspace, toolCallsDefaultCollapsed = true, hideToolActivity = true, neverFoldActivity = false, showToolCallsUnfolded = false, expandThinkingByDefault = false, hideThinkingBlock = false, advisorDefault = false, onAgentEnd, onSessionCreated, onSessionForked, onSessionMoved, onSessionGone, modelsRefreshKey, chatInputRef, sessionInfoContainer, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onProviderUsageContextChange, onGenerationSpeedChange, onOpenFile: onOpenWorkspaceFile, onOpenUrl, onOpenProviders, searchQuery = "", searchTarget = null, onSearchTargetHandled }: Props) {
+export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSubagentsChange, newSessionCwd, newSessionHostId, newSessionCreationId, newSessionPoolId, newSessionProjectId, newSessionInitialization, onNewSessionInitialization, hostStatus: channelHostStatus, hostLabel, newSessionWorkspace, toolCallsDefaultCollapsed = true, hideToolActivity = true, neverFoldActivity = false, showToolCallsUnfolded = false, expandThinkingByDefault = false, hideThinkingBlock = false, advisorDefault = false, onAgentEnd, onSessionCreated, onSessionForked, onSessionMoved, onSessionGone, modelsRefreshKey, chatInputRef, sessionInfoContainer, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onProviderUsageContextChange, onGenerationSpeedChange, onOpenFile: onOpenWorkspaceFile, onOpenUrl, onOpenProviders, searchQuery = "", searchTarget = null, onSearchTargetHandled, covered = false }: Props) {
   const { t, tn } = useI18n();
   const fileSource = useMemo<WorkspaceFileSource>(() => ({
     hostId: session?.hostId ?? newSessionHostId ?? "local",
@@ -588,15 +590,15 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
   // matters: unmounting mid-run must not leave the module-global handler
   // pointing at this (now unmounted) instance's handleAbort.
   useEffect(() => {
-    registerAbortHandler(sessionBusy && !selectedSubagentId ? handleAbort : null);
+    registerAbortHandler(sessionBusy && !selectedSubagentId && !covered ? handleAbort : null);
     return () => registerAbortHandler(null);
-  }, [sessionBusy, handleAbort, selectedSubagentId]);
+  }, [sessionBusy, handleAbort, selectedSubagentId, covered]);
 
   // Cycle model / thinking level via ⌘/Ctrl+Alt+M and ⌘/Ctrl+Alt+T (RPC
   // cycle_model / cycle_thinking_level). Meta/Alt combos avoid clashing with
   // ordinary typing in the composer.
   useEffect(() => {
-    if (!session || selectedSubagentId) return;
+    if (!session || selectedSubagentId || covered) return;
     const handler = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || !e.altKey) return;
       const key = e.key.toLowerCase();
@@ -610,19 +612,19 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [session, selectedSubagentId, handleCycleModel, handleCycleThinkingLevel]);
+  }, [session, selectedSubagentId, covered, handleCycleModel, handleCycleThinkingLevel]);
 
   // --- Lazy-load historical messages ---
   // Only render the last N messages initially. When the user scrolls to the
   // top, load another page while keeping the scroll position stable.
-  const [visibleCount, setVisibleCount] = useState(VISIBLE_PAGE_SIZE);
+  const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_COUNT);
   const prevSessionKeyForPagingRef = useRef<string | null>(null);
   const draftKey = session?.id ?? (newSessionPoolId && newSessionProjectId ? `new:pool:${newSessionPoolId}:${newSessionProjectId}` : newSessionCwd ? newChatDraftKey(newSessionCwd, newSessionHostId) : undefined);
   const sessionKeyForPaging = draftKey ?? "empty";
   useEffect(() => {
     if (prevSessionKeyForPagingRef.current !== sessionKeyForPaging) {
       prevSessionKeyForPagingRef.current = sessionKeyForPaging;
-      setVisibleCount(VISIBLE_PAGE_SIZE);
+      setVisibleCount(INITIAL_VISIBLE_COUNT);
     }
   }, [sessionKeyForPaging]);
   useEffect(() => onSubagentsChange?.(subagents), [onSubagentsChange, subagents]);
@@ -1252,7 +1254,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
         <ExtensionCustomPanel
           request={extensionCustomUi}
           onInput={sendExtensionCustomInput}
-          shown={!childView}
+          shown={!childView && !covered}
         />
       )}
 
@@ -1727,6 +1729,8 @@ function ExtensionCustomPanel({
   const displayLines = normalizeCustomPanelLines(request.lines);
   const panelRef = useModalDialog<HTMLDivElement>({
     onClose: () => onInput(request, "\x03"),
+    // A hidden panel must not take Escape (which cancels it) or Tab.
+    active: shown,
   });
 
   useEffect(() => {

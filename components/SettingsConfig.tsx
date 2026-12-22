@@ -37,6 +37,7 @@ import {
 import { BROWSER_TRANSPORTS, type BrowserTransport } from "@/lib/event-stream-protocol";
 import { setConnectionDiagnosticsEnabled, useConnectionDiagnosticsEnabled } from "@/lib/connection-diagnostics-prefs";
 import { clearSessionCache, sessionCacheEnabled, setSessionCacheEnabled } from "@/lib/session-cache";
+import { LoadTimingsSection } from "./LoadTimingsSection";
 import type { GithubActionsOperation, GithubActionsPermission, GithubActionsPermissions } from "@/lib/web-settings";
 const SettingsTabLoading = () => {
   const { t } = useI18n();
@@ -166,6 +167,7 @@ const SETTING_INDEX: SettingIndexEntry[] = [
   { id: "connection-diagnostics", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.connectionDiagnostics", descKey: "settingsConfig.connectionDiagnosticsDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Show connection diagnostics", fallbackDesc: "Adds a Connection tab to the right panel showing the connection this browser uses (WebSocket or server-sent events), its status and delivery latency statistics. Applies to this browser only.", scope: "UI" },
   { id: "session-cache", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.cacheSessions", descKey: "settingsConfig.cacheSessionsDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Cache sessions on this device", fallbackDesc: "Keeps the session list and your most recent transcripts in this browser so the app opens instantly, even offline. They stay on this device until you clear them or turn this off.", scope: "UI" },
   { id: "session-cache-clear", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.cacheClear", descKey: "settingsConfig.cacheClearDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Clear cached sessions", fallbackDesc: "Remove the session list and the transcripts this browser has saved.", scope: "UI" },
+  { id: "load-timings", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.loadTimings", descKey: "settingsConfig.loadTimingsDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Load timings", fallbackDesc: "How long the last app loads and session opens took, broken down into network, server and browser steps.", scope: "UI" },
   // Tool Safety & Approvals
   { id: "approval-mode", tab: "safety", sectionKey: "settingsConfig.toolSafetyApprovals", labelKey: "settingsConfig.approvalMode", descKey: "settingsConfig.approvalModeDesc", fallbackSection: "Tool Safety & Approvals", fallbackLabel: "Approval Mode", fallbackDesc: "Choose when OMP asks before tool calls.", scope: "Native OMP" },
   { id: "bash-override", tab: "safety", sectionKey: "settingsConfig.toolSafetyApprovals", labelKey: "settingsConfig.bashOverride", descKey: "settingsConfig.bashOverrideDesc", fallbackSection: "Tool Safety & Approvals", fallbackLabel: "Bash Override", fallbackDesc: "Override default approval policy specifically for terminal commands.", scope: "Native OMP" },
@@ -1728,6 +1730,9 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
                     busy={clearingCache}
                     onConfirm={() => void clearCachedSessions()}
                   />
+                  <NativeSetting searchId="load-timings" label={t("settingsConfig.loadTimings")} description={t("settingsConfig.loadTimingsDesc")} scope="UI">
+                    <LoadTimingsSection />
+                  </NativeSetting>
                 </div>
               </div>
             )}

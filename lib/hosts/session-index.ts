@@ -82,6 +82,14 @@ export async function hostSessions(hostId: string, refresh = false): Promise<Ses
   return lists.loading!.promise;
 }
 
+/** Throws when this machine has not told us of any session or project yet, e.g. while its daemon reconnects after a
+ * restart of this server. An empty answer would read as "there are none": the browser would drop what it cached. */
+export function assertLocalListKnown(): void {
+  const lists = hostLists(LOCAL_HOST_ID);
+  if (lists.loaded || lists.sessions.length > 0 || lists.projects.length > 0) return;
+  throw new HostOpError(503, "host_sessions_unavailable", "This machine's sessions are not available yet");
+}
+
 /** Every host's sessions, each with its `hostId`. An id on several hosts is
  * listed once: under this machine if it is here, else under the first host by label. */
 export async function listSessionsAllHosts(): Promise<SessionInfo[]> {
@@ -146,10 +154,18 @@ async function hostWithSession(id: string, refresh: boolean): Promise<Host | nul
 }
 
 /** The host holding a session: this machine first, then linked hosts; refresh all lists once on a miss.
- * A negative result is authoritative only when every registered host has a successful current list. */
-export async function hostForSessionId(id: string): Promise<Host | null> {
+ * A negative result is authoritative only when every registered host has a successful current list.
+ * Unless `fresh`, a session in any cached list, expired or invalidated, is answered at once and refreshes nothing:
+ * only absence needs a current list, and a positive that went stale ends as the daemon's own 404. An online host
+ * that comes first and has no list yet sends the lookup down the waiting path: the session may be its own, and
+ * merely copied to a host that lists it. */
+export async function hostForSessionId(id: string, { fresh = false }: { fresh?: boolean } = {}): Promise<Host | null> {
   // Host lists only hold valid ids: a malformed one never costs a round trip.
   if (!isValidSessionId(id)) return null;
+  if (!fresh) {
+    const cached = cachedHostForSessionId(id);
+    if (cached) return cached;
+  }
   // shortcut: every miss re-asks each linked host; throttle per host if polling for gone sessions shows up.
   const host = (await hostWithSession(id, false)) ?? (await hostWithSession(id, true));
   if (host) return host;
@@ -161,6 +177,20 @@ export async function hostForSessionId(id: string): Promise<Host | null> {
   return null;
 }
 
+/** The first host in sidebar order whose cached list holds `id`, with no list awaited. Null when none does, when that
+ * host is offline (the session may by now be on this machine too), and when an online host that comes first has no
+ * list to its name yet (never answered, or nothing kept from a failure): where the session is, is still unknown. */
+function cachedHostForSessionId(id: string): Host | null {
+  for (const hostId of hostIds()) {
+    const lists = hostLists(hostId);
+    const host = getHost(hostId);
+    const online = host !== null && isLinkUp(host.status());
+    if (online && !lists.loaded && lists.sessions.length === 0) return null;
+    if (lists.sessions.some((session) => session.id === id)) return online ? host : null;
+  }
+  return null;
+}
+
 /** Where a session's file is and which cwd to start it in, on `host`; null when the host has no such session. */
 export async function sessionSpawnTarget(
   id: string,
@@ -168,9 +198,27 @@ export async function sessionSpawnTarget(
 ): Promise<{ sessionFile: string; cwd: string; recordedCwd: string | undefined } | null> {
   // The host's own list entry carries its file path and recorded cwd; the
   // host resolves a missing cwd on its machine when it spawns.
+  const target = (info: SessionInfo) => ({ sessionFile: info.path, cwd: info.cwd, recordedCwd: info.cwd });
   const find = async (refresh: boolean) => (await hostSessions(host.id, refresh)).find((session) => session.id === id);
+  // A cached entry spawns only once the host has confirmed its file: omp silently starts a NEW session for a
+  // missing one. A file that is gone gets today's full refresh, whose entry is used only when it names another file.
+  const cached = hostLists(host.id).sessions.find((session) => session.id === id);
+  if (cached) {
+    let exists: boolean | undefined;
+    try {
+      exists = await host.sessionFileExists(cached.path);
+    } catch (error) {
+      // A daemon too old for the op answers 501: it gets today's path, unchecked like before.
+      if (!(error instanceof HostOpError && error.status === 501)) throw error;
+    }
+    if (exists === true) return target(cached);
+    if (exists === false) {
+      const refreshed = await find(true);
+      return refreshed && refreshed.path !== cached.path ? target(refreshed) : null;
+    }
+  }
   const info = (await find(false)) ?? (await find(true));
-  return info ? { sessionFile: info.path, cwd: info.cwd, recordedCwd: info.cwd } : null;
+  return info ? target(info) : null;
 }
 
 /** Drop one host's cached session list; it is kept as the fallback while the host is unreachable. */

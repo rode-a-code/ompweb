@@ -1,0 +1,86 @@
+name: Fork release
+
+on:
+  push:
+    tags:
+      - "rode-v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (rode-v<package version>)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Verify tag matches package version
+        run: |
+          VERSION="$(node -p 'require("./package.json").version')"
+          test "$TAG" = "rode-v$VERSION"
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - run: npm ci
+
+      # The package's Windows tray, built from this tag's native/tray rather than the committed copy (#530).
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          dotnet-version: 8.0.x
+      - name: Build the Windows tray
+        run: sh scripts/build-tray.sh
+
+      - name: Pack the npm tarball and write its checksum
+        run: |
+          npm pack
+          mv kahme247-ompweb-*.tgz ompweb.tgz
+          sha256sum ompweb.tgz > ompweb.tgz.sha256
+
+      - name: Extract the changelog section
+        run: |
+          TAG="$TAG" node <<'NODE'
+          const fs = require("node:fs");
+          const tag = process.env.TAG;
+          const version = tag.replace(/^rode-v/, "");
+          const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const heading = new RegExp(
+            `^##\\s*\\[?(?:v?${escaped}|rode-v${escaped})\\]?(?:\\s*-\\s*\\d{4}-\\d{2}-\\d{2})?\\s*$`,
+            "im"
+          );
+          const text = fs.readFileSync("CHANGELOG.md", "utf8");
+          const match = heading.exec(text);
+          if (!match) {
+            console.error(`CHANGELOG.md has no section for ${tag}`);
+            process.exit(1);
+          }
+          const rest = text.slice(match.index + match[0].length);
+          const next = rest.search(/\n##\s/);
+          const body = (next === -1 ? rest : rest.slice(0, next)).trim().replace(/\n---\s*$/, "").trim();
+          if (!body) {
+            console.error(`CHANGELOG.md section for ${tag} is empty`);
+            process.exit(1);
+          }
+          fs.writeFileSync("release-notes.md", `${body}\n`);
+          NODE
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" ompweb.tgz ompweb.tgz.sha256 \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "$TAG" \
+            --notes-file release-notes.md

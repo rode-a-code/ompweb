@@ -1,6 +1,7 @@
 import { execFile } from "child_process";
 import { createHash } from "crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "fs";
+import { realpath, readFile, stat } from "fs/promises";
 import { basename, dirname, join, resolve } from "path";
 import { promisify } from "util";
 import { normalizeForComparison, samePath, toNativePath } from "./paths";
@@ -9,14 +10,18 @@ import { loadProjectRegistry } from "./project-registry";
 
 const execFileAsync = promisify(execFile);
 
-// ============================================================================
 // Project resolution: cwd → { projectRoot, branch }
 //
 // A worktree's `git rev-parse --git-common-dir` points at the *main* repo's
 // .git directory, so its parent is the project root shared by all worktrees.
 // Non-git directories resolve to themselves. Results are cached on globalThis
 // (hot-reload safe) with a short TTL; add/remove worktree invalidates eagerly.
-// ============================================================================
+//
+// Only what git alone knows costs a git process: a `.git` file (a linked
+// worktree, a submodule) or a `.git` directory with an unusual HEAD. A plain
+// checkout is read from its own `.git/HEAD`, and a cwd without `.git` is its
+// own project, so a session list spawns no git for either. Nothing under
+// `.git` is followed as a path: `commondir` and `gitdir` are for git alone.
 
 export interface ProjectInfo {
   projectRoot: string;
@@ -38,9 +43,19 @@ export interface WorktreeInfo {
 
 declare global {
   var __piProjectCache: Map<string, { info: ProjectInfo; expiresAt: number }> | undefined;
+  var __piRemovedWorktreeIndex: { projects: RemovedWorktreeSource[]; expiresAt: number } | undefined;
 }
 
 const PROJECT_CACHE_TTL_MS = 60_000;
+/** One session list resolves many cwds: they share one read of the registered projects. */
+const REMOVED_WORKTREE_INDEX_TTL_MS = 5_000;
+
+/** A registered checkout, and the `.git` file path of each worktree it still records. */
+interface RemovedWorktreeSource {
+  root: string;
+  worktreesPrefix: string;
+  gitFiles: string[];
+}
 
 function realPathOrSelf(filePath: string): string {
   try {
@@ -57,8 +72,10 @@ function getProjectCache(): Map<string, { info: ProjectInfo; expiresAt: number }
   return globalThis.__piProjectCache;
 }
 
+/** Dropped, not cleared: an answer still being resolved lands in the old map, never in the new one. */
 export function invalidateProjectCache(): void {
-  globalThis.__piProjectCache?.clear();
+  globalThis.__piProjectCache = undefined;
+  globalThis.__piRemovedWorktreeIndex = undefined;
 }
 
 export async function git(cwd: string, args: string[], timeout = 10_000): Promise<string> {
@@ -108,6 +125,32 @@ export function repairWorktreeGitdirs(repoRoot: string): void {
   }
 }
 
+/** Registered projects (~/.omp/agent/projects.json) that are checkouts, with the worktrees their `.git` records. */
+function removedWorktreeSources(): RemovedWorktreeSource[] {
+  const cached = globalThis.__piRemovedWorktreeIndex;
+  if (cached && cached.expiresAt > Date.now()) return cached.projects;
+  const projects: RemovedWorktreeSource[] = [];
+  for (const { path: root } of loadProjectRegistry().projects) {
+    if (!existsSync(join(root, ".git"))) continue;
+    const worktreesDir = join(root, ".git", "worktrees");
+    const gitFiles: string[] = [];
+    try {
+      for (const entry of existsSync(worktreesDir) ? readdirSync(worktreesDir) : []) {
+        try {
+          gitFiles.push(readFileSync(join(worktreesDir, entry, "gitdir"), "utf8").trim());
+        } catch {
+          // No readable gitdir file: nothing to match.
+        }
+      }
+    } catch {
+      // Unreadable worktrees directory: match by the `-worktrees` prefix only.
+    }
+    projects.push({ root, worktreesPrefix: normalizeForComparison(`${root}-worktrees`), gitFiles });
+  }
+  globalThis.__piRemovedWorktreeIndex = { projects, expiresAt: Date.now() + REMOVED_WORKTREE_INDEX_TTL_MS };
+  return projects;
+}
+
 /**
  * When a worktree directory no longer exists or is no longer a valid git directory
  * (worktree removed, or leftover folders like .next/ remained on Windows),
@@ -123,32 +166,13 @@ function inferRemovedWorktree(cwd: string): ProjectInfo | null {
     }
   }
 
-  // 2. Try registered projects from ~/.omp/agent/projects.json
+  // 2. Try registered projects
   try {
-    const registry = loadProjectRegistry();
     const candidateNormalized = normalizeForComparison(cwd);
-    for (const project of registry.projects) {
-      const projRoot = project.path;
-      if (!existsSync(join(projRoot, ".git"))) continue;
-      if (candidateNormalized.startsWith(normalizeForComparison(`${projRoot}-worktrees`))) {
-        return { projectRoot: realPathOrSelf(projRoot), branch: basename(cwd), isWorktree: true, isTopLevel: true };
-      }
-      const worktreesDir = join(projRoot, ".git", "worktrees");
-      if (existsSync(worktreesDir)) {
-        const entries = readdirSync(worktreesDir);
-        for (const entry of entries) {
-          const gitdirFile = join(worktreesDir, entry, "gitdir");
-          if (!existsSync(gitdirFile)) continue;
-          try {
-            const line = readFileSync(gitdirFile, "utf8").trim();
-            const wtDir = dirname(line);
-            if (samePath(wtDir, cwd) || samePath(line, cwd)) {
-              return { projectRoot: realPathOrSelf(projRoot), branch: basename(cwd), isWorktree: true, isTopLevel: true };
-            }
-          } catch {
-            // Ignore file read error
-          }
-        }
+    for (const { root, worktreesPrefix, gitFiles } of removedWorktreeSources()) {
+      if (candidateNormalized.startsWith(worktreesPrefix)
+        || gitFiles.some((gitFile) => samePath(dirname(gitFile), cwd) || samePath(gitFile, cwd))) {
+        return { projectRoot: realPathOrSelf(root), branch: basename(cwd), isWorktree: true, isTopLevel: true };
       }
     }
   } catch {
@@ -158,52 +182,112 @@ function inferRemovedWorktree(cwd: string): ProjectInfo | null {
   return null;
 }
 
-export async function resolveProject(cwd: string): Promise<ProjectInfo> {
-  const cache = getProjectCache();
-  const cached = cache.get(cwd);
+/** `realPathOrSelf` where the disk may be slow: the promise form has the native resolver's semantics. */
+async function realPathOrSelfAsync(filePath: string): Promise<string> {
+  try {
+    return await realpath(filePath);
+  } catch {
+    return filePath;
+  }
+}
+
+/** A branch `HEAD` read without git: `refs/heads/` plus plain components (letters, digits, `_`, `-`, `.`), each
+ * starting with a letter, digit or `_`. Anything else, non-ASCII names included, gets git's own answer. */
+const BRANCH_HEAD_RE = /^ref: refs\/heads\/([A-Za-z0-9_][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*)$/;
+/** A detached `HEAD`: a full-length object id (SHA-1 or SHA-256). */
+const DETACHED_HEAD_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/** A plain checkout's own git directory (`cwd/.git`), read without git: the branch its `HEAD` names, or null when
+ * detached at an object id. Undefined when git must answer: a `commondir` file (a linked gitdir, whose target is
+ * never followed here) or a HEAD that is neither a plain branch nor an object id. */
+async function plainCheckoutBranch(cwd: string): Promise<string | null | undefined> {
+  const gitDir = join(cwd, ".git");
+  if (await stat(join(gitDir, "commondir")).then(() => true, () => false)) return undefined;
+  const head = (await readFile(join(gitDir, "HEAD"), "utf8")).trim();
+  if (DETACHED_HEAD_RE.test(head)) return null;
+  return BRANCH_HEAD_RE.exec(head)?.[1] ?? undefined;
+}
+
+/** Git's answer for a checkout that is not read directly: a `.git` file (a linked worktree, a submodule) or a
+ * `.git` directory with an unusual HEAD. Only worktree toplevels collapse into the main repo. */
+async function gitProject(cwd: string): Promise<ProjectInfo> {
+  const out = await git(cwd, [
+    "rev-parse", "--path-format=absolute",
+    "--git-common-dir", "--git-dir", "--show-toplevel",
+    "--abbrev-ref", "HEAD",
+  ]);
+  const [commonDirRaw, gitDirRaw, toplevelRaw, ref] = out.split("\n").map((l) => l.trim());
+  const [commonDir, gitDir, toplevel] = [commonDirRaw, gitDirRaw, toplevelRaw].map((p) => realPathOrSelf(toNativePath(p)));
+  // git prints resolved (symlink-free) paths; normalize cwd the same way
+  const realCwd = realPathOrSelf(cwd);
+  // For a linked worktree, --git-dir differs from --git-common-dir.
+  // Only collapse *worktree toplevels* into the main repo.
+  const isTopLevel = samePath(toplevel, realCwd);
+  const isWorktreeTopLevel = !samePath(gitDir, commonDir) && isTopLevel;
+  const topLevelProjectRoot = isWorktreeTopLevel ? dirname(commonDir) : toplevel;
+  return {
+    // realCwd is the symlink-free, on-disk-cased form git itself resolved;
+    // use it for the non-worktree root too so the project registry and the
+    // session-discovered roots produce identical strings (Windows casing).
+    projectRoot: isTopLevel ? realPathOrSelf(topLevelProjectRoot) : realPathOrSelf(cwd),
+    branch: ref && ref !== "HEAD" ? ref : null,
+    isWorktree: isWorktreeTopLevel,
+    isTopLevel,
+  };
+}
+
+const MAX_PROJECT_REFRESHES = 6;
+/** Expired cwds renewed in the background, waiting or running: a refresh may cost a git process or a slow network read. */
+const projectRefreshes = new Set<string>();
+const waitingRefreshes: string[] = [];
+let refreshWorkers = 0;
+
+async function runProjectRefreshes(): Promise<void> {
+  refreshWorkers++;
+  for (let cwd = waitingRefreshes.shift(); cwd !== undefined; cwd = waitingRefreshes.shift()) {
+    await resolveProjectNow(cwd);
+    projectRefreshes.delete(cwd);
+  }
+  refreshWorkers--;
+}
+
+/** `allowStale` (the session list) takes an expired answer at once and renews it in the background, so a slow
+ * network drive holds up only the first list after a start. */
+export async function resolveProject(cwd: string, { allowStale = false } = {}): Promise<ProjectInfo> {
+  const cached = getProjectCache().get(cwd);
   if (cached && cached.expiresAt > Date.now()) return cached.info;
+  if (!cached || !allowStale) return resolveProjectNow(cwd);
+  if (!projectRefreshes.has(cwd)) {
+    projectRefreshes.add(cwd);
+    waitingRefreshes.push(cwd);
+    if (refreshWorkers < MAX_PROJECT_REFRESHES) void runProjectRefreshes();
+  }
+  return cached.info;
+}
+
+async function resolveProjectNow(cwd: string): Promise<ProjectInfo> {
+  const cache = getProjectCache();
 
   let info: ProjectInfo;
   try {
-    const hasGit = existsSync(join(cwd, ".git"));
-    if (!existsSync(cwd) || !hasGit) {
+    // Async: this first touch of a cwd may wait on a network drive.
+    const dotGit = await stat(join(cwd, ".git")).catch(() => undefined);
+    if (!dotGit) {
       const inferred = inferRemovedWorktree(cwd);
       if (inferred) {
         cache.set(cwd, { info: inferred, expiresAt: Date.now() + PROJECT_CACHE_TTL_MS });
         return inferred;
       }
-      if (!existsSync(cwd)) {
-        info = { projectRoot: cwd, branch: null, isWorktree: false, isTopLevel: false };
-        cache.set(cwd, { info, expiresAt: Date.now() + PROJECT_CACHE_TTL_MS });
-        return info;
-      }
+      // Its own project, without a branch: a subdirectory of a repository above it keeps its own identity (grouping
+      // it under the repo would move where its new sessions start), and only a worktree's branch is ever read.
+      info = { projectRoot: await realPathOrSelfAsync(cwd), branch: null, isWorktree: false, isTopLevel: false };
+    } else {
+      const branch = dotGit.isDirectory() ? await plainCheckoutBranch(cwd) : undefined;
+      // A plain checkout is a top level of its own: no linked worktree, no submodule.
+      info = branch === undefined
+        ? await gitProject(cwd)
+        : { projectRoot: await realPathOrSelfAsync(cwd), branch, isWorktree: false, isTopLevel: true };
     }
-    const out = await git(cwd, [
-      "rev-parse", "--path-format=absolute",
-      "--git-common-dir", "--git-dir", "--show-toplevel",
-      "--abbrev-ref", "HEAD",
-    ]);
-    const [commonDirRaw, gitDirRaw, toplevelRaw, ref] = out.split("\n").map((l) => l.trim());
-    const [commonDir, gitDir, toplevel] = [commonDirRaw, gitDirRaw, toplevelRaw].map((p) => realPathOrSelf(toNativePath(p)));
-    // git prints resolved (symlink-free) paths; normalize cwd the same way
-    const realCwd = realPathOrSelf(cwd);
-    // For a linked worktree, --git-dir differs from --git-common-dir.
-    // Only collapse *worktree toplevels* into the main repo. A session whose
-    // cwd is a subdirectory of a repo keeps its own project identity —
-    // grouping subdirs under the repo root would change where new sessions
-    // are created for existing users.
-    const isTopLevel = samePath(toplevel, realCwd);
-    const isWorktreeTopLevel = !samePath(gitDir, commonDir) && isTopLevel;
-    const topLevelProjectRoot = isWorktreeTopLevel ? dirname(commonDir) : toplevel;
-    info = {
-      // realCwd is the symlink-free, on-disk-cased form git itself resolved;
-      // use it for the non-worktree root too so the project registry and the
-      // session-discovered roots produce identical strings (Windows casing).
-      projectRoot: isTopLevel ? realPathOrSelf(topLevelProjectRoot) : realPathOrSelf(cwd),
-      branch: ref && ref !== "HEAD" ? ref : null,
-      isWorktree: isWorktreeTopLevel,
-      isTopLevel,
-    };
   } catch {
     const inferred = inferRemovedWorktree(cwd);
     info = inferred ?? { projectRoot: realPathOrSelf(cwd), branch: null, isWorktree: false, isTopLevel: false };

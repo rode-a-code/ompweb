@@ -8,6 +8,7 @@ import { runOutboxCommand } from "@/lib/message-outbox";
 import { readClientMessageIds } from "@/lib/client-message-ids";
 import { reconcileOutboxHandoffs } from "@/lib/outbox-handoff";
 import type { MessageOrigin } from "@/lib/message-origin";
+import type { WebSessionState } from "@/lib/pi-types";
 
 // Commands that ride whatever child is alive and never spawn or replace one:
 // keystroke predictions, and the side-question reads/cancel omp-web sends in
@@ -38,6 +39,32 @@ export function commandErrorResponse(error: unknown): Response {
     return Response.json({ error: error.message, code: error.code ?? "rpc_command_failed" }, { status: 400 });
   }
   return apiErrorResponse(error);
+}
+
+/**
+ * Whether omp's `error` answering `command` is its `Model not found: <provider>/<id>` for exactly
+ * that request (packages/ompweb-runner/src/commands/model.ts of the fork), and `session`'s child
+ * may be replaced to cure it: idle by the wrapper's own bookkeeping (no run, dialog or history
+ * edit, no unsettled background work or command in flight), idle by omp's live answer (nothing
+ * streaming, queued or scheduled), and with a session file its host confirms, so the fresh child
+ * resumes the same session (a new chat may have none yet). A legacy child adopted after a restart
+ * is not fully known and stays. Any doubt, or a child that cannot answer, is `false`.
+ */
+async function replaceableForModelSwitch(session: AgentSessionWrapper, command: Record<string, unknown>, error: unknown): Promise<boolean> {
+  if (!(error instanceof RpcCommandError && error.command === "set_model" && typeof command.provider === "string" && typeof command.modelId === "string"
+    && error.message === `Model not found: ${command.provider}/${command.modelId}`)) {
+    return false;
+  }
+  const idle = () => !session.isRunning() && !session.isEditingHistory() && session.canReplaceAdvisor();
+  if ((session.adopted && !session.hostOwnedLifecycle) || !idle()) return false;
+  if (!(await sessionSpawnTarget(session.sessionId, session.host).catch(() => null))) return false;
+  const state = await session.send({ type: "get_state" }).catch(() => null) as WebSessionState | null;
+  const queued = state?.queuedMessages;
+  // omp's answer, then the bookkeeping once more: the reads took time, and another tab may have started work in the child since.
+  return idle() && state !== null
+    && state.isStreaming === false && state.isCompacting === false && state.isPromptRunning === false && state.isBashRunning === false
+    && state.queuedMessageCount === 0 && (queued?.steering.length ?? 0) === 0 && (queued?.followUp.length ?? 0) === 0
+    && (state.scheduledPrompts?.length ?? 0) === 0;
 }
 
 /** Commands that carry a message into the conversation. */
@@ -126,19 +153,35 @@ export async function runAgentCommand(id: string, body: unknown, advisor: boolea
     const existing = getRpcSession(id);
     let resumeId = id;
     let resumeHost: AgentSessionWrapper["host"] | undefined;
+    let staleModels = false;
     const noSpawn = Object.hasOwn(NO_SPAWN_REPLIES, type);
     if (existing?.isAlive()) {
       if (noSpawn || (existing.adopted && !existing.hostOwnedLifecycle)
         || existing.advisorSpawned === (advisor === true || existing.launchAdvisor === true) || existing.isRunning() || existing.isEditingHistory()) {
-        const result = await send(existing);
-        return Response.json({ success: true, data: result });
+        try {
+          const result = await send(existing);
+          return Response.json({ success: true, data: result });
+        } catch (error) {
+          // omp loads its credentials and model catalog once, at startup. A child started before
+          // the provider was logged in (a terminal `omp auth login`, another tab) keeps answering
+          // "Model not found" for that provider's models while the picker, fed by the short-lived
+          // utility process, lists them. Only that answer to this exact request, on a child idle
+          // beyond doubt, replaces the child, and the fresh one restores the session's own model
+          // before it is asked again. A model that really is missing is refused there once more,
+          // and that refusal is the answer.
+          if (!(await replaceableForModelSwitch(existing, command, error))) throw error;
+          staleModels = true;
+        }
       }
       // Disposing a child behind a down link would wait for the link to return.
       const offline = hostOfflineResponse(existing.host);
       if (offline) return offline;
       resumeId = existing.sessionId;
       resumeHost = existing.host;
-      if (!existing.hostOwnedLifecycle) await existing.destroyAndWait("advisor", true);
+      // A daemon swaps its own child for an advisor change (startRpcSession) but knows no reason to for a
+      // model: ask it for a planned stop, which every web app sharing the child sees as one.
+      if (staleModels) await existing.destroyAndWait("model-not-found", true);
+      else if (!existing.hostOwnedLifecycle) await existing.destroyAndWait("advisor", true);
     }
     if (noSpawn) return Response.json({ success: true, data: NO_SPAWN_REPLIES[type] });
 
@@ -153,11 +196,12 @@ export async function runAgentCommand(id: string, body: unknown, advisor: boolea
     // A cold set_model must reach omp before the saved model is restored:
     // spawning with only --resume lets omp exit on an unrestorable saved
     // model before the RPC below ever runs (#277). Binding the requested
-    // model at spawn time skips that restore check. Live children never
-    // reach this path (they take the fast path above), and any other command
-    // keeps the previous spawn behavior.
+    // model at spawn time skips that restore check. Live children take the
+    // fast path above, and any other command keeps the previous spawn behavior.
+    // Not for the child a failed switch just replaced: its saved model works, and
+    // binding one omp may lack would leave the session with no model at all.
     const spawnModel =
-      type === "set_model" &&
+      type === "set_model" && !staleModels &&
       typeof command.provider === "string" &&
       typeof command.modelId === "string" &&
       command.provider.trim() &&

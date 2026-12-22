@@ -48,6 +48,7 @@ import type { HostToolDefinition, HostUriSchemeDefinition, RpcAvailableSlashComm
 import { isRecord } from "@/lib/type-guards";
 import { subscribeSessionsChanged } from "@/lib/session-change-bus";
 import { dropCachedContext, getCachedContext, handlePasswordRequired, scheduleCachedContext } from "@/lib/session-cache";
+import { markLoad, startSessionLoad } from "@/lib/load-timing-client";
 import { EVENT_STREAM_CLOSED, EVENT_STREAM_OPEN, addToOutbox, dropFromOutbox, newOutboxId, openEventStream, reconcileOutbox, subscribeOutbox, type EventStream, type LocalOutboxEntry } from "@/lib/event-stream";
 import { createSessionCatchUp, type SessionCatchUp, type SessionLiveFields } from "./useAgentSession-sync";
 import type { SessionLiveSnapshot } from "@/lib/session-sync";
@@ -391,6 +392,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const serverAnsweredRef = useRef(false);
   // The read of the saved view; a failed first load waits for it before choosing between "stale" and the error screen.
   const hydrationRef = useRef<Promise<void> | null>(null);
+  // The first server answer was handed to React and is not on the screen yet (the end of a session-open timing).
+  const paintingRef = useRef(false);
   const sessionHostRef = useRef(session?.hostId);
   sessionHostRef.current = session?.hostId;
   const onSessionGoneRef = useRef(opts.onSessionGone);
@@ -1312,7 +1315,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     const metadataVersion = includeState ? beginAuthoritativeModelSync() : authoritativeModelSeqRef.current;
     let messagesLoaded = false;
     const isInitialHydration = showLoading && includeState;
-    if (isInitialHydration) initialHydrationPendingRef.current = true;
+    if (isInitialHydration) {
+      initialHydrationPendingRef.current = true;
+      startSessionLoad();
+    }
     // The web-owned outbox remains available when its host cannot serve the transcript.
     // Capture live-state revisions before either read can be overtaken by a newer update.
     const stateRequest = includeState ? {
@@ -1391,6 +1397,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       serverAnsweredRef.current = true;
       setCacheState("live");
       setCachedAt(null);
+      if (isInitialHydration) {
+        markLoad("transcript-live");
+        paintingRef.current = true;
+      }
       // Recover on-disk subagent history (task toolResults) for this session —
       // populates the composer roster for finished/past runs.
       void refreshSubagentHistory(sid);
@@ -1481,6 +1491,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [catchUp, refreshSubagentHistory, applyAuthoritativeModel, applyLiveThinking, beginAuthoritativeModelSync, applyQueueStateSnapshot]);
 
+  useEffect(() => {
+    if (!paintingRef.current || cacheState !== "live") return;
+    paintingRef.current = false;
+    markLoad("transcript-painted");
+  }, [data, cacheState]);
+
   // Shows this browser's saved tip view of the session while the server's answer is in flight. Display state only: the
   // saved copy never goes through catch-up (no cursor, no outbox reconciliation) and the first server answer replaces it.
   const hydrateFromCache = useCallback(async (sid: string, hostId: string | undefined) => {
@@ -1495,6 +1511,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     setCachedAt(cached.savedAt);
     setCacheState("cached");
     setLoading(false);
+    markLoad("transcript-cached");
   }, []);
 
   // Every server answer the screen holds (a successful load, a history commit) is saved for the next open. Only the

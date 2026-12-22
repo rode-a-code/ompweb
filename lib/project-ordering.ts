@@ -7,12 +7,13 @@ import { workspaceKeyOf } from "./workspace-memory";
 // All keys are canonical projectRoot paths (worktrees collapse into their main
 // repo via resolveProject), so worktree sessions group under their project.
 //
-// With sort "none" (the default) the project list is ordered manually, then by
-// when each project was added (addedAt desc = most recently added first), NOT
-// by session activity: activity changes on every session refresh and would
-// make project rows jump around. Session-discovered projects (no addedAt)
-// follow the registered ones in path order, which is also stable. Only the
-// opt-in "updated" sort follows activity (see orderProjects).
+// Pinned projects lead in every sort mode, in their pinOrder. With sort "none"
+// (the default) the rest are ordered manually, then by when each project was
+// added (addedAt desc = most recently added first), NOT by session activity:
+// activity changes on every session refresh and would make project rows jump
+// around. Session-discovered projects (no addedAt) follow the registered ones
+// in path order, which is also stable. Only the opt-in "updated" sort follows
+// activity (see orderProjects).
 // ============================================================================
 
 /** Host id of this machine (see `HostRow` from the `hosts` channel). */
@@ -103,12 +104,11 @@ export function sortManagedProjects(projects: ManagedProject[]): ManagedProject[
 /** Sidebar workspace sort: "none" is the manual/registration order above. */
 export type ProjectSortMode = "none" | "alphabetical" | "updated";
 
-/** Order projects for a sort mode. In "none", pins are ignored and the manual
- *  order applies. Otherwise pinned projects come first in their pinOrder, then
- *  the rest by label (A→Z, case-insensitive, digits numerically) or by their
- *  newest session's last message time (`lastMessageAt`, else the file's
- *  `modified`; most recent first, projects without sessions last). Ties keep
- *  the manual order. */
+/** Order projects for a sort mode. Pinned projects come first in their
+ *  pinOrder, then the rest: in the manual order for "none", by label (A→Z,
+ *  case-insensitive, digits numerically) or by their newest session's last
+ *  message time (`lastMessageAt`, else the file's `modified`; most recent
+ *  first, projects without sessions last). Ties keep the manual order. */
 export function orderProjects(
   projects: ManagedProject[],
   mode: ProjectSortMode,
@@ -116,12 +116,11 @@ export function orderProjects(
   labelOf: (project: ManagedProject) => string,
 ): ManagedProject[] {
   const manual = sortManagedProjects(projects);
-  if (mode === "none") return manual;
   const pinned = manual.filter((p) => p.pinOrder !== undefined).sort((a, b) => a.pinOrder! - b.pinOrder!);
   const rest = manual.filter((p) => p.pinOrder === undefined);
   if (mode === "alphabetical") {
     rest.sort((a, b) => labelOf(a).localeCompare(labelOf(b), undefined, { sensitivity: "base", numeric: true }));
-  } else {
+  } else if (mode === "updated") {
     const updated = new Map<string, number>();
     for (const session of sessions) {
       const key = workspaceKeyOf(session);
@@ -138,6 +137,15 @@ export function orderProjects(
 /** pinOrder that places a newly pinned project last among the pinned ones. */
 export function nextPinOrder(projects: ManagedProject[]): number {
   return Math.max(-1, ...projects.map((p) => p.pinOrder ?? -1)) + 1;
+}
+
+/** The manual order of one group after its unpinned rows were reordered to
+ *  `unpinned`: pinned projects keep their manual slots. `sortOrder` is numbered
+ *  over this whole list, since numbering the unpinned ones alone would tie with
+ *  the values pinned projects keep and lose the order once one is unpinned. */
+export function manualOrderWithUnpinned(group: ManagedProject[], unpinned: ManagedProject[]): ManagedProject[] {
+  let next = 0;
+  return sortManagedProjects(group).map((project) => (project.pinOrder === undefined ? unpinned[next++]! : project));
 }
 
 /** Running/unread/exit session counts per project, for the activity indicators

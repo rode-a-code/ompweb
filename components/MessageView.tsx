@@ -197,17 +197,27 @@ interface Props {
   liveTokensPerSecond?: number | null;
 }
 
+/** Formatters per locale: `toLocaleTimeString` builds a new one on every call, which a long transcript pays per message. */
+const timeFormats = new Map<Locale, { time: Intl.DateTimeFormat; day: Intl.DateTimeFormat; dayAndYear: Intl.DateTimeFormat }>();
+
 function formatTime(ts: number | undefined, locale: Locale): string | null {
   if (!ts) return null;
+  let formats = timeFormats.get(locale);
+  if (!formats) {
+    formats = {
+      time: new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" }),
+      day: new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" }),
+      dayAndYear: new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", year: "numeric" }),
+    };
+    timeFormats.set(locale, formats);
+  }
   const d = new Date(ts);
+  // As toLocaleTimeString: a broken timestamp is shown, never thrown.
+  if (Number.isNaN(d.getTime())) return "Invalid Date";
   const now = new Date();
-  const isToday = d.getFullYear() === now.getFullYear() &&
-    d.getMonth() === now.getMonth() &&
-    d.getDate() === now.getDate();
-  const time = d.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
-  if (isToday) return time;
-  const date = d.toLocaleDateString(locale, { month: "short", day: "numeric", year: d.getFullYear() !== now.getFullYear() ? "numeric" : undefined });
-  return `${date} ${time}`;
+  const time = formats.time.format(d);
+  if (d.toDateString() === now.toDateString()) return time;
+  return `${(d.getFullYear() === now.getFullYear() ? formats.day : formats.dayAndYear).format(d)} ${time}`;
 }
 
 export function haveSameRelevantToolResults(
@@ -420,10 +430,11 @@ function UserMessageView({ message, cwd, onOpenFile, sessionId, entryId, onFork,
     const element = bodyRef.current;
     if (!element) return;
     const observedElement = element;
-    updateOverflow();
     observedElement.addEventListener("scroll", updateOverflow, { passive: true });
+    // Observing reports once before the next paint, after layout. Measuring here would force a layout per message.
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateOverflow) : null;
-    observer?.observe(observedElement);
+    if (observer) observer.observe(observedElement);
+    else updateOverflow();
     return () => {
       observedElement.removeEventListener("scroll", updateOverflow);
       observer?.disconnect();

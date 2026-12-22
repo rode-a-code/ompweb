@@ -1,5 +1,6 @@
 import { buildSessionContext } from "@/lib/session-reader";
 import { apiErrorResponse, ifNoneMatchSatisfied, opErrorResponse, resolveSessionHostOr404, strongEtag } from "@/lib/api-utils";
+import { createServerTiming, withServerTiming } from "@/lib/load-timing";
 import { getRpcSession } from "@/lib/rpc-manager";
 import { MAX_SYNC_MESSAGES, parseHistoryCursor, selectSessionHistory, type SessionHistoryCursor, type SessionHistoryPage, type SessionSyncResponse } from "@/lib/session-sync";
 
@@ -27,6 +28,9 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+  const timing = createServerTiming();
+  const respond = (body: unknown, cacheControl: "no-store" | null = null): Response =>
+    withServerTiming(timing.time("serialise", () => jsonBodyResponse(req, body, cacheControl)), timing);
   const url = new URL(req.url);
   const leafId = url.searchParams.get("leafId") ?? undefined;
   const deferThinking = url.searchParams.has("deferThinking");
@@ -64,15 +68,15 @@ export async function GET(
   }
 
   try {
-    const resolved = await resolveSessionHostOr404(id);
+    const resolved = await timing.timeAsync("host-lookup", () => resolveSessionHostOr404(id));
     // A live session resolves to its host even before its file exists; the host then answers 404.
-    const result = "response" in resolved ? resolved : await resolved.host.sessionOps.readContext(id, leafId, {
+    const result = "response" in resolved ? resolved : await timing.timeAsync("host-read", () => resolved.host.sessionOps.readContext(id, leafId, {
       deferThinking,
       deferMedia: deferToolResultImages,
       includePreCompaction,
       boundary: boundary === "1",
       sync: sync === "1" ? { cursor, limit } : null,
-    });
+    }));
     if ("response" in result || !result.ok) {
       // OMP may not create the file until the first assistant message is
       // committed. A live wrapper can still recover that first partial reply,
@@ -82,7 +86,7 @@ export async function GET(
       const session = notFound && (boundary === "1" || (sync === "1" && !cursor?.lastEntryId && leafId === undefined)) ? getRpcSession(id) : undefined;
       if (session?.isAlive() && !(await session.host.sessionFileExists(session.sessionFile))) {
         if (boundary === "1") {
-          return jsonBodyResponse(req, { entryIds: [] }, "no-store");
+          return respond({ entryIds: [] }, "no-store");
         }
         const response: SessionSyncResponse = {
           ...selectSessionHistory(buildSessionContext([]), cursor, limit),
@@ -90,12 +94,12 @@ export async function GET(
           leafId: null,
           live: session.getStreamSnapshot(),
         };
-        return jsonBodyResponse(req, response, "no-store");
+        return respond(response, "no-store");
       }
-      return "response" in result ? result.response : opErrorResponse(result);
+      return "response" in result ? withServerTiming(result.response, timing) : withServerTiming(opErrorResponse(result), timing);
     }
     if (boundary === "1") {
-      return jsonBodyResponse(req, result.value, "no-store");
+      return respond(result.value, "no-store");
     }
     if (sync === "1") {
       const page = result.value as { history: SessionHistoryPage; leafId: string | null; tipId: string | null };
@@ -106,9 +110,9 @@ export async function GET(
         ? session.getStreamSnapshot()
         : null;
       const response: SessionSyncResponse = { ...page.history, sessionId: id, leafId: page.leafId, live };
-      return jsonBodyResponse(req, response, "no-store");
+      return respond(response, "no-store");
     }
-    return jsonBodyResponse(req, result.value);
+    return respond(result.value);
   } catch (error) {
     return apiErrorResponse(error);
   }

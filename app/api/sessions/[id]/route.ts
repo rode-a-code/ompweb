@@ -1,5 +1,6 @@
 import { apiErrorResponse, hostOfflineResponse, opErrorResponse, resolveSessionHostOr404 } from "@/lib/api-utils";
 import { HostOpError } from "@/lib/hosts/link-protocol";
+import { createServerTiming, withServerTiming } from "@/lib/load-timing";
 import { invalidateHostSessionList, listSessionsAllHosts } from "@/lib/hosts/session-index";
 import type { SessionReadValue } from "@/lib/hosts/session-ops";
 import { invalidateSessionCaches } from "@/lib/session-reader";
@@ -84,9 +85,10 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+  const timing = createServerTiming();
   try {
-    const resolved = await resolveSessionHostOr404(id);
-    if ("response" in resolved) return resolved.response;
+    const resolved = await timing.timeAsync("host-lookup", () => resolveSessionHostOr404(id));
+    if ("response" in resolved) return withServerTiming(resolved.response, timing);
 
     const searchParams = new URL(req.url).searchParams;
     const meta = searchParams.get("meta") === "1";
@@ -94,12 +96,12 @@ export async function GET(
     // `?includeState=alive` opts into the split liveness shape; every other
     // value (including bare `?includeState`) keeps the historical meaning.
     const stateAlive = searchParams.get("includeState") === "alive";
-    const read = await resolved.host.sessionOps.readSession(id, {
+    const read = await timing.timeAsync("host-read", () => resolved.host.sessionOps.readSession(id, {
       deferThinking: searchParams.has("deferThinking"),
       deferMedia: searchParams.has("deferMedia"),
       meta,
-    });
-    if (!read.ok) return opErrorResponse(read);
+    }));
+    if (!read.ok) return withServerTiming(opErrorResponse(read), timing);
     // A daemon that predates `meta` ignores the option and answers the full
     // transcript; derive the navigation shape here so the client never gets it.
     const value = meta ? navigationShape(read.value) : read.value;
@@ -115,25 +117,26 @@ export async function GET(
     // meaning: `running` there is the child's liveness, not a turn in flight.
     let agent: { running: boolean; alive?: boolean; state?: unknown } | undefined;
     if (includeState) {
-      const rpc = getRpcSession(id);
-      if (rpc?.isAlive()) {
-        try {
-          const state = await rpc.send({ type: "get_state" });
-          // The child can exit between its reply and this line: its state is
-          // stale then, so answer the not-live shape instead of reporting it.
-          if (rpc.isAlive()) {
-            agent = stateAlive
-              ? { running: rpc.isRunning(), alive: true, state }
-              : { running: true, state };
-          } else {
-            agent = stateAlive ? { running: false, alive: false } : { running: false };
+      agent = await timing.timeAsync("agent-state", async () => {
+        const rpc = getRpcSession(id);
+        if (rpc?.isAlive()) {
+          try {
+            const state = await rpc.send({ type: "get_state" });
+            // The child can exit between its reply and this line: its state is
+            // stale then, so answer the not-live shape instead of reporting it.
+            if (rpc.isAlive()) {
+              return stateAlive
+                ? { running: rpc.isRunning(), alive: true, state }
+                : { running: true, state };
+            }
+            return stateAlive ? { running: false, alive: false } : { running: false };
+          } catch {
+            // Leave agent unset; the session payload is still valid without it.
+            return undefined;
           }
-        } catch {
-          // Leave agent unset; the session payload is still valid without it.
         }
-      } else {
-        agent = stateAlive ? { running: false, alive: false } : { running: false };
-      }
+        return stateAlive ? { running: false, alive: false } : { running: false };
+      });
     }
 
     // ?meta=1 is the navigation shape: the tree and leaf the native client
@@ -141,12 +144,13 @@ export async function GET(
     // omitted entirely (not null) so clients keyed on its presence keep their
     // historical shape; the transcript comes from /api/sessions/[id]/context.
     const { context, ...navigation } = value;
-    return Response.json({
+    const bodyJson = timing.time("serialise", () => JSON.stringify({
       sessionId: id,
       ...navigation,
       ...(context ? { context } : {}),
       ...(agent ? { agent } : {}),
-    });
+    }));
+    return withServerTiming(new Response(bodyJson, { headers: { "Content-Type": "application/json" } }), timing);
   } catch (error) {
     return sessionsErrorResponse(error);
   }

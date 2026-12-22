@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { apiErrorResponse, opErrorResponse, resolveHostOrError } from "@/lib/api-utils";
+import { createServerTiming, withServerTiming } from "@/lib/load-timing";
 import { isValidOmpProfile } from "@/lib/omp-profile";
 import { allowFileRoot } from "@/lib/file-access";
 import { LOCAL_HOST_ID } from "@/lib/hosts/registry";
 import { isValidPoolOrigin, loadPools, pathApi, poolManagedProject, savePools } from "@/lib/hosts/pools";
-import { listProjectsAllHosts } from "@/lib/hosts/session-index";
+import { assertLocalListKnown, listProjectsAllHosts } from "@/lib/hosts/session-index";
 import type { ProjectUpdate } from "@/lib/hosts/session-ops";
 import { applyProjectPresentation, isReservedLaunchArg, ProjectPathError, type ProjectPresentationUpdate } from "@/lib/project-registry";
 import { cloneDirectoryName, repositoryKey } from "@/lib/git-clone";
@@ -81,14 +82,17 @@ function pooledPatch(body: Record<string, unknown>) {
 // the ordering (manual / most-recently-added by default, or the user's chosen
 // sort with pins first — see lib/project-ordering.ts).
 export async function GET() {
+  const timing = createServerTiming();
   try {
-    const projects = await listProjectsAllHosts();
+    const projects = await timing.timeAsync("host-list", () => listProjectsAllHosts());
+    if (projects.length === 0) assertLocalListKnown();
     // Keep the in-memory browse allowlist warm for registered projects that
     // have no sessions (the in-memory list does not survive restarts, and an
     // empty managed project derives no root from sessions). Only this
     // machine's: another host's paths do not exist here.
     for (const project of projects) if (!project.poolId && project.hostId === LOCAL_HOST_ID) allowFileRoot(project.path);
-    return Response.json({ projects });
+    const bodyJson = timing.time("serialise", () => JSON.stringify({ projects }));
+    return withServerTiming(new Response(bodyJson, { headers: { "Content-Type": "application/json" } }), timing);
   } catch (error) {
     return apiErrorResponse(error);
   }
