@@ -4,7 +4,7 @@ import test, { afterEach } from "node:test";
 import React from "react";
 const { act, cleanup, render, renderHook, screen } = await import("@testing-library/react/pure.js");
 
-const { ComposerPanels, composerCardVisibility, useComposerCardVisibility } = await import("./ComposerPanels.tsx");
+const { ComposerPanels, composerCardVisibility, transcriptMinHeight, useComposerCardVisibility } = await import("./ComposerPanels.tsx");
 const { stubDesktop, stubPhone } = await import("../tests/mobile-viewport.mjs");
 
 const cleanups = [];
@@ -195,4 +195,18 @@ test("expanded cards keep the desktop cap on a desktop", () => {
   const [todoBody, agentBody] = bodies();
   assert.equal(todoBody.style.maxHeight, "min(30vh, 240px)");
   assert.equal(agentBody.style.maxHeight, "min(30vh, 240px)");
+});
+
+// ---- the transcript floor ------------------------------------------------------
+
+test("a phone keeps a transcript floor; a desktop sets none", () => {
+  assert.equal(transcriptMinHeight(true, false), "min(160px, 30dvh)");
+  assert.equal(transcriptMinHeight(false, false), 0);
+});
+
+test("the floor gives way while an extension request is attached to the composer", () => {
+  // The attached question scrolls in the composer's box; a floor would push its
+  // Cancel / Submit footer below the fold (#236).
+  assert.equal(transcriptMinHeight(true, true), 0);
+  assert.equal(transcriptMinHeight(false, true), 0);
 });
