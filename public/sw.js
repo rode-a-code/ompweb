@@ -1,11 +1,32 @@
-// omp-web service worker: shows notifications and opens their session on click, and sends the message outbox a closed
-// tab left (Background Sync). It does not cache anything; the app stays online-only.
+// omp-web service worker: shows notifications and opens their session on click, sends the message outbox a closed tab
+// left (Background Sync), and keeps the app shell and its hashed /assets/ files available offline. API requests, streams,
+// uploads and previews never pass through it: only the browser and the server see them.
 
-self.addEventListener("install", () => self.skipWaiting());
-self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
+// scripts/build-client.ts replaces the token with a 12-hex hash of the built shell, so every build installs as a new
+// worker with fresh caches. Any other value is a development server, whose shell changes on every edit and is never
+// cached: its fetch handler lets everything through.
+const VERSION = "__OMPWEB_SHELL_VERSION__";
+const RELEASE = /^[0-9a-f]{12}$/.test(VERSION);
+const SHELL_CACHE = `ompweb-shell-${VERSION}`;
+const ASSETS_CACHE = `ompweb-assets-${VERSION}`;
+// dist/index.html renders every page of the app, and the server never serves that path itself, so the key cannot be
+// mistaken for a fetched response. The per-request bits in the shell (title, manifest theme) are corrected at runtime.
+const SHELL_URL = "/index.html";
+
+// A new version installs and waits (there is no skipWaiting at install): it takes over when the user reloads through
+// the app (SKIP_WAITING message, lib/app-worker.ts) or once every tab has closed.
+self.addEventListener("activate", (event) => {
+  event.waitUntil((async () => {
+    // Only earlier versions of this worker's own caches; other storage is not ours to touch.
+    const stale = (await caches.keys()).filter((name) => (name.startsWith("ompweb-shell-") || name.startsWith("ompweb-assets-")) && name !== SHELL_CACHE && name !== ASSETS_CACHE);
+    await Promise.all(stale.map((name) => caches.delete(name)));
+    await self.clients.claim();
+  })());
+});
 
 self.addEventListener("message", (event) => {
   if (event.data?.type === "omp-outbox-capability") event.ports[0]?.postMessage({ type: "omp-outbox-capability", version: 2 });
+  else if (event.data?.type === "SKIP_WAITING") self.skipWaiting();
 });
 
 self.addEventListener("push", (event) => {
@@ -75,6 +96,63 @@ self.addEventListener("notificationclick", (event) => {
 self.addEventListener("sync", (event) => {
   if (event.tag === "omp-outbox") event.waitUntil(flushOutbox());
 });
+
+// Offline shell. Only GET requests to this origin are handled: /api/* (streams, uploads, file previews), /_bun/*,
+// other origins and non-GET requests get no respondWith, so the browser talks to the server directly.
+self.addEventListener("fetch", (event) => {
+  if (!RELEASE) return;
+  const request = event.request;
+  if (request.method !== "GET") return;
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return;
+  if (request.mode === "navigate") {
+    if (!/^\/api(\/|$)/.test(url.pathname)) event.respondWith(shellFromNetwork(event));
+  } else if (url.pathname.startsWith("/assets/")) {
+    event.respondWith(assetFromCache(event));
+  }
+});
+
+/** Only a same-origin 200 that no redirect led to is ever stored. */
+const isStorable = (response) => response.status === 200 && response.type === "basic" && !response.redirected;
+
+/** Best effort: a full quota or a failing Cache API never breaks the response the page is waiting for. */
+async function store(cacheName, key, copy) {
+  try {
+    const cache = await caches.open(cacheName);
+    await cache.put(key, copy);
+  } catch {
+    // Not cached this time; the next successful load tries again.
+  }
+}
+
+/**
+ * Network first, so a slow link still gets the server's answer; the cached shell answers only when the server cannot be
+ * reached. The page streams from the network while the shell is stored from a clone, kept alive by waitUntil.
+ */
+async function shellFromNetwork(event) {
+  let response;
+  try {
+    response = await fetch(event.request);
+  } catch (error) {
+    const cached = await caches.match(SHELL_URL, { cacheName: SHELL_CACHE, ignoreVary: true });
+    if (!cached) throw error;
+    return cached;
+  }
+  // A signed-out visit answers with a redirect, which is passed through and never stored.
+  if (isStorable(response) && (response.headers.get("content-type") ?? "").startsWith("text/html")) {
+    event.waitUntil(store(SHELL_CACHE, SHELL_URL, response.clone()));
+  }
+  return response;
+}
+
+/** /assets/ files carry their content hash in the name (served immutable), so the first copy is the only fetch. */
+async function assetFromCache(event) {
+  const cached = await caches.match(event.request, { cacheName: ASSETS_CACHE, ignoreVary: true });
+  if (cached) return cached;
+  const response = await fetch(event.request);
+  if (isStorable(response)) event.waitUntil(store(ASSETS_CACHE, event.request, response.clone()));
+  return response;
+}
 
 const done = (request) =>
   new Promise((resolve, reject) => {
