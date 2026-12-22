@@ -9,6 +9,8 @@ import {
 import { useI18n } from "@/lib/i18n";
 import type { SubagentInfo } from "@/hooks/useAgentSession";
 import type { GenerationSpeedInfo, SessionStatsInfo, TodoPhase } from "@/lib/pi-types";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { useSoftKeyboardOpen } from "@/hooks/useSoftKeyboardOpen";
 import { countNestedSubagents, formatCost, formatDuration, formatTokens, shortModel } from "@/lib/subagent-format";
 import { formatCompactNumber, formatPercent, getCacheHitRate } from "@/lib/format";
 import { copyText } from "@/lib/clipboard";
@@ -45,6 +47,15 @@ const SUBAGENT_STATE_KEYS: Record<SubagentInfo["status"], string> = {
   failed: "chatWindow.subagentState.failed",
   aborted: "chatWindow.subagentState.aborted",
 };
+
+/** A roster entry that is still working: live (not replayed from history) and not yet finished. */
+function isRunningSubagent(subagent: SubagentInfo): boolean {
+  return subagent.source !== "history" && subagent.status === "started";
+}
+
+// Expanded card bodies are capped lower at phone width, where the composer
+// shares a short screen with the transcript (desktop keeps min(30vh, 240px)).
+const MOBILE_CARD_BODY_MAX_HEIGHT = "min(120px, 30dvh)";
 
 function SubagentStatusBadge({ subagent }: { subagent: SubagentInfo }) {
   return <SubagentStatusIcon status={subagent.status} live={subagent.source !== "history"} />;
@@ -147,7 +158,7 @@ function SubagentActivityLine({ subagent }: { subagent: SubagentInfo }) {
   );
 }
 
-function SubagentsPanel({ subagents, onSelectSubagent, defaultExpanded = false, liveStatus = null }: {
+function SubagentsPanel({ subagents, onSelectSubagent, defaultExpanded = false, liveStatus = null, bodyMaxHeight = "min(30vh, 240px)" }: {
   subagents: SubagentInfo[];
   onSelectSubagent: (subagent: SubagentInfo) => void;
   /** Initial expansion (default: collapsed — the header still shows the live summary). */
@@ -155,6 +166,8 @@ function SubagentsPanel({ subagents, onSelectSubagent, defaultExpanded = false, 
   /** Transient live-agent status merged into this header row when no todo
    * row exists to host it (#245). See TodoList's liveStatus. */
   liveStatus?: string | null;
+  /** Height cap of the expanded roster, which scrolls inside it. */
+  bodyMaxHeight?: string;
 }) {
   const { t } = useI18n();
   const [collapsed, setCollapsed] = useState(() => loadCollapsed(SUBAGENTS_COLLAPSED_STORAGE_KEY, defaultExpanded));
@@ -163,7 +176,7 @@ function SubagentsPanel({ subagents, onSelectSubagent, defaultExpanded = false, 
   const running: SubagentInfo[] = [];
   const completed: SubagentInfo[] = [];
   for (const subagent of subagents) {
-    (subagent.source !== "history" && subagent.status === "started" ? running : completed).push(subagent);
+    (isRunningSubagent(subagent) ? running : completed).push(subagent);
   }
   const runningCount = running.length;
   // Once nothing runs, the header counts finished subagents instead of
@@ -283,7 +296,7 @@ function SubagentsPanel({ subagents, onSelectSubagent, defaultExpanded = false, 
       {!collapsed && (
         <div
           className="grid grid-cols-1 gap-2 px-3 py-2.5 animate-slide-down"
-          style={{ maxHeight: "min(30vh, 240px)", overflowY: "auto" }}
+          style={{ maxHeight: bodyMaxHeight, overflowY: "auto" }}
         >
           {running.length > 0 && (
             <div className="flex flex-wrap gap-1.5">{running.map(renderChip)}</div>
@@ -320,11 +333,46 @@ function SubagentsPanel({ subagents, onSelectSubagent, defaultExpanded = false, 
   );
 }
 
+export interface ComposerCardVisibility {
+  todo: boolean;
+  subagents: boolean;
+}
+
+/**
+ * Which of the Tasks / Subagents cards the composer shows. Desktop shows
+ * every card that has content. At phone width a card that has nothing left to
+ * say (every task done, no subagent running) is dropped, and while the soft
+ * keyboard is up both go so the transcript keeps the room. A live status the
+ * cards would have hosted then falls back to the composer's own status bar.
+ */
+export function composerCardVisibility(
+  todoPhases: TodoPhase[],
+  subagents: SubagentInfo[],
+  { isMobile, keyboardOpen }: { isMobile: boolean; keyboardOpen: boolean },
+): ComposerCardVisibility {
+  if (isMobile && keyboardOpen) return { todo: false, subagents: false };
+  const tasks = todoPhases.flatMap((phase) => phase.tasks);
+  const planDone = tasks.length > 0 && tasks.every((task) => task.status === "completed");
+  return {
+    todo: todoPhases.length > 0 && !(isMobile && planDone),
+    subagents: subagents.length > 0 && !(isMobile && !subagents.some(isRunningSubagent)),
+  };
+}
+
+/** `composerCardVisibility` for the current viewport width and keyboard state. */
+export function useComposerCardVisibility(todoPhases: TodoPhase[], subagents: SubagentInfo[]): ComposerCardVisibility & { isMobile: boolean } {
+  const isMobile = useIsMobile();
+  const { open: keyboardOpen } = useSoftKeyboardOpen();
+  return { ...composerCardVisibility(todoPhases, subagents, { isMobile, keyboardOpen }), isMobile };
+}
+
 /** Session panels attached to the composer: the active side question (`/btw`),
  * live todo plan + running subagent roster. Each is independently collapsible
  * via its header row (`chevron`); todo/subagents start collapsed (headers
  * always show live progress / running-summary), a new side question starts
- * expanded. Rendered pinned above the chat input. */
+ * expanded. Rendered pinned above the chat input. At phone width finished
+ * cards are dropped, both are dropped while the keyboard is up, and expanded
+ * bodies are capped lower (see `composerCardVisibility`). */
 export function ComposerPanels({ todoPhases, subagents, onSelectSubagent, btw = null, defaultExpanded = false, liveStatus = null }: {
   todoPhases: TodoPhase[];
   subagents: SubagentInfo[];
@@ -340,20 +388,28 @@ export function ComposerPanels({ todoPhases, subagents, onSelectSubagent, btw = 
   liveStatus?: string | null;
 }) {
   const [todoCollapsed, setTodoCollapsed] = useState(() => loadCollapsed(TODO_COLLAPSED_STORAGE_KEY, defaultExpanded));
-  if (todoPhases.length === 0 && subagents.length === 0 && !btw) return null;
-  const todoHostsLiveStatus = todoPhases.length > 0;
+  const cards = useComposerCardVisibility(todoPhases, subagents);
+  if (!cards.todo && !cards.subagents && !btw) return null;
+  const bodyMaxHeight = cards.isMobile ? MOBILE_CARD_BODY_MAX_HEIGHT : undefined;
   return (
     <div style={{ display: "grid", gap: 6, marginBottom: 8 }}>
       {btw && <BtwPanel key={btw.record.id} {...btw} />}
       <TodoList
-        phases={todoPhases}
-        liveStatus={todoHostsLiveStatus ? liveStatus : null}
+        phases={cards.todo ? todoPhases : []}
+        liveStatus={cards.todo ? liveStatus : null}
         collapsible
         defaultExpanded={defaultExpanded}
         collapsed={todoCollapsed}
         onCollapsedChange={(collapsed) => { saveCollapsed(TODO_COLLAPSED_STORAGE_KEY, collapsed); setTodoCollapsed(collapsed); }}
+        bodyMaxHeight={bodyMaxHeight}
       />
-      <SubagentsPanel subagents={subagents} onSelectSubagent={onSelectSubagent} defaultExpanded={defaultExpanded} liveStatus={todoHostsLiveStatus ? null : liveStatus} />
+      <SubagentsPanel
+        subagents={cards.subagents ? subagents : []}
+        onSelectSubagent={onSelectSubagent}
+        defaultExpanded={defaultExpanded}
+        liveStatus={cards.todo ? null : liveStatus}
+        bodyMaxHeight={bodyMaxHeight}
+      />
     </div>
   );
 }

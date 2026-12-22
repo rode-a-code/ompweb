@@ -30,6 +30,8 @@ interface TodoListProps {
    * When omitted the component keeps its own uncontrolled state. */
   collapsed?: boolean;
   onCollapsedChange?: (collapsed: boolean) => void;
+  /** Height cap of the expanded task list, which scrolls inside it. */
+  bodyMaxHeight?: string;
 }
 
 /** Collapsed-preview window order: in_progress tasks first, then completed,
@@ -40,7 +42,7 @@ function previewTaskOrder(status: TodoItem["status"]): number {
   return 2;
 }
 
-export function TodoList({ phases = [], liveStatus = null, collapsible = false, defaultExpanded = false, collapsed: collapsedProp, onCollapsedChange }: TodoListProps) {
+export function TodoList({ phases = [], liveStatus = null, collapsible = false, defaultExpanded = false, collapsed: collapsedProp, onCollapsedChange, bodyMaxHeight = "min(30vh, 240px)" }: TodoListProps) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [collapsedState, setCollapsedState] = useState(collapsible ? !defaultExpanded : false);
@@ -138,7 +140,7 @@ export function TodoList({ phases = [], liveStatus = null, collapsible = false, 
           "Tasks" twice on the way in. */}
       <div
         className="grid gap-3 px-3 py-2.5 animate-slide-down"
-        style={{ maxHeight: "min(30vh, 240px)", overflowY: "auto" }}
+        style={{ maxHeight: bodyMaxHeight, overflowY: "auto" }}
         role="group"
         aria-label={t("chatWindow.todoPlanScroll")}
         tabIndex={0}
