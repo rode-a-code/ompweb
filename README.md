@@ -41,6 +41,12 @@ The **Steer**, **Delete** and **Edit** actions on a queued message are commands 
 
 The queue panel shows omp's own queue (`queuedMessages` in `get_state` and `queue_update` events), so every device viewing a session sees the same queued messages. **Stop** moves the text of messages still waiting in the queue back into the composer instead of letting the agent run them; a steer the model already picked up through live steering still runs.
 
+## Install as an app
+
+ompweb is an installable web app. Sign in, then use the browser's install menu (Chromium-based browsers also offer a one-time **Install app** prompt inside ompweb; **Not now** keeps it from returning). A service worker then keeps the app's page and its hashed `/assets/` files on the device, so the installed app, or a tab, opens with no network. Pages are fetched from the network first and the saved shell is used only when the network fails; API calls, event streams, uploads and previews always go to the server. When a new version has been downloaded, a toast offers **Reload**; nothing reloads until you click it.
+
+The browser also keeps the session list and the newest view of up to 12 recently opened sessions (32 MiB at most), so the app opens with your sessions at once. A session opens from its saved copy first, with a "Cached – updating…" pill, and the server's answer replaces it; until then the view is display-only and the composer is held. If the server cannot be reached, or has not answered within 15 seconds, the saved transcript stays read-only under an "Offline" bar with **Try again**. The server stays the authority: running state is never saved, and sending a message always needs the server. The installed app (and only it) remembers the session it last showed and starts on it. These copies are stored unencrypted in the browser's IndexedDB and stay on the device until you remove them: **Settings → General → Interface & Behavior** has **Cache sessions on this device** (turn it off to stop saving and delete what was saved) and **Clear cached sessions**. ompweb has no sign-out, so on a shared computer turn the cache off or clear it; a browser whose password is no longer accepted clears its cache and goes to the sign-in page (`/login?next=…`, which brings it back to the open session after signing in).
+
 ## App installation behind authentication
 
 To install the web app, sign in first and use your browser's installation menu.
@@ -56,8 +62,9 @@ link. Chrome 153 and later color an installed app's Android navigation bar from
 it after Chrome next checks the app for manifest updates.
 
 Keep Cloudflare Access and application authentication enabled; no public
-manifest exception or Access bypass rule is needed. This does not add offline
-support. Local Chromium verification covered cookie-gated metadata with HTTP
+manifest exception or Access bypass rule is needed. The offline shell described
+above keeps only the app's own page and files, never the manifest or an API
+response. Local Chromium verification covered cookie-gated metadata with HTTP
 icon URLs blocked (zero installability errors). The owner also confirmed that
 installation on a physical phone works as expected behind Cloudflare Access.
 

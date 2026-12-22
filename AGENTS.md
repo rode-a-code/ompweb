@@ -210,6 +210,7 @@ lib/
   provider-accounts.ts distinct omp accounts per provider from `omp usage` reports (Models → provider detail)
   agent-client.ts      agent commands from the tab: POST /api/agent/[id], or the worker's browser link in the `ws` transport; records each command's `action` sample
   agent-command.ts     `runAgentCommand`: the one command path behind POST /api/agent/[id] and a browser link's `cmd`
+  app-worker.ts        browser: the one service-worker registration (`ensureAppWorker`, also used by notification-client.ts), waiting-update state and `applyAppUpdate`, the `beforeinstallprompt` install offer
   browser-link.ts      `/api/events/link`: Bun `websocket` handler for the browser link (sequencing, pieces, resume, `(session, rid)` dedupe)
   btw.ts               /btw side-question records + pure frame/snapshot merge (order-safe)
   draft-store.ts       local draft persistence helpers
@@ -226,6 +227,7 @@ lib/
   github-refs.ts       remark plugin linking #N / owner/repo#N + GithubRepoContext
   git-clone.ts         pure clone helpers: URL→directory name (https/ssh only), \r-aware progress log
   github-repo.ts       server: pick the gh-default GitHub remote from git config
+  initial-navigation.ts  pure: the URL's initial `?session=` target, and the installed app's last-opened session (`ompweb.lastOpenedSession`, standalone display mode only)
   markdown.ts          shared markdown helpers
   remark-pandoc-math.ts  remark-math with Pandoc's single-dollar rule, so prices ("$5 and $10", "R$5") stay text; chat and search listing
   npx.ts               npx runner used by skill install
@@ -246,6 +248,8 @@ lib/
   session-match-listing.ts   server: lists a session's search hits counted per rendered text node (remark parse)
   session-pins.ts      pure pinned-session helpers: parse, pin/unpin, failed-toggle restore, Pinned-group partition (client + tests)
   session-pin-registry.ts  on-disk pinned sessions (~/.omp/agent/omp-web/session-pins.json)
+  session-cache.ts     browser: IndexedDB copy of the session list and the newest tip view of recent transcripts (`ompweb-session-cache`; paints a screen before the server answers; Settings toggle `ompweb.sessionCache.enabled`)
+  session-list-store.ts  browser: the sidebar's last `/api/sessions` result, published for SessionTabs and CommandPalette
   session-resume.ts    running-session list for auto-resume after a restart
   web-auth.ts          password-hash check + session cookie signing
   web-auth-secret.ts   per-installation session-signing key (~/.omp/agent/omp-web/web-auth-secret.json)
@@ -266,6 +270,8 @@ components/
   AppShell.tsx        layout + URL state + tab management
   SessionSidebar.tsx  session tree + FileExplorer; with a linked host the workspaces group per host (`HostGroup`), keyed by `hostProjectKey` (`lib/project-ordering.ts`: bare path on this machine, `<hostId>:<path>` elsewhere)
   ChatWindow.tsx      chat composition + completion sound wrapper
+  AppWorker.tsx       mounted once in app/client.tsx: registers the worker, shows the update and install toasts
+  CacheStatusBanner.tsx  "Cached – updating…" pill / read-only "Offline" bar above the transcript (one line while the phone keyboard is up)
   ChatInput.tsx       input bar + model/thinking/tools/compact controls
   ComposerPanels.tsx  composer-attached /btw + todo + subagent panels (collapsible, live states)
   BtwPanel.tsx        /btw side-question panel (stream, cancel, copy, follow-up) + history dialog
@@ -303,6 +309,9 @@ hooks/
   useNotifications.ts      presence reports, toast/system delivery, notification clicks
   useDragDrop.ts           shared drag/drop state
   useIsMobile.ts           responsive breakpoint hook
+  useSessionList.ts        the session-list store as React state
+  useSoftKeyboardOpen.ts   phone soft keyboard up (touch, phone width, a focused text field, shrunken or overlaid viewport); publishes `--composer-textarea-max`
+  usePwa.ts                update and install state for AppWorker
   usePrefersReducedMotion.ts OS reduce-motion preference (SMIL-safe)
   useTheme.ts              theme state (localStorage key "omp-theme"; top bar color → theme-color meta, "omp-theme-color" cookie and the manifest link's ?theme=, see lib/manifest-theme.ts)
   useNavigationHistory.ts  in-app back/forward stack (record/peek/commit/drop) for visited chat views
@@ -315,7 +324,8 @@ bin/
   omp-web-host.js     `ompweb host [login]`: loads lib/hosts/host-cli.ts through jiti; token read from stdin, never argv. `omp-web.js host` requires it in-process (no child) so SIGTERM/SIGINT reach the daemon's stop
 
 scripts/
-  build-client.ts     `npm run build`: bundles app/index.html into dist/ (Bun.build + tailwind-plugin.ts; fonts emitted as /assets files)
+  build-client.ts     `npm run build`: bundles app/index.html into dist/ (Bun.build + tailwind-plugin.ts; fonts emitted as /assets files) and writes dist/sw.js: public/sw.js with its version token stamped (shell-version.ts)
+  shell-version.ts    the 12-hex hash of dist/index.html + bundle names that build-client.ts stamps into the service worker, and the stamping itself
   tailwind-plugin.ts  bun-plugin-tailwind minus Tailwind's color-mix() polyfill (Bun 1.4.4 drops repeated @supports rules); build and dev
   smoke.ts            `npm run smoke`: starts the built server (or `--binary <path>`, or `--package <dir>`) with a throwaway HOME and the runner of the pinned fork release (`pinnedRunner`, downloaded to `release/runners/`; `--omp <path>` names another; a binary with its own `ompweb-omp` beside it uses that), verifies automatic local-host startup, the SPA, assets, session access, a live session and SSE, then stops its own processes
   transport-metrics.ts `bun scripts/transport-metrics.ts [--since 2h|<ISO>] [--until <ISO>] [--client <id>] [--session <id>] [--file <path>]`: per-transport summary of the browser transport samples and per host and direction of the host link samples (`--session`: link samples of one session; default: the last 24 h of the agent dir's file)
@@ -2228,6 +2238,14 @@ during the wait.
   to `/login?next=/?session=…`, and `LoginForm` returns there (only `/?…`
   targets are accepted). The worker navigates non-app windows to the session
   URL; the app falls back to that URL when `/api/sessions` cannot be read.
+
+### Offline shell, session cache and phone keyboard (`public/sw.js`, `lib/app-worker.ts`, `lib/session-cache.ts`, `hooks/useSoftKeyboardOpen.ts`)
+- **The service worker (`public/sw.js`) is one file with two jobs**: notifications/outbox (above) and the offline shell. `scripts/build-client.ts` writes `dist/sw.js` from it, replacing `__OMPWEB_SHELL_VERSION__` (it must occur exactly once; `stampServiceWorker` throws otherwise) with the first 12 hex of sha256 over the built `index.html` and the bundle names (`scripts/shell-version.ts`). `server/http.ts` serves `dist` before `public`, so the stamped copy is what `/sw.js` returns. Every build with changed client code is a new worker version. A worker whose version is not 12 hex (a development server, `public/sw.js` served as is) never calls `respondWith`: nothing is cached in dev.
+- **What the worker handles.** Navigations: network first; the shell (200, not redirected, `basic`, `text/html`) is stored under the fixed key `/index.html` in `ompweb-shell-<version>` and answers only when the network fails. `/assets/*` (hashed, immutable): cache first, 200s cached at runtime in `ompweb-assets-<version>`. Everything else (`/api/*`, event streams, uploads, previews, `/_bun/*`, non-GET, cross-origin) gets no `respondWith`, so a route added later is never cached by accident; keep it that way. There is one `message` listener (`omp-outbox-capability`, `SKIP_WAITING`); the sandbox tests (`lib/app-sw.test.mjs`, `lib/notification-sw.test.mjs`) keep one listener per event type, so extend it rather than adding another.
+- **Install and update flow.** The first worker that caches (no `ompweb-shell-*` cache exists: a fresh profile or an upgrade from the old push-only worker) calls `skipWaiting()` at install. A later version waits; `lib/app-worker.ts` offers it as the "A new version is ready" toast (`components/AppWorker.tsx`), and the user's **Reload** click sends `SKIP_WAITING`, then reloads once on `controllerchange`. `activate` only claims clients. Earlier versions' caches are deleted once the new version has stored its own shell (`storeShell`), so an update that activates offline still has a shell. There is exactly one registration path (`ensureAppWorker`; `lib/notification-client.ts` and `lib/event-stream.ts` go through it). `/sw.js` stays exempt from the password gate (`proxy.ts`) and `/api/manifest` stays gated.
+- **Session cache.** `lib/session-cache.ts` keeps only the session list (rows and pins, **never running state**) and, per `<hostId>:<sessionId>`, the tip view `useAgentSession` already holds: 12 sessions / 32 MiB LRU (the LRU index is updated in the same IndexedDB transaction as the entry), 4 MiB per entry. Reads and clears are bounded (`READ_TIMEOUT_MS`, `CLEAR_TIMEOUT_MS`) so a stuck IndexedDB never blocks a screen; transcripts are written through `scheduleCachedContext` (debounced `CONTEXT_WRITE_DELAY_MS`, flushed on idle) after each successful load and history commit, never on a streaming timer. The cache paints a screen before the server answers and never takes part in correctness: the sidebar replaces cached rows wholesale with the first live list (never sends a cached `If-None-Match`; a `?session=` link waits for the live list before it is called missing); `useAgentSession` fills its display state from the cache directly (not `catchUp.seed` or the `history` callback, which clear outbox entries) with `cacheState: "cached"`. A cached view is **display-only**: `loadContext`, edit, fork and model changes return early while `cachedViewRef` is set, and the branch navigator gets an empty tree until `cacheState` is `"live"`. If the first live load fails, or has not answered within `CACHED_LOAD_TIMEOUT_MS` (15 s, aborted through an `AbortController`), the view stays read-only as `"stale"` (Retry, and an `online` listener); a 404 drops the entry and reports `onSessionGone(id)` (ChatWindow → AppShell). `ChatWindow` holds the composer (`submissionBlocked`) while `cacheState !== "live"`. A `password_required` 401 from the list or a context load runs `clearSessionCache()` then navigates to `loginUrl()` (`/login?next=/?session=…` when on the app root; `LoginForm` only follows a `next` back into `/`; there is no logout). The data is unencrypted, on the device; Settings has the toggle and Clear. SessionTabs and CommandPalette read the sidebar's `lib/session-list-store.ts`; the sidebar is the only fetcher of `/api/sessions`.
+- **Last-opened restore.** Only the installed app (`display-mode: standalone`) remembers a session: `AppShell` stores `{ id, hostId }` in `ompweb.lastOpenedSession` when a session is selected there (`rememberLastOpenedSession` is a no-op in a browser tab, so tabs never choose where the app starts). At boot, in standalone and without `?session=` or `cwd`, `restoreLastOpenedSession` writes the same `?session=&host=` params a session link carries (`history.replaceState`) before the URL is read. It is forgotten only on proof the session is gone: `onInitialRestoreDone({ live })` forgets it only for the server's live list (cached rows or an unreachable server prove nothing), and `onSessionGone` (a 404 on a session restored from cached rows) forgets it and shows the not-found placeholder.
+- **Phone keyboard (`hooks/useSoftKeyboardOpen.ts`).** One hook decides "keyboard open" (touch primary pointer, phone width, a focused text field and a visual viewport shortened by 120 px or more, or overlaid; a hardware keyboard never counts) and publishes `--composer-textarea-max` on `<html>` while open. `ChatWindow` uses it with `useIsMobile` (≤640 px) to drop the minimize chevron and the Tasks/Subagents cards, and to keep the cache banner to one line; `ComposerPanels` does not mount finished Tasks / idle Subagents cards on phones; the transcript keeps a `min(160px, 30dvh)` floor (`transcriptMinHeight`; none while an extension request is attached). Only `ExtensionDialog` releases focus when the keyboard collapses (`useSoftKeyboardCollapse`). The session tab strip is not rendered at ≤640 px (`AppShell`). Tests share `tests/mobile-viewport.mjs`.
 
 ## Git history and PR landing rules
 
