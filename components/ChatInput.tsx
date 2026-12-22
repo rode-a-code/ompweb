@@ -84,6 +84,7 @@ import {
 } from "@/lib/slash-autocomplete";
 import { FolderIcon, getFileIcon } from "./FileIcons";
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { COMPOSER_TEXTAREA_MAX_VAR } from "@/hooks/useSoftKeyboardOpen";
 import { useWordPrediction, type PredictWord, type PredictWordFeedback } from "@/hooks/useWordPrediction";
 import { acceptGhost } from "@/lib/word-prediction";
 import { GhostMirror } from "@/components/GhostMirror";
@@ -2422,6 +2423,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     cursor: "pointer", fontSize: 12, textAlign: "left",
   };
 
+  // Phone width: the primary action is an icon button; its label stays for screen readers.
+  const primaryActionLabel = (label: string) => (isMobile ? <span className="sr-only">{label}</span> : label);
+
   return (
     <div
       ref={composerGroupRef}
@@ -3305,7 +3309,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               aria-hidden
               className="live-status-dot live-pulse inline-block h-2 w-2 shrink-0 rounded-full bg-accent"
             />
-            <span>{statusText}</span>
+            <span style={isMobile ? { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } : undefined} title={isMobile ? statusText : undefined}>{statusText}</span>
           </div>
         )}
           <div
@@ -3398,7 +3402,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               lineHeight: "var(--chat-line-height)",
               fontFamily: bashMode ? "var(--font-mono)" : "inherit",
               minHeight: 24,
-              maxHeight: 200,
+              // While the phone keyboard is up the hook narrows this (hooks/useSoftKeyboardOpen).
+              maxHeight: isMobile ? `var(${COMPOSER_TEXTAREA_MAX_VAR}, 200px)` : 200,
               overflow: "auto",
               position: "relative",
             }}
@@ -3488,6 +3493,18 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                     >
                       <ClipboardPaste size={12} strokeWidth={1.8} style={{ flexShrink: 0 }} aria-hidden="true" />
                       <span style={{ flex: 1 }}>{t("chatInput.pasteImage")}</span>
+                    </button>
+                  )}
+                  {isMobile && (
+                    <button
+                      role="menuitem"
+                      type="button"
+                      onClick={() => { setPlusMenuOpen(false); setEditorFullscreen(true); }}
+                      title={t("chatInput.expandEditor")}
+                      style={attachmentMenuItemStyle}
+                    >
+                      <Maximize2 size={12} strokeWidth={1.8} style={{ flexShrink: 0 }} aria-hidden="true" />
+                      <span style={{ flex: 1 }}>{t("chatInput.expandEditor")}</span>
                     </button>
                   )}
                   {onToolPresetChange && (
@@ -3872,8 +3889,10 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
 
             {/* Active toolset badge (#356 item 2): what this session runs
                 with, next to the model/context gauge. Select it to change
-                the preset (applies to new sessions). */}
-            {onToolPresetChange && (
+                the preset (applies to new sessions). Phone width drops it so
+                the row stays one line: the + menu's Tools entry changes the
+                preset and the restricted-toolset banner flags a narrowed one. */}
+            {onToolPresetChange && !isMobile && (
               <button
                 type="button"
                 onClick={() => { setPlusMenuOpen(true); setPlusExpanded("tools"); }}
@@ -4077,27 +4096,29 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 <Mic size={14} strokeWidth={1.8} aria-hidden="true" />
               </button>
             )}
-            {/* Full-screen editor for long prompts */}
-            <button
-              type="button"
-              onClick={() => setEditorFullscreen(true)}
-              title={t("chatInput.expandEditor")}
-              aria-label={t("chatInput.expandEditor")}
-              style={{
-                display: "flex", alignItems: "center", justifyContent: "center",
-                width: 28, height: 28, padding: 0,
-                background: "none",
-                border: "none",
-                borderRadius: 7,
-                color: "var(--text-muted)",
-                cursor: "pointer",
-                transition: "background var(--dur-fast) var(--ease-out-warm), color var(--dur-fast) var(--ease-out-warm)",
-              }}
-              onMouseEnter={(e) => { e.currentTarget.style.background = "var(--bg-hover)"; }}
-              onMouseLeave={(e) => { e.currentTarget.style.background = "none"; }}
-            >
-              <Maximize2 size={14} strokeWidth={1.8} aria-hidden="true" />
-            </button>
+            {/* Full-screen editor for long prompts (phone width: the + menu has it) */}
+            {!isMobile && (
+              <button
+                type="button"
+                onClick={() => setEditorFullscreen(true)}
+                title={t("chatInput.expandEditor")}
+                aria-label={t("chatInput.expandEditor")}
+                style={{
+                  display: "flex", alignItems: "center", justifyContent: "center",
+                  width: 28, height: 28, padding: 0,
+                  background: "none",
+                  border: "none",
+                  borderRadius: 7,
+                  color: "var(--text-muted)",
+                  cursor: "pointer",
+                  transition: "background var(--dur-fast) var(--ease-out-warm), color var(--dur-fast) var(--ease-out-warm)",
+                }}
+                onMouseEnter={(e) => { e.currentTarget.style.background = "var(--bg-hover)"; }}
+                onMouseLeave={(e) => { e.currentTarget.style.background = "none"; }}
+              >
+                <Maximize2 size={14} strokeWidth={1.8} aria-hidden="true" />
+              </button>
+            )}
             {/* Primary action: Send (idle) / Steer or Queue (typed while running, per Settings) / Stop (running) */}
             {primaryActionQueuesMessage ? (
               <button
@@ -4126,7 +4147,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                   : primaryActionMode === "steer"
                   ? <CornerDownRight size={13} strokeWidth={2} aria-hidden="true" />
                   : <ListChecks size={13} strokeWidth={2} aria-hidden="true" />}
-                {t(primaryActionRunsShell ? "chatInput.runShell" : primaryActionMode === "steer" ? "chatInput.steer" : "chatInput.queue")}
+                {primaryActionLabel(t(primaryActionRunsShell ? "chatInput.runShell" : primaryActionMode === "steer" ? "chatInput.steer" : "chatInput.queue"))}
               </button>
             ) : isStreaming && !btwMode ? (
               <button
@@ -4149,7 +4170,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 <svg width="9" height="9" viewBox="0 0 10 10" fill="none" aria-hidden="true">
                   <rect x="1.5" y="1.5" width="7" height="7" rx="1.5" fill="currentColor" />
                 </svg>
-                {t("chatInput.stop")}
+                {primaryActionLabel(t("chatInput.stop"))}
               </button>
             ) : (
               <button
@@ -4181,7 +4202,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                     <polyline points="7.5 3 12 7 7.5 11" />
                   </svg>
                 )}
-                {!btwMode && uploadingCount > 0 ? t("chatInput.uploadsPending", { count: uploadingCount }) : t("chatInput.send")}
+                {primaryActionLabel(!btwMode && uploadingCount > 0 ? t("chatInput.uploadsPending", { count: uploadingCount }) : t("chatInput.send"))}
               </button>
             )}
           </div>

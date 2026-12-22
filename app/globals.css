@@ -2518,6 +2518,14 @@ html[data-touch-targets="accessible"] :is(.image-lightbox-stepper button, .image
   .composer-toolbar { flex-wrap: wrap !important; row-gap: 6px; }
   /* Own row above the controls, so it never squeezes the model picker. */
   .composer-usage-limit-badge { order: -1; flex-basis: 100%; max-width: none; }
+  /* Send / Steer / Queue / Stop are icon-only at phone width (components/ChatInput
+     keeps the label as screen-reader text), so the whole row fits 360 px without
+     wrapping; the 40 px square is the touch target. */
+  .composer-primary-action {
+    min-width: 40px;
+    min-height: 40px;
+    padding-inline: 0;
+  }
 
   .sidebar-icon-button,
   .sidebar-project-action,
