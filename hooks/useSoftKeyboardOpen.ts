@@ -1,6 +1,6 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { matchMobileViewport } from "./useIsMobile";
 
 // How much shorter the visible area must be before we call it a keyboard.
@@ -8,26 +8,43 @@ const KEYBOARD_INSET = 120;
 // Some mobile browsers open the keyboard without resizing anything we can
 // observe; a slow re-check costs nothing while a text field has focus.
 const KEYBOARD_POLL_MS = 400;
+// A touch phone-width window this short has no room for the cards beside a
+// composer even without a keyboard, and no phone held upright is this short
+// until one is up: a focused field there counts as typing, whether or not the
+// viewport was seen shrinking (the page can load already short, or the browser
+// can resize before the first focus).
+const SHORT_VISIBLE_HEIGHT = 440;
 // Tallest / shortest the composer textarea may grow while the keyboard is up (CSS px).
 const COMPOSER_TEXTAREA_MAX = 200;
 const COMPOSER_TEXTAREA_MIN = 72;
 // Inline custom property on <html>, set only while the keyboard is open on a
 // phone-width viewport; the composer textarea reads it as its max-height.
 export const COMPOSER_TEXTAREA_MAX_VAR = "--composer-textarea-max";
-// What the textarea cap is carved from: the mobile top bar, the live status
-// row, the transcript floor (30dvh at 400 px tall) and the composer's own padding.
-const CAP_BUDGET_CHROME = 44 + 28 + 120 + 24;
+// The textarea's cap while the keyboard is down: 200 px, but in a short window
+// never so tall that the transcript floor (30dvh) pushes the toolbar off the
+// screen: 70dvh less the top bar (43 px) and the composer's own chrome with a
+// status bar (95 + 31 px).
+export const COMPOSER_TEXTAREA_MAX_DEFAULT = "min(200px, max(72px, calc(70dvh - 170px)))";
+// What the textarea cap is carved from (CSS px), measured in Chromium at 360 px
+// wide: the mobile top bar, the transcript kept readable, and the composer's
+// own chrome with the keyboard up (75 px of compact padding, toolbar row and
+// borders, plus the 31 px one-line live status bar above it while a run goes).
+const CAP_TOP_BAR = 43;
+const CAP_TRANSCRIPT = 150;
+const CAP_COMPOSER_CHROME = 75 + 31;
+// Share of the room left that the textarea may take: a margin for a second
+// banner (queued messages, a retry notice) above the input.
+const CAP_SHARE = 0.8;
 /**
  * Tallest the composer textarea may be while the soft keyboard is up, for a
- * visible area `innerHeight` CSS px tall: three fifths of what the chrome
- * above leaves, between 72 and 200 px (110 at 400, 200 from 550 up).
+ * visible area `innerHeight` CSS px tall: what is left after the top bar, a
+ * 150 px transcript and the composer's chrome, between 72 and 200 px (80 at
+ * 400, 200 from 549 up).
  */
 export function softKeyboardCap(innerHeight: number): number {
-  if (!Number.isFinite(innerHeight) || innerHeight >= 600) return COMPOSER_TEXTAREA_MAX;
-  return Math.max(
-    COMPOSER_TEXTAREA_MIN,
-    Math.min(COMPOSER_TEXTAREA_MAX, Math.floor(((innerHeight - CAP_BUDGET_CHROME) * 3) / 5)),
-  );
+  if (!Number.isFinite(innerHeight)) return COMPOSER_TEXTAREA_MAX;
+  const room = innerHeight - CAP_TOP_BAR - CAP_TRANSCRIPT - CAP_COMPOSER_CHROME;
+  return Math.max(COMPOSER_TEXTAREA_MIN, Math.min(COMPOSER_TEXTAREA_MAX, Math.floor(room * CAP_SHARE)));
 }
 
 // Fields that raise the on-screen keyboard. Buttons, checkboxes, radios,
@@ -55,6 +72,9 @@ interface SoftKeyboardState { open: boolean; enabled: boolean }
 const CLOSED: SoftKeyboardState = { open: false, enabled: false };
 let state = CLOSED;
 const listeners = new Set<() => void>();
+const collapseListeners = new Set<() => void>();
+// Tracking runs while anything subscribes, to the state or to a collapse.
+let retained = 0;
 
 function readState(): SoftKeyboardState {
   return state;
@@ -129,6 +149,7 @@ function update(): void {
     if (tracker.keyboardLow !== null) tracker.keyboardLow = height;
   }
   tracker.fullHeight = Math.max(tracker.fullHeight, height);
+  let collapsed = false;
   if (!touch) {
     // No soft keyboard: a window or docked dev tools resizing is not one.
     tracker.keyboardLow = null;
@@ -136,11 +157,7 @@ function update(): void {
     if (height < tracker.fullHeight - KEYBOARD_INSET) tracker.keyboardLow = height;
   } else if (height > tracker.keyboardLow + KEYBOARD_INSET) {
     tracker.keyboardLow = null;
-    // Collapsing the keyboard (back button, swipe) keeps the text field
-    // focused, and the next tap anywhere would raise it again for a
-    // moment. A closed keyboard means the user is done typing.
-    const active = document.activeElement;
-    if (tracker.entry && active instanceof HTMLElement) active.blur();
+    collapsed = true;
   } else {
     tracker.keyboardLow = Math.min(tracker.keyboardLow, height);
   }
@@ -148,12 +165,16 @@ function update(): void {
   const overlaid = height < window.innerHeight - KEYBOARD_INSET;
   const enabled = touch || overlaid;
   // A focused field alone is not a keyboard: a hardware keyboard raises none,
-  // so the visible area must actually have shrunk (or still be shrunk).
-  const open = tracker.entry !== null && (tracker.keyboardLow !== null || overlaid);
+  // so the visible area must actually have shrunk (or still be shrunk), or be
+  // too short for anything but a keyboard-up phone.
+  const open = tracker.entry !== null
+    && (tracker.keyboardLow !== null || overlaid || (touch && height < SHORT_VISIBLE_HEIGHT));
   syncComposerCap(open);
   // Re-check slowly only while a field has focus and a soft keyboard is possible.
   setPoll(enabled && tracker.entry !== null);
   setState({ open, enabled });
+  // After the state is out: a listener may release focus, which re-enters update.
+  if (collapsed) collapseListeners.forEach((listener) => listener());
 }
 
 function onPointerDown(event: PointerEvent): void {
@@ -205,33 +226,66 @@ export function readSoftKeyboardOpen(): boolean {
   return state.open;
 }
 
+function retain(): void {
+  if (retained++ === 0) start();
+}
+
+function release(): void {
+  if (--retained === 0) stop();
+}
+
+function subscribeTo(set: Set<() => void>, fn: () => void): () => void {
+  if (set.has(fn)) return () => {};
+  set.add(fn);
+  retain();
+  return () => {
+    if (set.delete(fn)) release();
+  };
+}
+
 /** Calls `fn` whenever the keyboard state changes; tracking runs while at
  * least one subscriber exists. Returns the unsubscribe function. */
 export function subscribeSoftKeyboardOpen(fn: () => void): () => void {
-  listeners.add(fn);
-  if (listeners.size === 1) start();
-  return () => {
-    if (listeners.delete(fn) && listeners.size === 0) stop();
-  };
+  return subscribeTo(listeners, fn);
+}
+
+/** Calls `fn` each time the keyboard is seen collapsing on a touch device
+ * (the visible area grew by the keyboard's height). Returns the unsubscribe function. */
+export function subscribeSoftKeyboardCollapse(fn: () => void): () => void {
+  return subscribeTo(collapseListeners, fn);
 }
 
 /**
  * Whether the on-screen keyboard is open, shared by every piece of the
  * layout that gives the transcript room while the user types.
  *
- * Browsers cannot report the keyboard itself, so `open` needs two things: a
- * text field that raises one has focus, and the visible area has dropped well
- * below the tallest seen at this width (or `visualViewport` sits well below
- * the layout viewport, a keyboard overlaid on the page). A hardware keyboard
- * resizes nothing and never reads as open; a desktop (fine pointer, mouse, no
- * overlay) never reports open either. `enabled` says a soft keyboard is
- * possible on this page right now (touch input or an overlaid viewport),
- * whatever has focus.
+ * Browsers cannot report the keyboard itself, so `open` needs a text field
+ * that raises one to have focus plus evidence of a soft keyboard: the visible
+ * area has dropped well below the tallest seen at this width, or
+ * `visualViewport` sits well below the layout viewport (a keyboard overlaid on
+ * the page), or a touch device's visible area is so short (under 440 px) that
+ * only a keyboard explains it. A hardware keyboard resizes nothing and never
+ * reads as open; a desktop (fine pointer, mouse, no overlay) never reports
+ * open either. `enabled` says a soft keyboard is possible on this page right
+ * now (touch input or an overlaid viewport), whatever has focus: it is the
+ * optimistic signal for a panel that must not wait for a measured resize.
  *
  * `open` flips to false when the keyboard collapses even though the field
- * stays focused, and a touch device's focused field is released then (see
- * `update`) so the next tap raises the keyboard again.
+ * stays focused. The hook never touches focus; see `useSoftKeyboardCollapse`.
  */
 export function useSoftKeyboardOpen(): { open: boolean; enabled: boolean } {
   return useSyncExternalStore(subscribeSoftKeyboardOpen, readState, getServerState);
+}
+
+/**
+ * Runs `onCollapse` each time the soft keyboard is seen collapsing while
+ * `active`. Collapsing it (back button, swipe) keeps the text field focused,
+ * and the next tap anywhere would raise the keyboard again for a moment, so a
+ * panel that is done typing uses this to release its own field. Only the
+ * caller decides what to blur: the shared tracker never takes focus.
+ */
+export function useSoftKeyboardCollapse(onCollapse: () => void, active = true): void {
+  const latest = useRef(onCollapse);
+  useEffect(() => { latest.current = onCollapse; });
+  useEffect(() => (active ? subscribeSoftKeyboardCollapse(() => latest.current()) : undefined), [active]);
 }

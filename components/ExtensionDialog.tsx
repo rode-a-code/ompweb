@@ -8,7 +8,7 @@ import { useI18n } from "@/lib/i18n";
 import { isImeConfirmEnter } from "@/lib/ime-enter";
 import { useModalDialog } from "@/hooks/useModalDialog";
 import { matchMobileViewport } from "@/hooks/useIsMobile";
-import { isKeyboardEntry, touchPointer, useSoftKeyboardOpen } from "@/hooks/useSoftKeyboardOpen";
+import { isKeyboardEntry, touchPointer, useSoftKeyboardCollapse, useSoftKeyboardOpen } from "@/hooks/useSoftKeyboardOpen";
 import { SessionLink } from "./SessionLink";
 
 // The Other text lives as long as the question: choosing a regular option only
@@ -456,12 +456,20 @@ export function ExtensionDialog({
     // A composer-attached request is a regular in-flow panel, not a modal.
     active: !attached,
   });
-  // The shared soft-keyboard tracker (hooks/useSoftKeyboardOpen) counts for
-  // this panel only while one of its own text boxes has focus: a focused
+  // This panel counts the keyboard as up the moment a touch device (or an
+  // overlaid viewport) focuses one of its own text boxes, without waiting for
+  // a measured resize: some mobile browsers resize nothing on focus. A focused
   // option or button raises no keyboard and must not resize the panel.
   const [entryFocused, setEntryFocused] = useState(false);
-  const { open: keyboardUp } = useSoftKeyboardOpen();
-  const keyboardOpen = attached && keyboardUp && entryFocused;
+  const { enabled: softKeyboardPossible } = useSoftKeyboardOpen();
+  const keyboardOpen = attached && softKeyboardPossible && entryFocused;
+  // A keyboard collapsed with the back button or a swipe keeps this panel's
+  // text box focused, and the next tap anywhere would raise it again for a
+  // moment: closing the keyboard means the user is done typing here.
+  useSoftKeyboardCollapse(() => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && isKeyboardEntry(active) && panelRef.current?.contains(active)) active.blur();
+  }, attached);
   // While the keyboard is up the panel fills the visible area instead of the
   // taller layout-viewport cap, so the footer with Cancel / Submit stays in
   // reach (#236).
