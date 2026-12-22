@@ -13,16 +13,21 @@ const ASSETS_CACHE = `ompweb-assets-${VERSION}`;
 // mistaken for a fetched response. The per-request bits in the shell (title, manifest theme) are corrected at runtime.
 const SHELL_URL = "/index.html";
 
-// A new version installs and waits (there is no skipWaiting at install): it takes over when the user reloads through
-// the app (SKIP_WAITING message, lib/app-worker.ts) or once every tab has closed.
-self.addEventListener("activate", (event) => {
+// The first version that caches (a fresh profile, or an upgrade from the push-only worker, which never cached anything)
+// has nothing to lose, so it takes over at once: waiting for a Reload click would leave the app uncached for no reason.
+// A version that finds an earlier one's shell cache installs and waits instead: it takes over when the user reloads
+// through the app (SKIP_WAITING message, lib/app-worker.ts) or once every tab has closed. lib/app-worker.ts makes the
+// same cache check, so only a waiting update that did not skip is offered as one.
+self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
-    // Only earlier versions of this worker's own caches; other storage is not ours to touch.
-    const stale = (await caches.keys()).filter((name) => (name.startsWith("ompweb-shell-") || name.startsWith("ompweb-assets-")) && name !== SHELL_CACHE && name !== ASSETS_CACHE);
-    await Promise.all(stale.map((name) => caches.delete(name)));
-    await self.clients.claim();
+    const cachedBefore = await caches.keys().then((names) => names.some((name) => name.startsWith("ompweb-shell-")), () => false);
+    if (!cachedBefore) await self.skipWaiting();
   })());
 });
+
+// Earlier versions' caches stay until this version has a shell of its own (storeShell): an update activated while
+// offline, or by the next start of the app, still has a shell to open.
+self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
 
 self.addEventListener("message", (event) => {
   if (event.data?.type === "omp-outbox-capability") event.ports[0]?.postMessage({ type: "omp-outbox-capability", version: 2 });
@@ -115,14 +120,43 @@ self.addEventListener("fetch", (event) => {
 /** Only a same-origin 200 that no redirect led to is ever stored. */
 const isStorable = (response) => response.status === 200 && response.type === "basic" && !response.redirected;
 
-/** Best effort: a full quota or a failing Cache API never breaks the response the page is waiting for. */
+/** Best effort: a full quota or a failing Cache API never breaks the response the page is waiting for. True once stored. */
 async function store(cacheName, key, copy) {
   try {
     const cache = await caches.open(cacheName);
     await cache.put(key, copy);
+    return true;
   } catch {
     // Not cached this time; the next successful load tries again.
+    return false;
   }
+}
+
+/**
+ * A cached answer from an earlier version of this worker, newest first: the fallback of a request the network could not
+ * answer, so an update never leaves an offline app blank. Online, a version only ever reads its own caches.
+ */
+async function fromEarlierVersion(key, prefix) {
+  const names = (await caches.keys()).filter((name) => name.startsWith(prefix) && name !== SHELL_CACHE && name !== ASSETS_CACHE).reverse();
+  for (const cacheName of names) {
+    const cached = await caches.match(key, { cacheName, ignoreVary: true });
+    if (cached) return cached;
+  }
+  return undefined;
+}
+
+/** Earlier versions' caches go once this version holds a shell of its own; other storage is not ours to touch. */
+async function dropEarlierVersions() {
+  try {
+    const names = (await caches.keys()).filter((name) => (name.startsWith("ompweb-shell-") || name.startsWith("ompweb-assets-")) && name !== SHELL_CACHE && name !== ASSETS_CACHE);
+    await Promise.all(names.map((name) => caches.delete(name)));
+  } catch {
+    // Cleaned up by the next page load.
+  }
+}
+
+async function storeShell(copy) {
+  if (await store(SHELL_CACHE, SHELL_URL, copy)) await dropEarlierVersions();
 }
 
 /**
@@ -134,13 +168,13 @@ async function shellFromNetwork(event) {
   try {
     response = await fetch(event.request);
   } catch (error) {
-    const cached = await caches.match(SHELL_URL, { cacheName: SHELL_CACHE, ignoreVary: true });
+    const cached = await caches.match(SHELL_URL, { cacheName: SHELL_CACHE, ignoreVary: true }) ?? await fromEarlierVersion(SHELL_URL, "ompweb-shell-");
     if (!cached) throw error;
     return cached;
   }
   // A signed-out visit answers with a redirect, which is passed through and never stored.
   if (isStorable(response) && (response.headers.get("content-type") ?? "").startsWith("text/html")) {
-    event.waitUntil(store(SHELL_CACHE, SHELL_URL, response.clone()));
+    event.waitUntil(storeShell(response.clone()));
   }
   return response;
 }
@@ -149,7 +183,14 @@ async function shellFromNetwork(event) {
 async function assetFromCache(event) {
   const cached = await caches.match(event.request, { cacheName: ASSETS_CACHE, ignoreVary: true });
   if (cached) return cached;
-  const response = await fetch(event.request);
+  let response;
+  try {
+    response = await fetch(event.request);
+  } catch (error) {
+    const earlier = await fromEarlierVersion(event.request, "ompweb-assets-");
+    if (!earlier) throw error;
+    return earlier;
+  }
   if (isStorable(response)) event.waitUntil(store(ASSETS_CACHE, event.request, response.clone()));
   return response;
 }

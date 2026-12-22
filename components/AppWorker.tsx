@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { readDismissedVersion, rememberDismissedVersion } from "@/components/AppShell-app-update";
 import { toast } from "@/components/ui/toast";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { useAppUpdate, usePwaInstall } from "@/hooks/usePwa";
 import { ensureAppWorker } from "@/lib/app-worker";
 import { translate } from "@/lib/i18n";
-import { useAppUpdate, usePwaInstall } from "@/hooks/usePwa";
 
 const UPDATE_TOAST_ID = "app-worker-update";
 const INSTALL_TOAST_ID = "app-worker-install";
@@ -13,14 +14,21 @@ const INSTALL_DISMISSED_KEY = "pwa.installDismissed";
 const buttonStyle = { padding: "3px 7px", borderRadius: "var(--radius-control)", fontSize: 11, cursor: "pointer" };
 const declineStyle = { ...buttonStyle, border: "1px solid var(--border)", background: "var(--bg-panel)", color: "var(--text)" };
 const acceptStyle = { ...buttonStyle, border: "1px solid var(--accent-strong)", background: "var(--accent-strong)", color: "var(--on-accent)", fontWeight: 600 };
+// In a compact toast the button sits in the title, which is set in the display serif.
+const compactAcceptStyle = { ...acceptStyle, fontFamily: "var(--font-geist), ui-sans-serif, system-ui, sans-serif" };
 
-/** A toast's explanatory text (if any) above the two answers the worker's offers take: the action and "Not now". */
-function WorkerToastBody({ text, action, onAction, onDecline }: {
+interface Offer {
+  id: string;
+  title: string;
+  /** Explains the offer; left out of the compact toast. */
   text?: string;
   action: string;
   onAction: () => void;
-  onDecline: () => void;
-}) {
+  onClose?: () => void;
+}
+
+/** A toast's explanatory text (if any) above the two answers an offer takes: the action and "Not now". */
+function OfferBody({ text, action, onAction, onDecline }: { text?: string; action: string; onAction: () => void; onDecline: () => void }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 4 }}>
       {text && <div>{text}</div>}
@@ -32,6 +40,23 @@ function WorkerToastBody({ text, action, onAction, onDecline }: {
   );
 }
 
+/** The one-row form: the title with the action beside it. The toast's own close button is "Not now". */
+function CompactOfferTitle({ title, action, onAction }: { title: string; action: string; onAction: () => void }) {
+  return (
+    <span style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+      <span>{title}</span>
+      <button type="button" style={compactAcceptStyle} onClick={onAction}>{action}</button>
+    </span>
+  );
+}
+
+/** Both offers stay until answered. On a phone the toast overlays the transcript, so it is one row there. */
+function showOffer(compact: boolean, { id, title, text, action, onAction, onClose }: Offer): void {
+  const options = { id, timeout: 0, ...(onClose ? { onClose } : {}) };
+  if (compact) toast.info(<CompactOfferTitle title={title} action={action} onAction={onAction} />, undefined, options);
+  else toast.info(title, <OfferBody text={text} action={action} onAction={onAction} onDecline={() => toast.close(id)} />, options);
+}
+
 /**
  * Registers the service worker at app start and speaks for it: a waiting update, and the browser's one-time install
  * offer, each as a toast the user answers (never an automatic reload). Renders nothing; the toasts need the app's
@@ -41,6 +66,10 @@ export function AppWorker() {
   const { waiting, reload } = useAppUpdate();
   const { canInstall, installed, promptInstall } = usePwaInstall();
   const [installOfferClosed, setInstallOfferClosed] = useState(() => readDismissedVersion(INSTALL_DISMISSED_KEY) !== null);
+  // Read when an offer is made, not a dependency: turning the phone must not bring a closed offer back.
+  const isMobile = useIsMobile();
+  const compact = useRef(isMobile);
+  compact.current = isMobile;
 
   useEffect(() => {
     void ensureAppWorker();
@@ -52,42 +81,32 @@ export function AppWorker() {
       toast.close(UPDATE_TOAST_ID);
       return;
     }
-    toast.info(
-      translate("pwa.updateAvailable"),
-      <WorkerToastBody
-        action={translate("pwa.reload")}
-        onAction={() => {
-          toast.close(UPDATE_TOAST_ID);
-          void reload();
-        }}
-        onDecline={() => toast.close(UPDATE_TOAST_ID)}
-      />,
-      { id: UPDATE_TOAST_ID, timeout: 0 },
-    );
+    showOffer(compact.current, {
+      id: UPDATE_TOAST_ID,
+      title: translate("pwa.updateAvailable"),
+      action: translate("pwa.reload"),
+      onAction: () => {
+        toast.close(UPDATE_TOAST_ID);
+        void reload();
+      },
+    });
   }, [waiting, reload]);
 
   useEffect(() => {
     if (!canInstall || installed || installOfferClosed) return;
-    const closeOffer = () => toast.close(INSTALL_TOAST_ID);
-    toast.info(
-      translate("pwa.install"),
-      <WorkerToastBody
-        text={translate("pwa.installHint")}
-        action={translate("pwa.installAction")}
-        onAction={() => {
-          void promptInstall().then(closeOffer);
-        }}
-        onDecline={closeOffer}
-      />,
-      {
-        id: INSTALL_TOAST_ID,
-        timeout: 0,
-        onClose: () => {
-          rememberDismissedVersion(INSTALL_DISMISSED_KEY, "1");
-          setInstallOfferClosed(true);
-        },
+    showOffer(compact.current, {
+      id: INSTALL_TOAST_ID,
+      title: translate("pwa.install"),
+      text: translate("pwa.installHint"),
+      action: translate("pwa.installAction"),
+      onAction: () => {
+        void promptInstall().then(() => toast.close(INSTALL_TOAST_ID));
       },
-    );
+      onClose: () => {
+        rememberDismissedVersion(INSTALL_DISMISSED_KEY, "1");
+        setInstallOfferClosed(true);
+      },
+    });
   }, [canInstall, installed, installOfferClosed, promptInstall]);
 
   return null;
