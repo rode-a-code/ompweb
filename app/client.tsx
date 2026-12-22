@@ -2,6 +2,7 @@ import "./boot";
 import { StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { AppErrorBoundary } from "@/components/AppErrorBoundary";
+import { AppWorker } from "@/components/AppWorker";
 import { AppShell } from "@/components/AppShell";
 import { IosFocusZoomGuard } from "@/components/IosFocusZoomGuard";
 import { LoginForm } from "@/components/LoginForm";
@@ -14,6 +15,7 @@ createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <AppErrorBoundary>
       <IosFocusZoomGuard />
+      <AppWorker />
       {location.pathname === "/login" ? (
         <LoginForm initialPassword={typedPassword} />
       ) : (

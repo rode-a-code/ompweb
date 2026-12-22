@@ -2159,5 +2159,11 @@
   "hostResources.loadFailed": "Could not load host resources.",
   "hostResources.unavailable": "Unavailable",
   "hostResources.unknownHost": "This host is no longer linked.",
-  "hostResources.lowWarning": "A host is running low on memory or disk space"
+  "hostResources.lowWarning": "A host is running low on memory or disk space",
+  "pwa.install": "Install app",
+  "pwa.installAction": "Install",
+  "pwa.installHint": "Add omp web to this device and open it like an app",
+  "pwa.notNow": "Not now",
+  "pwa.reload": "Reload",
+  "pwa.updateAvailable": "A new version is ready"
 }

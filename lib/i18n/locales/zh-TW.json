@@ -2159,5 +2159,11 @@
   "hostResources.loadFailed": "無法載入主機資源。",
   "hostResources.unavailable": "無法使用",
   "hostResources.unknownHost": "此主機已不再連結。",
-  "hostResources.lowWarning": "有主機的記憶體或磁碟空間不足"
+  "hostResources.lowWarning": "有主機的記憶體或磁碟空間不足",
+  "pwa.install": "安裝應用程式",
+  "pwa.installAction": "安裝",
+  "pwa.installHint": "將 omp web 加入此裝置，像應用程式一樣開啟",
+  "pwa.notNow": "稍後再說",
+  "pwa.reload": "重新載入",
+  "pwa.updateAvailable": "新版本已準備就緒"
 }

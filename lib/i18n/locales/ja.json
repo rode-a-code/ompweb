@@ -2111,5 +2111,11 @@
   "hostResources.loadFailed": "ホストのリソースを読み込めませんでした。",
   "hostResources.unavailable": "利用不可",
   "hostResources.unknownHost": "このホストはリンクされていません。",
-  "hostResources.lowWarning": "ホストのメモリまたはディスク容量が不足しています"
+  "hostResources.lowWarning": "ホストのメモリまたはディスク容量が不足しています",
+  "pwa.install": "アプリをインストール",
+  "pwa.installAction": "インストール",
+  "pwa.installHint": "omp web をこのデバイスに追加して、アプリのように開けます",
+  "pwa.notNow": "後で",
+  "pwa.reload": "再読み込み",
+  "pwa.updateAvailable": "新しいバージョンの準備ができました"
 }
