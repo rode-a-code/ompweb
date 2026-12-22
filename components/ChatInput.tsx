@@ -84,7 +84,7 @@ import {
 } from "@/lib/slash-autocomplete";
 import { FolderIcon, getFileIcon } from "./FileIcons";
 import { useIsMobile } from "@/hooks/useIsMobile";
-import { COMPOSER_TEXTAREA_MAX_VAR } from "@/hooks/useSoftKeyboardOpen";
+import { COMPOSER_TEXTAREA_MAX_DEFAULT, COMPOSER_TEXTAREA_MAX_VAR, useSoftKeyboardOpen } from "@/hooks/useSoftKeyboardOpen";
 import { useWordPrediction, type PredictWord, type PredictWordFeedback } from "@/hooks/useWordPrediction";
 import { acceptGhost } from "@/lib/word-prediction";
 import { GhostMirror } from "@/components/GhostMirror";
@@ -403,6 +403,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   onOpenProviders,
 }: Props, ref) {
   const isMobile = useIsMobile();
+  // Phone keyboard up: the composer trims its own padding so the transcript keeps the room.
+  const keyboardCompact = useSoftKeyboardOpen().open && isMobile;
   // Read per render so a Settings change applies on the next keystroke.
   const wordCompletionOn = isWordCompletionEnabled();
   const wordPrediction = useWordPrediction(
@@ -2423,8 +2425,11 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     cursor: "pointer", fontSize: 12, textAlign: "left",
   };
 
-  // Phone width: the primary action is an icon button; its label stays for screen readers.
-  const primaryActionLabel = (label: string) => (isMobile ? <span className="sr-only">{label}</span> : label);
+  // Phone width: the primary action is an icon button; its label stays for screen
+  // readers, and `visible` (the upload count) is the one thing drawn next to the icon.
+  const primaryActionLabel = (label: string, visible?: string) => (isMobile
+    ? <><span className="sr-only">{label}</span>{visible !== undefined && <span aria-hidden="true">{visible}</span>}</>
+    : label);
 
   return (
     <div
@@ -2434,7 +2439,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       style={{
         flexShrink: 0,
         background: "transparent",
-        padding: "0 16px calc(8px + env(safe-area-inset-bottom))",
+        padding: `0 16px calc(${keyboardCompact ? 4 : 8}px + env(safe-area-inset-bottom))`,
       }}
     >
       <ConfirmDialog
@@ -3321,7 +3326,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               background: btwMode ? "color-mix(in srgb, var(--accent) 8%, var(--bg))" : "var(--shell-bg, var(--bg))",
               border: btwMode ? "1px solid var(--accent)" : "1px solid var(--shell-border, color-mix(in srgb, var(--border) 70%, transparent))",
               borderRadius: (queuedCount > 0 || Boolean(statusText)) ? "0 0 var(--radius-card) var(--radius-card)" : "var(--radius-card)",
-              padding: "12px 12px 10px",
+              padding: keyboardCompact ? "8px 10px 6px" : "12px 12px 10px",
               boxShadow: "var(--shadow-card)",
             } as React.CSSProperties}
           >
@@ -3402,8 +3407,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               lineHeight: "var(--chat-line-height)",
               fontFamily: bashMode ? "var(--font-mono)" : "inherit",
               minHeight: 24,
-              // While the phone keyboard is up the hook narrows this (hooks/useSoftKeyboardOpen).
-              maxHeight: isMobile ? `var(${COMPOSER_TEXTAREA_MAX_VAR}, 200px)` : 200,
+              // Phone width: short windows cap it by their height, and while the keyboard is up
+              // the hook narrows it further (hooks/useSoftKeyboardOpen).
+              maxHeight: isMobile ? `var(${COMPOSER_TEXTAREA_MAX_VAR}, ${COMPOSER_TEXTAREA_MAX_DEFAULT})` : 200,
               overflow: "auto",
               position: "relative",
             }}
@@ -3416,8 +3422,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             display: "flex",
             alignItems: "center",
             gap: 2,
-            marginTop: 8,
-            paddingTop: 8,
+            marginTop: keyboardCompact ? 4 : 8,
+            paddingTop: keyboardCompact ? 4 : 8,
             borderTop: "1px solid color-mix(in srgb, var(--border) 62%, transparent)",
             flexWrap: "wrap",
             rowGap: 6,
@@ -4202,7 +4208,10 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                     <polyline points="7.5 3 12 7 7.5 11" />
                   </svg>
                 )}
-                {primaryActionLabel(!btwMode && uploadingCount > 0 ? t("chatInput.uploadsPending", { count: uploadingCount }) : t("chatInput.send"))}
+                {primaryActionLabel(
+                  !btwMode && uploadingCount > 0 ? t("chatInput.uploadsPending", { count: uploadingCount }) : t("chatInput.send"),
+                  !btwMode && uploadingCount > 0 ? String(uploadingCount) : undefined,
+                )}
               </button>
             )}
           </div>
