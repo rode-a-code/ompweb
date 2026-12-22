@@ -1297,7 +1297,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
       ) : (
       <>
       {hostBanner}
-      <CacheStatusBanner state={cacheState} cachedAt={cachedAt} onRetry={retrySession} inset={CHAT_COLUMN_PADDING} />
+      <CacheStatusBanner state={cacheState} cachedAt={cachedAt} onRetry={retrySession} inset={CHAT_COLUMN_PADDING} compact={softKeyboardOpen} />
       {/* clip, not just hidden: scrollIntoView (scroll to bottom, search jumps) also
           scrolls a hidden-overflow box, which shifted the transcript up and left a blank
           band above the composer. The class stays as the fallback where clip is unknown. */}
