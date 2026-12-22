@@ -4,6 +4,7 @@ import { ToggleSwitch } from "@/components/ui/ToggleSwitch";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useTransition, cloneElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { getSubmitDuringRunBehavior, getWordCompletionMode, setSubmitDuringRunBehavior, setWordCompletionMode, type SubmitDuringRunBehavior, type WordCompletionMode } from "@/lib/composer-prefs";
+import { setPhoneTabsMode, usePhoneTabsMode, type PhoneTabsMode } from "@/lib/phone-tabs-pref";
 import dynamic from "@/lib/dynamic";
 import { ArrowDown, ArrowLeft, ArrowUp, Copy, Download, RefreshCw, RotateCcw, Search, Monitor, Play, Square, Trash2, X } from "lucide-react";
 import { COMPACTION_METHODS, DEFAULT_COMPACTION_METHOD_ORDER, type CompactionMethod } from "@/lib/compaction-methods";
@@ -155,6 +156,7 @@ const SETTING_INDEX: SettingIndexEntry[] = [
   { id: "never-fold-activity", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.neverFoldActivity", descKey: "settingsConfig.neverFoldActivityDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Never fold tool activity", fallbackDesc: "Show thinking, tool calls and notices as their own rows in every turn instead of folding them into Process details. Overrides \"Hide tool activity while working\".", scope: "UI" },
   { id: "open-url-automatically", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.openUrlAutomatically", descKey: "settingsConfig.openUrlAutomaticallyDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Open agent links without asking", fallbackDesc: "Links the agent opens from the session you are viewing open in a new tab right away. Links from other sessions always ask first. Your browser may still block pop-ups.", scope: "UI" },
   { id: "scope-native-select-all", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.scopeNativeSelectAll", descKey: "settingsConfig.scopeNativeSelectAllDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Scope native Select All (experimental)", fallbackDesc: "Limit whole-page selections from browser or touch menus to the active message, chat, or file. May also narrow deliberate whole-page selections. Turn off if selection handles or menus misbehave. Keyboard shortcuts are unaffected.", scope: "UI" },
+  { id: "phone-tabs", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.phoneTabs", descKey: "settingsConfig.phoneTabsDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Session tabs on phones", fallbackDesc: "The strip of open sessions above the chat. Auto hide shows it while the keyboard is closed. Tablets and computers always show it.", scope: "UI" },
   { id: "tts-autoplay", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.ttsAutoplay", descKey: "settingsConfig.ttsAutoplayDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Auto-read assistant responses", fallbackDesc: "Automatically read aloud new assistant replies when completed.", scope: "UI" },
   { id: "tts-voice", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.ttsVoice", descKey: "settingsConfig.ttsVoiceDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Speech Voice", fallbackDesc: "Select the browser voice for text-to-speech reading.", scope: "UI" },
   { id: "provider-usage", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.providerUsage", descKey: "settingsConfig.providerUsageDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Provider usage limits", fallbackDesc: "Show provider usage in the sidebar, above Settings.", scope: "UI" },
@@ -1158,6 +1160,7 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
   const openModelRolesRef = useRef(false);
   const [submitBehavior, setSubmitBehavior] = useState<SubmitDuringRunBehavior>(() => getSubmitDuringRunBehavior());
   const [wordCompletion, setWordCompletion] = useState<WordCompletionMode>(() => getWordCompletionMode());
+  const phoneTabs = usePhoneTabsMode();
   const connectionDiagnostics = useConnectionDiagnosticsEnabled();
   const [cachingSessions, setCachingSessions] = useState(sessionCacheEnabled);
   const [clearCacheOpen, setClearCacheOpen] = useState(false);
@@ -1688,6 +1691,17 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
                       options={[
                         { value: "steer", label: t("settingsConfig.steerCurrentRun") },
                         { value: "queue", label: t("settingsConfig.queueFollowUp") },
+                      ]}
+                    />
+                  </NativeSetting>
+                  <NativeSetting searchId="phone-tabs" label={t("settingsConfig.phoneTabs")} description={t("settingsConfig.phoneTabsDesc")} scope="UI">
+                    <ThemedSelect
+                      style={nativeSelectStyle}
+                      value={phoneTabs}
+                      onChange={(nextValue) => setPhoneTabsMode(nextValue as PhoneTabsMode)}
+                      options={[
+                        { value: "auto", label: t("settingsConfig.phoneTabsAuto") },
+                        { value: "off", label: t("settingsConfig.phoneTabsOff") },
                       ]}
                     />
                   </NativeSetting>

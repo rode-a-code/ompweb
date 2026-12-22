@@ -19,7 +19,7 @@ import { notificationHistory, useUnreadNotificationCount } from "@/lib/notificat
 import { ConfirmDialog } from "./ui/field";
 import { ThemedSelect } from "./ui/primitives";
 import { ChatWindow } from "./ChatWindow";
-import { SessionTabs, type SessionTab } from "./SessionTabs";
+import { ResponsiveSessionTabs, type SessionTab } from "./SessionTabs";
 import { type Tab } from "./TabBar";
 import { type FileExplorerHandle } from "./FileExplorer";
 import type { RightPanelView } from "./RightPanel";
@@ -30,6 +30,7 @@ import { LanguageSwitcher } from "./LanguageSwitcher";
 import { CommandPaletteMount } from "./CommandPaletteMount";
 import { Check, ChevronDown, Command, Ellipsis, Folder, GitBranch, History, Menu, PanelLeft, PanelRight, Server, Terminal, Wand2, Zap } from "lucide-react";
 import { ThemeSwitcher } from "./ThemeSwitcher";
+import { FullscreenButton } from "./FullscreenButton";
 import { translate, useI18n } from "@/lib/i18n";
 import { formatApiError } from "@/lib/i18n/api-error";
 import { formatGenerationSpeed } from "@/lib/generation-speed";
@@ -2444,6 +2445,13 @@ export function AppShell({ appName }: { appName: string }) {
                 >
                   <Command size={16} strokeWidth={1.8} aria-hidden="true" />
                 </button>
+                <FullscreenButton
+                  onToggle={() => {
+                    if (!isMobile || !mobileToolsRef.current) return;
+                    mobileToolsRef.current.open = false;
+                    setActiveTopPanel(null);
+                  }}
+                />
             {showChat && !childId && (
               <>
                 <div className="shell-toolbar-divider" aria-hidden="true" />
@@ -2778,8 +2786,8 @@ export function AppShell({ appName }: { appName: string }) {
         {/* Chat content: flex column so the chat fills only the space left
             below SessionTabs (h-full pushed the composer off-screen). */}
         <div style={{ flex: 1, minHeight: 0, overflow: "hidden", position: "relative", display: "flex", flexDirection: "column" }}>
-          {!isMobile && openSessionTabs.length > 0 && (
-            <SessionTabs
+          {openSessionTabs.length > 0 && (
+            <ResponsiveSessionTabs
               tabs={openSessionTabs}
               selectedId={selectedSession?.id ?? null}
               onSelect={handleSelectSession}

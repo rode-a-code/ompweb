@@ -96,12 +96,30 @@ test("the aggregate session list negotiates gzip without changing the JSON or va
   assert.equal(unchanged.headers.get("vary"), headers.vary);
 });
 
-test("filtered sessions, transcripts, errors, event streams and files are not gzipped", async () => {
+test("the reads behind opening a session are compressed, zstd first, and a strong validator is weakened", async () => {
+  const json = JSON.stringify({ messages: "Hello · 世界 ".repeat(512) });
+  const headers = { etag: '"abc"', "content-type": "application/json" };
+  for (const pathname of ["/api/sessions/one", "/api/sessions/one/context?host=h", "/api/sessions/one/state"]) {
+    const zstd = finalize(pathname, new Response(json, { headers }), { "accept-encoding": "gzip, deflate, br, zstd" });
+    assert.equal(zstd.headers.get("content-encoding"), "zstd", pathname);
+    assert.equal(zstd.headers.get("etag"), 'W/"abc"');
+    assert.equal(new TextDecoder().decode(Bun.zstdDecompressSync(new Uint8Array(await zstd.arrayBuffer()))), json);
+    const gzip = finalize(pathname, new Response(json, { headers }), { "accept-encoding": "gzip, zstd;q=0" });
+    assert.equal(gzip.headers.get("content-encoding"), "gzip", pathname);
+    assert.equal(new TextDecoder().decode(Bun.gunzipSync(new Uint8Array(await gzip.arrayBuffer()))), json);
+  }
+  const plain = finalize("/api/sessions/one", new Response(json, { headers }));
+  assert.equal(plain.headers.get("etag"), '"abc"');
+  assert.equal(await plain.text(), json);
+});
+
+test("filtered sessions, searches, other API routes, errors, event streams and files are not compressed", async () => {
   const json = JSON.stringify({ text: "x".repeat(2048) });
   const headers = { "content-type": "application/json", etag: 'W/"abc"' };
   for (const [pathname, response] of [
     ["/api/sessions?id=one", Response.json(JSON.parse(json))],
-    ["/api/sessions/one", new Response(json, { headers })],
+    ["/api/sessions/search?q=x", new Response(json, { headers })],
+    ["/api/sessions/one/export", new Response(json, { headers })],
     ["/api/sessions", new Response(json, { headers, status: 500 })],
     ["/api/events", new Response(json, { headers: { "content-type": "text/event-stream" } })],
     ["/api/files/a.txt", new Response(json, { headers: { "content-type": "text/plain" } })],

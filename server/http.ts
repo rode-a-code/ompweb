@@ -24,21 +24,25 @@ const FILE_RESPONSE_HEADERS = {
 export const INDEX_CACHE = "private, no-cache, max-age=0, must-revalidate";
 const COMPRESSIBLE = /^(text\/(?!event-stream)|application\/(json|javascript|manifest\+json|xml)|image\/svg\+xml)/;
 
-/** Whether Accept-Encoding lists gzip with a q-value above 0 (RFC 9110: q=0 means not acceptable). */
-function acceptsGzip(header: string | null): boolean {
+/** The reads behind opening a session: the transcript, its context and the run state. */
+const SESSION_READ = /^\/api\/sessions\/(?!(?:search|archive|import)$)[^/]+(?:\/(?:context|state))?$/;
+
+/** The coding to answer with: zstd (several times faster than gzip for the same size), else gzip, else none.
+ * A q-value of 0 means "not acceptable" (RFC 9110). */
+function contentCoding(header: string | null): "zstd" | "gzip" | null {
+  const accepted = new Set<string>();
   for (const entry of header?.split(",") ?? []) {
     const [coding, ...params] = entry.split(";").map((part) => part.trim().toLowerCase());
-    if (coding !== "gzip") continue;
     const q = params.find((param) => param.startsWith("q="));
-    return q === undefined || Number(q.slice(2)) > 0;
+    if (q === undefined || Number(q.slice(2)) > 0) accepted.add(coding);
   }
-  return false;
+  return accepted.has("zstd") ? "zstd" : accepted.has("gzip") ? "gzip" : null;
 }
 
 /**
- * Security headers (overwriting the handler's), the index cache policy and gzip, on a fresh Response.
- * Only the aggregate session list opts into API compression with a weak ETag. Keep transcript reads
- * uncompressed: gzipping a 40 MB session cost ~1 s per request on loopback.
+ * Security headers (overwriting the handler's), the index cache policy and compression, on a fresh Response.
+ * Of the API only the aggregate session list (which opts in with a weak ETag) and the session reads are compressed.
+ * A transcript is most of the wait on a phone's connection.
  */
 export function finalizeResponse(request: Request, response: Response): Response {
   const { pathname } = new URL(request.url);
@@ -48,18 +52,23 @@ export function finalizeResponse(request: Request, response: Response): Response
   }
   if (pathname === "/" || pathname === "/login") headers.set("Cache-Control", INDEX_CACHE);
   let body = response.body;
+  const coding = contentCoding(request.headers.get("accept-encoding"));
   if (
     body
-    && (!pathname.startsWith("/api/") || (pathname === "/api/sessions" && headers.get("etag")?.startsWith("W/")))
-    && acceptsGzip(request.headers.get("accept-encoding"))
+    && coding
+    && (!pathname.startsWith("/api/") || SESSION_READ.test(pathname) || (pathname === "/api/sessions" && headers.get("etag")?.startsWith("W/")))
     && response.status === 200
     && !headers.has("content-encoding")
     && !headers.has("content-range")
     && COMPRESSIBLE.test(headers.get("content-type") ?? "")
   ) {
-    body = body.pipeThrough(new CompressionStream("gzip"));
+    // Bun's CompressionStream also does zstd; the DOM types do not list it.
+    body = body.pipeThrough(new CompressionStream(coding as CompressionFormat));
     headers.delete("content-length");
-    headers.set("content-encoding", "gzip");
+    headers.set("content-encoding", coding);
+    // The bytes differ from the ones a strong validator names.
+    const etag = headers.get("etag");
+    if (etag && !etag.startsWith("W/")) headers.set("etag", `W/${etag}`);
     if (!/accept-encoding|\*/i.test(headers.get("vary") ?? "")) headers.append("vary", "accept-encoding");
   }
   return new Response(body, { status: response.status, statusText: response.statusText, headers });

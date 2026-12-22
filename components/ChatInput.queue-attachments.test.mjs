@@ -110,30 +110,29 @@ function assertQueuedWithAttachments(call, text) {
 }
 
 test("Enter during a run queues a follow-up with the attached image and text file, then clears them", async () => {
+  localStorage.setItem("omp-web:submit-during-run", "queue");
   const user = userEvent.setup();
   const calls = await renderRunningWithAttachments();
   await user.type(screen.getByRole("textbox"), "look at this");
   await user.keyboard("{Enter}");
   await waitFor(() => assert.equal(calls.length, 1));
-  // Queueing is the default submit-during-run behavior: it is what survives a
-  // `!!` shell command owning the session (see lib/rpc-manager.ts).
-  assert.equal(calls[0].name, "onFollowUp", "the default submit-during-run behavior queues");
+  assert.equal(calls[0].name, "onFollowUp", "a stored Queue choice still queues");
   assertQueuedWithAttachments(calls[0], "look at this");
   await waitFor(() => assert.equal(getDraft(KEY), null));
 });
 
-test("a stored Steer preference still steers Enter during a run", async () => {
-  localStorage.setItem("omp-web:submit-during-run", "steer");
+test("Enter during a run steers when nothing was chosen", async () => {
   const user = userEvent.setup();
   const calls = await renderRunningWithAttachments();
   await user.type(screen.getByRole("textbox"), "look at this");
   await user.keyboard("{Enter}");
   await waitFor(() => assert.equal(calls.length, 1));
-  assert.equal(calls[0].name, "onSteer", "an explicit stored choice stays a steer");
+  assert.equal(calls[0].name, "onSteer");
   assertQueuedWithAttachments(calls[0], "look at this");
 });
 
 test("attachments alone turn Stop into Queue, which queues them as a follow-up", async () => {
+  localStorage.setItem("omp-web:submit-during-run", "queue");
   const calls = await renderRunningWithAttachments();
   fireEvent.click(screen.getByRole("button", { name: /queue/i }));
   await waitFor(() => assert.equal(calls.length, 1));
@@ -158,6 +157,7 @@ test("a stored Steer preference turns the primary button into Steer, which steer
 test("a queued web slash command is expanded and keeps the attachments", async () => {
   const { expandWebSlashCommand } = await import("@/lib/web-slash-commands");
   window.HTMLElement.prototype.scrollIntoView = () => {};
+  localStorage.setItem("omp-web:submit-during-run", "queue");
   const user = userEvent.setup();
   const calls = await renderRunningWithAttachments();
   await user.type(screen.getByRole("textbox"), "/goal ship it");
@@ -169,6 +169,7 @@ test("a queued web slash command is expanded and keeps the attachments", async (
 });
 
 test("a queued message stays in the composer until the outbox has it, and stays whole when refused", async () => {
+  localStorage.setItem("omp-web:submit-during-run", "queue");
   let refuse;
   const calls = await renderRunningWithAttachments({ queued: new Promise((resolve) => { refuse = () => resolve(false); }) });
   fireEvent.click(screen.getByRole("button", { name: /queue/i }));
@@ -182,6 +183,7 @@ test("a queued message stays in the composer until the outbox has it, and stays 
 });
 
 test("a queued message is not cleared once stored if the composer changed meanwhile", async () => {
+  localStorage.setItem("omp-web:submit-during-run", "queue");
   let store;
   const calls = await renderRunningWithAttachments({ queued: new Promise((resolve) => { store = () => resolve(true); }) });
   fireEvent.click(screen.getByRole("button", { name: /queue/i }));
@@ -192,6 +194,7 @@ test("a queued message is not cleared once stored if the composer changed meanwh
 });
 
 test("an outbox commit after unmount cannot clear a remounted composer's new text or attachments", async () => {
+  localStorage.setItem("omp-web:submit-during-run", "queue");
   let store;
   const calls = await renderRunningWithAttachments({ queued: new Promise((resolve) => { store = () => resolve(true); }) });
   fireEvent.click(screen.getByRole("button", { name: /queue/i }));
@@ -665,6 +668,7 @@ function installPendingDictation({ holdUpload = false, holdClaim = false, after 
 for (const isStreaming of [false, true]) {
   for (const edit of ["unchanged", "newer text", "equal-text retype"]) {
     test(`automatic dictated ${isStreaming ? "queue" : "send"} ${edit === "unchanged" ? "clears after durable acceptance" : `preserves ${edit} through delayed acceptance`}`, async () => {
+      localStorage.setItem("omp-web:submit-during-run", "queue");
       const dictation = installPendingDictation({ after: isStreaming ? "followup" : "send" });
       const user = userEvent.setup();
       let accept;

@@ -5,6 +5,9 @@ import { X } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import type { SessionInfo } from "@/lib/types";
 import { useSessionList } from "@/hooks/useSessionList";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { useSoftKeyboardOpen } from "@/hooks/useSoftKeyboardOpen";
+import { isPhoneScreen, usePhoneTabsMode } from "@/lib/phone-tabs-pref";
 
 /** One open session tab: the session id plus its host (sessions on different hosts can share ids). */
 export interface SessionTab {
@@ -22,6 +25,15 @@ function sessionTitle(session: SessionInfo, untitled: string): string {
   const first = session.firstMessage?.trim();
   if (first && first !== "(no messages)") return first;
   return untitled;
+}
+
+/** The strip as the shell places it: always on tablets and computers; on phones as the setting says. */
+export function ResponsiveSessionTabs(props: Parameters<typeof SessionTabs>[0]) {
+  const phone = isPhoneScreen(useIsMobile());
+  const mode = usePhoneTabsMode();
+  const { open: keyboardOpen } = useSoftKeyboardOpen();
+  if (phone && (mode === "off" || keyboardOpen)) return null;
+  return <SessionTabs {...props} />;
 }
 
 /**

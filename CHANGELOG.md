@@ -6,6 +6,16 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ## [Unreleased]
 
+## [v0.9.0-rode.4] - 2026-12-22
+
+### Added
+- **Fullscreen.** A button in the top bar (on a phone, in its ⋯ menu) puts ompweb in fullscreen, without the browser's address bar; the same button leaves it. Not shown where the browser cannot do it (iPhone).
+- **Session tabs on phones.** The tabs of open sessions show while the keyboard is closed. Settings → General → "Session tabs on phones" turns them off. Tabs are per browser, so a phone shows the sessions opened on that phone.
+
+### Changed
+- **Sessions open faster on a slow connection.** Their content is now sent compressed, to about a quarter of the size; before, it went out as it was.
+- **A message sent while the agent works now steers it by default**, instead of waiting as a follow-up. A choice already made under Settings → General → "Message during active run" is kept.
+
 ## [v0.9.0-rode.3] - 2026-12-22
 
 ### Changed

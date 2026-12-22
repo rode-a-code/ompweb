@@ -8,17 +8,14 @@ export type SubmitDuringRunBehavior = "steer" | "queue";
 const SUBMIT_DURING_RUN_KEY = "omp-web:submit-during-run";
 
 /** The default, applied when nothing was ever stored under the key. */
-export const DEFAULT_SUBMIT_DURING_RUN_BEHAVIOR: SubmitDuringRunBehavior = "queue";
+export const DEFAULT_SUBMIT_DURING_RUN_BEHAVIOR: SubmitDuringRunBehavior = "steer";
 
 /**
- * How a composer submit during a run is delivered. Defaults to `queue`:
- * queuing stays resilient while a `!!` shell command owns the session, where a
- * live steer/prompt frame would collide with the running bash command instead
- * of joining the next turn.
+ * How a composer submit during a run is delivered. Defaults to `steer`, which
+ * reaches the agent while it works. While a `!!` shell command owns the session
+ * the server queues a steer as a follow-up, so nothing is lost there.
  *
- * Only an explicitly stored choice overrides that default — the option was
- * never written unless the user picked one, so an absent key simply yields
- * "queue" and no stored value needs rewriting.
+ * Only an explicitly stored choice overrides the default.
  */
 export function getSubmitDuringRunBehavior(): SubmitDuringRunBehavior {
   if (typeof window === "undefined") return DEFAULT_SUBMIT_DURING_RUN_BEHAVIOR;
