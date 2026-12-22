@@ -308,6 +308,39 @@ test("the keyboard cap applies to every attached method with a text field", () =
   }
 });
 
+test("on touch, focusing a text box counts the keyboard even when the browser resizes nothing", () => {
+  // Some mobile browsers raise the keyboard without any resize we can see.
+  const restoreTouch = stubMedia({ coarse: true });
+  const restore = stubVisualViewport(window.innerHeight);
+  try {
+    renderAttached();
+    const panel = screen.getByRole("dialog");
+    assert.equal(panel.style.maxHeight, "min(420px, 60dvh)");
+    fireEvent.focus(screen.getByRole("group", { name: /Pick a color/ }).querySelector("textarea"));
+    assert.equal(panel.style.maxHeight, `${window.innerHeight - 12}px`);
+  } finally {
+    restore();
+    restoreTouch();
+  }
+});
+
+test("collapsing the keyboard never takes focus from a field outside the panel", () => {
+  const restoreTouch = stubMedia({ coarse: true });
+  const viewport = stubResizableViewport();
+  const composer = document.body.appendChild(document.createElement("textarea"));
+  try {
+    renderAttached();
+    act(() => composer.focus());
+    viewport.resize(Math.round(viewport.full * 0.5));
+    viewport.resize(viewport.full);
+    assert.ok(document.activeElement === composer, "only the panel's own text box is released");
+  } finally {
+    composer.remove();
+    viewport.restore();
+    restoreTouch();
+  }
+});
+
 test("on touch, focusing an option or button keeps the panel's height", () => {
   const restoreMedia = stubMedia({ coarse: true });
   try {

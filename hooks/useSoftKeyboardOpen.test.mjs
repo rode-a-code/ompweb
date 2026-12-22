@@ -10,7 +10,9 @@ const {
   isKeyboardEntry,
   readSoftKeyboardOpen,
   softKeyboardCap,
+  subscribeSoftKeyboardCollapse,
   subscribeSoftKeyboardOpen,
+  useSoftKeyboardCollapse,
   useSoftKeyboardOpen,
 } = await import("./useSoftKeyboardOpen.ts");
 const { stubDesktop, stubMedia, stubPhone, stubViewport } = await import("../tests/mobile-viewport.mjs");
@@ -51,11 +53,12 @@ const blur = (element) => act(() => element.blur());
 // ---- softKeyboardCap -----------------------------------------------------------
 
 test("softKeyboardCap carves the textarea cap out of what the chrome leaves", () => {
-  assert.equal(softKeyboardCap(400), 110);
+  // 400 tall: 43 top bar + 150 transcript + 106 composer chrome leave 101; four fifths of it.
+  assert.equal(softKeyboardCap(400), 80);
+  assert.equal(softKeyboardCap(500), 160);
+  assert.equal(softKeyboardCap(548), 199);
+  assert.equal(softKeyboardCap(549), 200);
   assert.equal(softKeyboardCap(780), 200);
-  assert.equal(softKeyboardCap(600), 200);
-  assert.equal(softKeyboardCap(550), 200);
-  assert.equal(softKeyboardCap(549), 199);
   assert.equal(softKeyboardCap(300), 72, "a very short window keeps three lines of room");
   assert.equal(softKeyboardCap(0), 72);
   assert.equal(softKeyboardCap(Number.NaN), 200);
@@ -135,7 +138,7 @@ test("touch + a focused textarea + a shrunken viewport is an open keyboard; blur
   viewport.resize(400);
   assert.deepEqual(hook.result.current, { open: true, enabled: true });
   assert.equal(readSoftKeyboardOpen(), true);
-  assert.equal(capVar(), "110px", "the composer textarea gets its cap while the keyboard is up");
+  assert.equal(capVar(), "80px", "the composer textarea gets its cap while the keyboard is up");
 
   blur(box);
   assert.equal(hook.result.current.open, false);
@@ -203,17 +206,18 @@ test("moving focus straight from one field to another never reads as a blur", ()
   }
 });
 
-test("a collapsed keyboard closes the state and releases the focused field", () => {
+test("a collapsed keyboard closes the state but never takes focus from the field", () => {
   const viewport = phone();
   const hook = mount();
   const box = field();
   focus(box);
   viewport.resize(400);
   assert.equal(hook.result.current.open, true);
-  // Back button / swipe: the field keeps focus, and a tap would raise the keyboard again for a moment.
+  // Back button / swipe: the field keeps focus. Releasing it is the caller's call
+  // (see useSoftKeyboardCollapse): the composer must keep its caret.
   viewport.resize(800);
   assert.equal(hook.result.current.open, false);
-  assert.notEqual(document.activeElement, box);
+  assert.equal(document.activeElement, box);
   assert.equal(capVar(), "");
 });
 
@@ -224,10 +228,10 @@ test("a keyboard laid over the page (no layout resize) is detected on the visual
   focus(box);
   viewport.resize(400, { layout: false });
   assert.equal(hook.result.current.open, true);
-  assert.equal(capVar(), "110px", "the cap follows the visible area");
+  assert.equal(capVar(), "80px", "the cap follows the visible area");
   viewport.resize(800, { layout: false });
   assert.equal(hook.result.current.open, false);
-  assert.notEqual(document.activeElement, box);
+  assert.equal(document.activeElement, box);
 });
 
 test("an overlaid keyboard shows on a fine-pointer device as well, but never caps a desktop composer", () => {
@@ -251,10 +255,10 @@ test("rotation with the keyboard up is not a collapse; the later collapse still 
   assert.equal(hook.result.current.open, true);
   assert.equal(document.activeElement, box, "rotation must not take the field away");
   assert.equal(capVar(), "72px");
-  // Back button in landscape: the visible area grows by the keyboard.
-  viewport.resize(360);
+  // Back button in landscape: the visible area grows by the keyboard (past the short-window line too).
+  viewport.resize(450);
   assert.equal(hook.result.current.open, false);
-  assert.notEqual(document.activeElement, box);
+  assert.equal(document.activeElement, box);
 });
 
 test("the cap is recomputed while the keyboard stays up", () => {
@@ -262,9 +266,9 @@ test("the cap is recomputed while the keyboard stays up", () => {
   mount();
   focus(field());
   viewport.resize(500);
-  assert.equal(capVar(), "170px");
+  assert.equal(capVar(), "160px");
   viewport.resize(400);
-  assert.equal(capVar(), "110px");
+  assert.equal(capVar(), "80px");
   viewport.resize(300);
   assert.equal(capVar(), "72px");
 });
@@ -321,6 +325,115 @@ test("a slow poll notices a keyboard that raised no resize event", async () => {
   assert.equal(hook.result.current.open, true);
 });
 
+test("a touch window already short when a field gets focus reads as typing, with no shrink seen", () => {
+  // QA-style: the page loaded at 400 tall, or the resize came before the first focus.
+  phone({ height: 400 });
+  const hook = mount();
+  assert.equal(hook.result.current.open, false, "no field has focus yet");
+  focus(field());
+  assert.equal(hook.result.current.open, true);
+  assert.equal(capVar(), "80px");
+});
+
+test("the short-window rule needs touch, a typing field and a window under 440px", () => {
+  const viewport = phone({ height: 440 });
+  const hook = mount();
+  focus(field());
+  assert.equal(hook.result.current.open, false, "440 is not short");
+  viewport.resize(439);
+  assert.equal(hook.result.current.open, true);
+  focus(field("button"));
+  assert.equal(hook.result.current.open, false, "a button raises no keyboard");
+});
+
+test("a short desktop window is not a keyboard", () => {
+  desktop({ height: 400 });
+  const hook = mount();
+  const box = field();
+  focus(box);
+  fireEvent.pointerDown(box, { pointerType: "mouse" });
+  assert.deepEqual(hook.result.current, { open: false, enabled: false });
+});
+
+// ---- collapse ------------------------------------------------------------------
+
+test("a collapse subscriber hears each real collapse once, with the field still focused", () => {
+  const viewport = phone();
+  const heard = [];
+  cleanups.push(subscribeSoftKeyboardCollapse(() => heard.push(document.activeElement)));
+  const box = field();
+  focus(box);
+  viewport.resize(400);
+  assert.deepEqual(heard, [], "opening is not a collapse");
+  viewport.resize(800);
+  assert.deepEqual(heard, [box], "told after the fact; the tracker took no focus itself");
+  viewport.resize(800);
+  assert.equal(heard.length, 1, "a collapse already seen is not heard twice");
+});
+
+test("rotating with the keyboard up is no collapse for a collapse subscriber either", () => {
+  const viewport = phone({ height: 780, width: 360 });
+  let heard = 0;
+  cleanups.push(subscribeSoftKeyboardCollapse(() => { heard += 1; }));
+  focus(field());
+  viewport.resize(400);
+  viewport.resize(200, { width: 780 });
+  assert.equal(heard, 0);
+  viewport.resize(360);
+  assert.equal(heard, 1);
+});
+
+test("a desktop window resizing never reports a collapse", () => {
+  const viewport = desktop();
+  let heard = 0;
+  cleanups.push(subscribeSoftKeyboardCollapse(() => { heard += 1; }));
+  const box = field();
+  focus(box);
+  fireEvent.pointerDown(box, { pointerType: "mouse" });
+  viewport.resize(400);
+  viewport.resize(800);
+  assert.equal(heard, 0);
+});
+
+test("a collapse listener may release focus without confusing the shared state", () => {
+  const viewport = phone();
+  const hook = mount();
+  const box = field();
+  focus(box);
+  viewport.resize(400);
+  cleanups.push(subscribeSoftKeyboardCollapse(() => document.activeElement?.blur()));
+  viewport.resize(800);
+  assert.notEqual(document.activeElement, box);
+  assert.deepEqual(hook.result.current, { open: false, enabled: true });
+});
+
+test("useSoftKeyboardCollapse calls its latest callback while active, and tracking ends with it", () => {
+  const viewport = phone();
+  const calls = [];
+  const hook = renderHook(
+    ({ tag, active }) => useSoftKeyboardCollapse(() => calls.push(tag), active),
+    { initialProps: { tag: "a", active: true } },
+  );
+  focus(field());
+  const collapse = () => { viewport.resize(400); viewport.resize(800); };
+  viewport.resize(400);
+  hook.rerender({ tag: "b", active: true });
+  viewport.resize(800);
+  assert.deepEqual(calls, ["b"]);
+
+  hook.rerender({ tag: "c", active: false });
+  collapse();
+  assert.deepEqual(calls, ["b"], "inactive hears nothing");
+  hook.rerender({ tag: "d", active: true });
+  collapse();
+  assert.deepEqual(calls, ["b", "d"]);
+
+  hook.unmount();
+  viewport.resize(400);
+  assert.equal(capVar(), "", "nothing tracks once the only subscriber is gone");
+  assert.equal(readSoftKeyboardOpen(), false);
+});
+
 // ---- subscription lifecycle ----------------------------------------------------
 
 test("the last unsubscribe stops tracking and clears the cap", () => {
@@ -329,10 +442,10 @@ test("the last unsubscribe stops tracking and clears the cap", () => {
   const second = mount();
   focus(field());
   viewport.resize(400);
-  assert.equal(capVar(), "110px");
+  assert.equal(capVar(), "80px");
 
   hook.unmount();
-  assert.equal(capVar(), "110px", "another subscriber is still tracking");
+  assert.equal(capVar(), "80px", "another subscriber is still tracking");
   second.unmount();
   assert.equal(capVar(), "");
   assert.equal(readSoftKeyboardOpen(), false);

@@ -7,6 +7,7 @@ const { act, cleanup, fireEvent, render, screen, within } = await import("@testi
 
 const { ChatInput } = await import("./ChatInput.tsx");
 const { stubDesktop, stubPhone } = await import("../tests/mobile-viewport.mjs");
+const { COMPOSER_TEXTAREA_MAX_DEFAULT } = await import("../hooks/useSoftKeyboardOpen.ts");
 const css = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
 
 const cleanups = [];
@@ -96,11 +97,43 @@ test("a phone's primary action is an icon with its label kept for screen readers
   assert.equal(stop.querySelector(".sr-only")?.textContent, "Stop");
 });
 
-test("a phone caps the textarea through the keyboard variable, falling back to 200px", () => {
+test("a phone caps the textarea through the keyboard variable, with a height-aware fallback", () => {
   const phone = stubPhone();
   cleanups.push(() => phone.restore());
   const { view } = renderComposer();
-  assert.equal(view.container.querySelector("textarea").style.maxHeight, "var(--composer-textarea-max, 200px)");
+  assert.equal(
+    view.container.querySelector("textarea").style.maxHeight,
+    `var(--composer-textarea-max, ${COMPOSER_TEXTAREA_MAX_DEFAULT})`,
+  );
+});
+
+test("a phone trims the composer's padding while the keyboard is up, and restores it after", () => {
+  const phone = stubPhone();
+  cleanups.push(() => phone.restore());
+  const { view, toolbar } = renderComposer();
+  const shell = view.container.querySelector(".chat-input-shell");
+  assert.equal(shell.style.padding, "12px 12px 10px");
+  assert.equal(toolbar.style.marginTop, "8px");
+
+  const textarea = view.container.querySelector("textarea");
+  act(() => textarea.focus());
+  phone.resize(400);
+  assert.equal(shell.style.padding, "8px 10px 6px");
+  assert.equal(toolbar.style.marginTop, "4px");
+  assert.equal(toolbar.style.paddingTop, "4px");
+
+  act(() => textarea.blur());
+  assert.equal(shell.style.padding, "12px 12px 10px");
+  assert.equal(toolbar.style.marginTop, "8px");
+});
+
+test("a desktop composer never trims its padding, even with a keyboard laid over the window", () => {
+  const desktop = stubDesktop();
+  cleanups.push(() => desktop.restore());
+  const { view } = renderComposer();
+  act(() => view.container.querySelector("textarea").focus());
+  desktop.resize(400, { layout: false });
+  assert.equal(view.container.querySelector(".chat-input-shell").style.padding, "12px 12px 10px");
 });
 
 // ---- desktop -------------------------------------------------------------------

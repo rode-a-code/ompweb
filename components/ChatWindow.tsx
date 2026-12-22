@@ -15,7 +15,7 @@ import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import { ExtensionDialog } from "./ExtensionDialog";
 import { SubagentTranscript } from "./SubagentTranscript";
 import { ChatMinimap, useMessageRefs } from "./ChatMinimap";
-import { ComposerPanels, useComposerCardVisibility } from "./ComposerPanels";
+import { ComposerPanels, transcriptMinHeight, useComposerCardVisibility } from "./ComposerPanels";
 import { CacheStatusBanner } from "./CacheStatusBanner";
 import { BtwHistoryDialog, type BtwPanelProps } from "./BtwPanel";
 import OmpWebLogo from "./OmpWebLogo";
@@ -1301,7 +1301,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
       {/* clip, not just hidden: scrollIntoView (scroll to bottom, search jumps) also
           scrolls a hidden-overflow box, which shifted the transcript up and left a blank
           band above the composer. The class stays as the fallback where clip is unknown. */}
-      <div className="relative flex flex-1 overflow-hidden" style={{ minHeight: isMobile ? "min(160px, 30dvh)" : 0, overflow: "clip" }}>
+      <div className="relative flex flex-1 overflow-hidden" style={{ minHeight: transcriptMinHeight(isMobile, Boolean(extensionDialog)), overflow: "clip" }}>
         <div
           style={{
             position: "absolute",

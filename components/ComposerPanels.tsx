@@ -366,6 +366,22 @@ export function useComposerCardVisibility(todoPhases: TodoPhase[], subagents: Su
   return { ...composerCardVisibility(todoPhases, subagents, { isMobile, keyboardOpen }), isMobile };
 }
 
+// What the transcript keeps on a phone: 160 px, but never more than 30% of the
+// visible height (120 px at the 400 px a keyboard leaves), so the floor can
+// never push the composer itself out of a short window.
+const MOBILE_TRANSCRIPT_FLOOR = "min(160px, 30dvh)";
+
+/**
+ * `min-height` of the transcript above the composer. Desktop sets none. A
+ * phone keeps a floor so a tall composer or card stack cannot squeeze the
+ * transcript away, except while an extension request is attached to the
+ * composer: that panel (an agent's question, #236) scrolls inside the same box
+ * and its Cancel / Submit footer must stay reachable, so it gets the room.
+ */
+export function transcriptMinHeight(isMobile: boolean, requestAttached: boolean): string | number {
+  return isMobile && !requestAttached ? MOBILE_TRANSCRIPT_FLOOR : 0;
+}
+
 /** Session panels attached to the composer: the active side question (`/btw`),
  * live todo plan + running subagent roster. Each is independently collapsible
  * via its header row (`chevron`); todo/subagents start collapsed (headers
