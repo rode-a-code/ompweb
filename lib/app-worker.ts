@@ -3,8 +3,9 @@
  * one registration, made at app start (components/AppWorker.tsx) and shared with lib/event-stream.ts and
  * lib/notification-client.ts.
  *
- * A new worker version installs and waits. It is applied only when the user clicks Reload in the update toast
- * (applyAppUpdate): that tab posts SKIP_WAITING and reloads once the new worker controls it. Nothing reloads on its own.
+ * A new worker version installs and waits, unless no earlier version cached anything yet (then it takes over at once,
+ * see public/sw.js). A waiting one is applied only when the user clicks Reload in the update toast (applyAppUpdate): that
+ * tab posts SKIP_WAITING and reloads once the new worker controls it. Nothing reloads on its own.
  */
 
 /** How often a tab that becomes visible asks the browser to compare /sw.js with the installed worker. */
@@ -26,18 +27,34 @@ function publish(worker: ServiceWorker | null): void {
 }
 
 /**
- * Follows the registration's waiting slot. A waiting worker is an update only while another one is active: the first
- * install also passes through "waiting" for an instant, and must not be offered as a new version.
+ * Follows the registration's waiting slot. A waiting worker is an update only while another one is active (the first
+ * install also passes through "waiting" for an instant) and only when it does not take over by itself.
  */
 function watch(registration: ServiceWorkerRegistration): void {
   const observed = new Set<ServiceWorker>();
+  const offerIfUpdate = async (candidate: ServiceWorker) => {
+    // The check public/sw.js makes at install: a worker that finds no shell cache from an earlier version (the first
+    // caching version, or an upgrade from the push-only worker) skips waiting by itself. That is an install finishing,
+    // not an update to offer. Without a Cache API there is nothing to be updated either.
+    let cachedBefore = false;
+    try {
+      cachedBefore = (await caches.keys()).some((name) => name.startsWith("ompweb-shell-"));
+    } catch {
+      // No Cache API: nothing was cached, nothing to update.
+    }
+    if (!cachedBefore) return;
+    // The slot may have moved on while the cache was read: a worker that skipped waiting is already active.
+    if (registration.active && registration.waiting === candidate) publish(candidate);
+  };
   const refresh = () => {
     for (const worker of [registration.installing, registration.waiting]) {
       if (!worker || observed.has(worker)) continue;
       observed.add(worker);
       worker.addEventListener("statechange", refresh);
     }
-    publish(registration.active ? registration.waiting ?? null : null);
+    const candidate = registration.active ? registration.waiting ?? null : null;
+    if (!candidate) publish(null);
+    else if (candidate !== waiting) void offerIfUpdate(candidate);
   };
   registration.addEventListener("updatefound", refresh);
   refresh();

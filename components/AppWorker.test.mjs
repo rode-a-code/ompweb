@@ -26,6 +26,7 @@ function fakeWorker(state) {
 }
 
 let reloads;
+let cacheNames;
 let registers;
 let serviceWorker;
 
@@ -65,6 +66,8 @@ before(() => {
 
 beforeEach(() => {
   reloads = 0;
+  cacheNames = ["ompweb-shell-0a1b2c3d4e5f"];
+  Object.defineProperty(globalThis, "caches", { configurable: true, value: { keys: async () => cacheNames } });
   localStorage.clear();
   resetAppWorkerForTests();
   resetPwaInstallForTests();
@@ -83,6 +86,7 @@ afterEach(() => {
   if (previousSecure) Object.defineProperty(window, "isSecureContext", previousSecure);
   else delete window.isSecureContext;
   delete globalThis.location;
+  delete globalThis.caches;
   delete window.matchMedia;
 });
 
@@ -225,6 +229,93 @@ test("inside the installed app there is no install offer", async () => {
   offerInstall();
   await settle();
   assert.equal(card(), null);
+});
+
+test("a worker that takes over by itself (it found nothing cached) is no update: no toast, no reload", async () => {
+  cacheNames = [];
+  const registration = installWorker();
+  await mount();
+  const next = fakeWorker("installing");
+  registration.installing = next;
+  await act(async () => { registration.dispatchEvent(new Event("updatefound")); });
+  registration.installing = null;
+  registration.waiting = next;
+  await act(async () => { next.become("installed"); });
+  assert.equal(card(), null);
+  registration.waiting = null;
+  registration.active = next;
+  await act(async () => {
+    next.become("activating");
+    next.become("activated");
+    serviceWorker.dispatchEvent(new Event("controllerchange"));
+  });
+  assert.equal(card(), null);
+  assert.equal(reloads, 0, "the page keeps running; the new worker serves its next load");
+  assert.deepEqual(next.posted, []);
+});
+
+/** A phone: the matchMedia stub useIsMobile reads. */
+const onPhone = () => {
+  window.matchMedia = (query) => ({ matches: query === "(max-width: 640px)", addEventListener() {}, removeEventListener() {} });
+};
+const actions = () => [...document.querySelectorAll(".toast-card button:not(.toast-close-button)")].map((candidate) => candidate.textContent);
+
+test("on a phone the update offer is one row: the title with Reload beside it, and the close button is Not now", async () => {
+  onPhone();
+  const waiting = fakeWorker("installed");
+  installWorker({ waiting });
+  await mount();
+  assert.equal(shown(), true);
+  assert.deepEqual(actions(), ["Reload"]);
+  assert.match(card().textContent, /A new version is ready/);
+  assert.equal(card().querySelector(".display-serif button").textContent, "Reload", "the action is in the title row, not on a row of its own");
+  await act(async () => { card().querySelector(".toast-close-button").click(); });
+  assert.equal(shown(), false);
+  assert.deepEqual(waiting.posted, [], "closing it is Not now");
+  assert.equal(reloads, 0);
+});
+
+test("on a phone, Reload still waits for the new worker to take over", async () => {
+  onPhone();
+  const waiting = fakeWorker("installed");
+  installWorker({ waiting });
+  await mount();
+  await press("Reload");
+  assert.deepEqual(waiting.posted, [{ type: "SKIP_WAITING" }]);
+  assert.equal(reloads, 0);
+  await act(async () => { serviceWorker.dispatchEvent(new Event("controllerchange")); });
+  assert.equal(reloads, 1);
+});
+
+test("on a phone the install offer is one row too, without its explanation, and closing it is still for good", async () => {
+  onPhone();
+  await mount();
+  offerInstall();
+  await settle();
+  assert.equal(shown(), true);
+  assert.deepEqual(actions(), ["Install"]);
+  assert.match(card().textContent, /Install app/);
+  assert.doesNotMatch(card().textContent, /open it like an app/);
+  await act(async () => { card().querySelector(".toast-close-button").click(); });
+  assert.notEqual(localStorage.getItem(INSTALL_DISMISSED_KEY), null);
+});
+
+test("turning the phone does not bring a closed offer back", async () => {
+  const listeners = new Set();
+  let phone = false;
+  window.matchMedia = (query) => ({
+    get matches() { return phone && query === "(max-width: 640px)"; },
+    addEventListener: (_type, listener) => listeners.add(listener),
+    removeEventListener: (_type, listener) => listeners.delete(listener),
+  });
+  const waiting = fakeWorker("installed");
+  installWorker({ waiting });
+  await mount();
+  assert.deepEqual(actions(), ["Reload", "Not now"], "wide screens keep both answers");
+  await press("Not now");
+  phone = true;
+  await act(async () => { listeners.forEach((listener) => listener()); });
+  assert.equal(shown(), false);
 });
 
 test("the offers are the only UI: AppWorker renders nothing itself", async () => {
