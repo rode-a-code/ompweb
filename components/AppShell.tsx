@@ -2741,7 +2741,7 @@ export function AppShell({ appName }: { appName: string }) {
         {/* Chat content: flex column so the chat fills only the space left
             below SessionTabs (h-full pushed the composer off-screen). */}
         <div style={{ flex: 1, minHeight: 0, overflow: "hidden", position: "relative", display: "flex", flexDirection: "column" }}>
-          {openSessionTabs.length > 0 && (
+          {!isMobile && openSessionTabs.length > 0 && (
             <SessionTabs
               tabs={openSessionTabs}
               selectedId={selectedSession?.id ?? null}
