@@ -74,6 +74,13 @@ export async function register(): Promise<void> {
     })();
   }
 
+  try {
+    const { startOmpAutoUpdate } = await import("@/lib/hosts/omp-auto-update");
+    startOmpAutoUpdate();
+  } catch (error) {
+    console.warn(`[omp-web] omp auto update not started: ${error instanceof Error ? error.message : String(error)}`);
+  }
+
   // Each host daemon deletes sent uploads after the configured number of days: tell it the setting whenever it links.
   try {
     const { startUploadRetentionSync } = await import("@/lib/hosts/upload-retention-sync");

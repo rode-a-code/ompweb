@@ -7,7 +7,7 @@ import { checkNpmUpdate, detectInstallMethod } from "../npm-update";
 import { getOmpVersion } from "../omp/omp-cli";
 import { installOmpRunner, latestOmpRunnerRelease } from "../omp/runner-fetch";
 import { createChildProcessEnvironment } from "../project-command-env";
-import { isUpdateDisabled } from "../update-policy";
+import { isOmpUpdateDisabled, isUpdateDisabled } from "../update-policy";
 import { isNewerVersion } from "../version-compare";
 import { releaseRepo } from "../release-repo";
 import { assertUpgradeProcessControl, inspectUpgradeProcess, launchDetachedUpgrade, type UpgradeProcess } from "../upgrade-process";
@@ -297,7 +297,7 @@ export function getOmpUpdateOperation(): HostUpdateOperation | null {
 
 /** Why an omp update cannot start now: the disable switch, another omp install, or an ompweb update (any live claim or unsettled operation that is not `ownClaim`). */
 function ompUpdateBlocker(ownClaim?: string): HostUpdateBlocker | null {
-  if (isUpdateDisabled()) return { code: "updates_disabled", message: "Updates are disabled by OMP_WEB_DISABLE_AUTOUPDATE", forceable: false };
+  if (isOmpUpdateDisabled()) return { code: "updates_disabled", message: "Updates are disabled by OMP_WEB_DISABLE_AUTOUPDATE", forceable: false };
   const claim = liveClaim();
   if (getOmpUpdateOperation()?.state === "running" || (claim?.target === "omp" && claim.id !== ownClaim)) return { code: "omp_install_active", message: "An omp update is already installing on this host", forceable: false };
   if (getHostUpdateOperation()?.state === "running" || (claim && claim.id !== ownClaim)) return { code: "ompweb_update_active", message: "An ompweb update is active on this host; update omp once it has settled", forceable: false };

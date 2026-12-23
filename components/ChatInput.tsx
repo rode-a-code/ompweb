@@ -4001,7 +4001,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                     style={{
                       position: isMobile ? "fixed" : "absolute",
                       ...(isMobile
-                        ? { top: "calc(52px + env(safe-area-inset-top))", left: 8, right: 8 }
+                        ? { top: "calc(52px + var(--safe-top))", left: 8, right: 8 }
                         : { bottom: "calc(100% + 8px)", right: 0, width: 360, maxWidth: "min(360px, calc(100vw - 32px))" }),
                       background: "var(--bg-panel)",
                       border: "1px solid var(--border)",
@@ -4009,7 +4009,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                       boxShadow: "var(--shadow-pop)",
                       zIndex: 60,
                       padding: 12,
-                      maxHeight: isMobile ? "calc(100dvh - 68px - env(safe-area-inset-top))" : contextMaxHeight,
+                      maxHeight: isMobile ? "calc(100dvh - 68px - var(--safe-top))" : contextMaxHeight,
                       overflowY: "auto",
                     }}
                   >

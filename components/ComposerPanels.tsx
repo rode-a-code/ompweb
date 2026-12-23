@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  Activity, Bot, Check, ChevronDown, Copy,
+  Activity, Bot, Check, ChevronDown, ChevronsDown, Copy,
   CircleDollarSign, Clock3, Cpu, Gauge, GitBranch, Network, RefreshCw,
   UserRound, Wrench, type LucideIcon,
 } from "lucide-react";
@@ -389,7 +389,7 @@ export function transcriptMinHeight(isMobile: boolean, requestAttached: boolean)
  * expanded. Rendered pinned above the chat input. At phone width finished
  * cards are dropped, both are dropped while the keyboard is up, and expanded
  * bodies are capped lower (see `composerCardVisibility`). */
-export function ComposerPanels({ todoPhases, subagents, onSelectSubagent, btw = null, defaultExpanded = false, liveStatus = null }: {
+export function ComposerPanels({ todoPhases, subagents, onSelectSubagent, btw = null, defaultExpanded = false, liveStatus = null, onMinimize }: {
   todoPhases: TodoPhase[];
   subagents: SubagentInfo[];
   onSelectSubagent: (subagent: SubagentInfo) => void;
@@ -402,30 +402,56 @@ export function ComposerPanels({ todoPhases, subagents, onSelectSubagent, btw = 
    * row; when neither exists the caller keeps the standalone bar so the
    * status is never hidden. */
   liveStatus?: string | null;
+  /** Hides the composer. The button sits beside the lowest card's header, so
+   * it needs no row of its own; with no card the caller places it. */
+  onMinimize?: () => void;
 }) {
+  const { t } = useI18n();
   const [todoCollapsed, setTodoCollapsed] = useState(() => loadCollapsed(TODO_COLLAPSED_STORAGE_KEY, defaultExpanded));
   const cards = useComposerCardVisibility(todoPhases, subagents);
   if (!cards.todo && !cards.subagents && !btw) return null;
   const bodyMaxHeight = cards.isMobile ? MOBILE_CARD_BODY_MAX_HEIGHT : undefined;
+  // The wrapper is there for every card, so a card keeps its state when the button moves to the other one.
+  const beside = (lowest: boolean, card: ReactNode) => (
+    <div style={{ display: "flex", alignItems: "flex-start", gap: 4 }}>
+      <div style={{ flex: 1, minWidth: 0 }}>{card}</div>
+      {lowest && onMinimize && (
+        <button
+          type="button"
+          onClick={onMinimize}
+          title={t("chatWindow.minimizeComposer")}
+          aria-label={t("chatWindow.minimizeComposer")}
+          className="ui-focus-ring composer-minimize flex shrink-0 cursor-pointer items-center justify-center text-text-dim hover:bg-bg-hover hover:text-text-muted"
+          style={{ width: 32, height: 34, padding: 0, background: "none", border: "none", borderRadius: "var(--radius-control)" }}
+        >
+          <ChevronsDown size={14} strokeWidth={1.8} aria-hidden="true" />
+        </button>
+      )}
+    </div>
+  );
   return (
     <div style={{ display: "grid", gap: 6, marginBottom: 8 }}>
       {btw && <BtwPanel key={btw.record.id} {...btw} />}
-      <TodoList
-        phases={cards.todo ? todoPhases : []}
-        liveStatus={cards.todo ? liveStatus : null}
-        collapsible
-        defaultExpanded={defaultExpanded}
-        collapsed={todoCollapsed}
-        onCollapsedChange={(collapsed) => { saveCollapsed(TODO_COLLAPSED_STORAGE_KEY, collapsed); setTodoCollapsed(collapsed); }}
-        bodyMaxHeight={bodyMaxHeight}
-      />
-      <SubagentsPanel
-        subagents={cards.subagents ? subagents : []}
-        onSelectSubagent={onSelectSubagent}
-        defaultExpanded={defaultExpanded}
-        liveStatus={cards.todo ? null : liveStatus}
-        bodyMaxHeight={bodyMaxHeight}
-      />
+      {cards.todo && beside(!cards.subagents, (
+        <TodoList
+          phases={todoPhases}
+          liveStatus={liveStatus}
+          collapsible
+          defaultExpanded={defaultExpanded}
+          collapsed={todoCollapsed}
+          onCollapsedChange={(collapsed) => { saveCollapsed(TODO_COLLAPSED_STORAGE_KEY, collapsed); setTodoCollapsed(collapsed); }}
+          bodyMaxHeight={bodyMaxHeight}
+        />
+      ))}
+      {cards.subagents && beside(true, (
+        <SubagentsPanel
+          subagents={subagents}
+          onSelectSubagent={onSelectSubagent}
+          defaultExpanded={defaultExpanded}
+          liveStatus={cards.todo ? null : liveStatus}
+          bodyMaxHeight={bodyMaxHeight}
+        />
+      ))}
     </div>
   );
 }

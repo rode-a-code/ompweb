@@ -4,6 +4,7 @@ import { ToggleSwitch } from "@/components/ui/ToggleSwitch";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useTransition, cloneElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { getSubmitDuringRunBehavior, getWordCompletionMode, setSubmitDuringRunBehavior, setWordCompletionMode, type SubmitDuringRunBehavior, type WordCompletionMode } from "@/lib/composer-prefs";
+import { setCameraAreaMode, useCameraAreaMode, type CameraAreaMode } from "@/lib/camera-area-pref";
 import { setPhoneTabsMode, usePhoneTabsMode, type PhoneTabsMode } from "@/lib/phone-tabs-pref";
 import dynamic from "@/lib/dynamic";
 import { ArrowDown, ArrowLeft, ArrowUp, Copy, Download, RefreshCw, RotateCcw, Search, Monitor, Play, Square, Trash2, X } from "lucide-react";
@@ -157,6 +158,7 @@ const SETTING_INDEX: SettingIndexEntry[] = [
   { id: "open-url-automatically", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.openUrlAutomatically", descKey: "settingsConfig.openUrlAutomaticallyDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Open agent links without asking", fallbackDesc: "Links the agent opens from the session you are viewing open in a new tab right away. Links from other sessions always ask first. Your browser may still block pop-ups.", scope: "UI" },
   { id: "scope-native-select-all", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.scopeNativeSelectAll", descKey: "settingsConfig.scopeNativeSelectAllDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Scope native Select All (experimental)", fallbackDesc: "Limit whole-page selections from browser or touch menus to the active message, chat, or file. May also narrow deliberate whole-page selections. Turn off if selection handles or menus misbehave. Keyboard shortcuts are unaffected.", scope: "UI" },
   { id: "phone-tabs", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.phoneTabs", descKey: "settingsConfig.phoneTabsDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Session tabs on phones", fallbackDesc: "The strip of open sessions above the chat. Auto hide shows it while the keyboard is closed. Tablets and computers always show it.", scope: "UI" },
+  { id: "camera-area", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.cameraArea", descKey: "settingsConfig.cameraAreaDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Camera area in fullscreen", fallbackDesc: "Whether the top bar moves up beside the front camera in fullscreen. The camera may then cover part of the session title.", scope: "UI" },
   { id: "tts-autoplay", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.ttsAutoplay", descKey: "settingsConfig.ttsAutoplayDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Auto-read assistant responses", fallbackDesc: "Automatically read aloud new assistant replies when completed.", scope: "UI" },
   { id: "tts-voice", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.ttsVoice", descKey: "settingsConfig.ttsVoiceDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Speech Voice", fallbackDesc: "Select the browser voice for text-to-speech reading.", scope: "UI" },
   { id: "provider-usage", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.providerUsage", descKey: "settingsConfig.providerUsageDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Provider usage limits", fallbackDesc: "Show provider usage in the sidebar, above Settings.", scope: "UI" },
@@ -223,6 +225,7 @@ const SETTING_INDEX: SettingIndexEntry[] = [
   { id: "github-actions-dispatch", tab: "system", sectionKey: "settingsConfig.systemUpdates", labelKey: "settingsConfig.githubActionsDispatch", descKey: "settingsConfig.githubActionsDispatchDesc", fallbackSection: "System", fallbackLabel: "Dispatch workflows", fallbackDesc: "Choose whether agents may start GitHub Actions workflows." },
   { id: "github-actions-cancel", tab: "system", sectionKey: "settingsConfig.systemUpdates", labelKey: "settingsConfig.githubActionsCancel", descKey: "settingsConfig.githubActionsCancelDesc", fallbackSection: "System", fallbackLabel: "Cancel workflow runs", fallbackDesc: "Choose whether agents may cancel running GitHub Actions workflows." },
   { id: "github-actions-rerun", tab: "system", sectionKey: "settingsConfig.systemUpdates", labelKey: "settingsConfig.githubActionsRerun", descKey: "settingsConfig.githubActionsRerunDesc", fallbackSection: "System", fallbackLabel: "Rerun workflow runs", fallbackDesc: "Choose whether agents may rerun GitHub Actions workflow runs." },
+  { id: "omp-auto-update", tab: "system", sectionKey: "settingsConfig.systemUpdates", labelKey: "settingsConfig.ompAutoUpdate", descKey: "settingsConfig.ompAutoUpdateDesc", fallbackSection: "System", fallbackLabel: "Update omp automatically", fallbackDesc: "Install a newer ompweb omp build on every host as soon as one is published. Running sessions keep theirs; new sessions use the new one. Your terminal's omp is not touched." },
   { id: "upload-retention", tab: "system", sectionKey: "settingsConfig.systemUpdates", labelKey: "settingsConfig.uploadRetention", descKey: "settingsConfig.uploadRetentionDesc", fallbackSection: "System", fallbackLabel: "Delete sent uploads after", fallbackDesc: "Files attached As file are deleted from each session's local://uploads folder on every host, archived sessions included, once they are this old. Never keeps them for ever." },
   { id: "agent-env", tab: "system", sectionKey: "settingsConfig.systemUpdates", labelKey: "settingsConfig.agentEnv", descKey: "settingsConfig.agentEnvDesc", fallbackSection: "System", fallbackLabel: "Agent environment variables", fallbackDesc: "Extra environment variables passed to the omp process, one KEY=VALUE per line. Applied to sessions started after saving.", scope: "UI" },
   { id: "windows-service-autostart", tab: "system", sectionKey: "settingsConfig.windowsServiceTitle", labelKey: "settingsConfig.windowsServiceAutostart", descKey: "settingsConfig.windowsServiceAutostartDesc", fallbackSection: "Windows Background Service & System Tray", fallbackLabel: "Start with Windows", fallbackDesc: "Launch background service quietly in system tray when logging into Windows.", scope: "UI" },
@@ -378,7 +381,7 @@ function AgentToolsSetting() {
   );
 }
 
-function UnaskedSetting({ name, searchId }: { name: "agentMessagesUnasked" | "githubWritesUnasked"; searchId: string }) {
+function UnaskedSetting({ name, searchId }: { name: "agentMessagesUnasked" | "githubWritesUnasked" | "ompAutoUpdate"; searchId: string }) {
   const { t } = useI18n();
   // null until loaded, and after a failed load: showing "off" there could hide writes the server allows.
   const [enabled, setEnabled] = useState<boolean | null>(null);
@@ -1161,6 +1164,7 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
   const [submitBehavior, setSubmitBehavior] = useState<SubmitDuringRunBehavior>(() => getSubmitDuringRunBehavior());
   const [wordCompletion, setWordCompletion] = useState<WordCompletionMode>(() => getWordCompletionMode());
   const phoneTabs = usePhoneTabsMode();
+  const cameraArea = useCameraAreaMode();
   const connectionDiagnostics = useConnectionDiagnosticsEnabled();
   const [cachingSessions, setCachingSessions] = useState(sessionCacheEnabled);
   const [clearCacheOpen, setClearCacheOpen] = useState(false);
@@ -1705,6 +1709,17 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
                       ]}
                     />
                   </NativeSetting>
+                  <NativeSetting searchId="camera-area" label={t("settingsConfig.cameraArea")} description={t("settingsConfig.cameraAreaDesc")} scope="UI">
+                    <ThemedSelect
+                      style={nativeSelectStyle}
+                      value={cameraArea}
+                      onChange={(nextValue) => setCameraAreaMode(nextValue as CameraAreaMode)}
+                      options={[
+                        { value: "avoid", label: t("settingsConfig.cameraAreaAvoid") },
+                        { value: "use", label: t("settingsConfig.cameraAreaUse") },
+                      ]}
+                    />
+                  </NativeSetting>
                   <NativeSetting searchId="word-completion" label={t("settingsConfig.wordCompletion")} description={t("settingsConfig.wordCompletionDesc")} scope="UI">
                     <ThemedSelect
                       style={nativeSelectStyle}
@@ -2173,6 +2188,8 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
                 <GithubActionsPermissionsSetting />
 
                 <UploadRetentionSetting />
+
+                <UnaskedSetting name="ompAutoUpdate" searchId="omp-auto-update" />
 
                 <AgentEnvSetting cluster={cluster} />
 

@@ -442,7 +442,8 @@ test("a saved transcript shows an 'updating' pill and holds the composer until t
   assert.equal(within(view.container).queryByText(translate("chatWindow.loadingSession")), null, "no loading screen");
   const pill = view.container.querySelector('[data-cache-state="cached"]');
   assert.ok(pill, "the pill is mounted");
-  assert.equal(pill.textContent, translate("sessionCache.updating"));
+  assert.ok(pill.textContent.startsWith(translate("sessionCache.updating")), pill.textContent);
+  assert.match(pill.textContent, /Waiting for the server… \d+ s/, "the pill says which stage the load is at");
   await typeAndSubmit(view, "typed too early");
   assert.deepEqual(postedMessages(), [], "nothing is sent from a transcript the server has not confirmed");
   assert.equal(world.posted.some((message) => message.op === "outbox_add"), false);

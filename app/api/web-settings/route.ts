@@ -3,6 +3,7 @@ import { BROWSER_TRANSPORTS } from "@/lib/event-stream-protocol";
 import { syncInterruptibleSessions } from "@/lib/rpc-manager";
 import { parseAgentEnvText, sanitizeAgentEnvValues, type AgentEnvParseResult } from "@/lib/omp/agent-env";
 import { pushUploadRetention } from "@/lib/hosts/upload-retention-sync";
+import { updateOmpOnHosts } from "@/lib/hosts/omp-auto-update";
 import { browserTransportState, loadWebServerSettings, readWebServerSettingsFromDisk, saveWebServerSettings, type GithubActionsOperation, type GithubActionsPermission, type WebServerSettings } from "@/lib/web-settings";
 import { isRecord } from "@/lib/type-guards";
 import { isUploadRetentionDays } from "@/lib/upload-limits";
@@ -111,6 +112,13 @@ export async function PUT(req: Request) {
     patch.uploadRetentionDays = payload.uploadRetentionDays;
   }
 
+  if (payload.ompAutoUpdate !== undefined) {
+    if (typeof payload.ompAutoUpdate !== "boolean") {
+      return Response.json({ error: "ompAutoUpdate must be a boolean", code: "invalid_settings" }, { status: 400 });
+    }
+    patch.ompAutoUpdate = payload.ompAutoUpdate;
+  }
+
   if (payload.agentEnv !== undefined) {
     // Either raw KEY=VALUE text (what the settings textarea holds) or a record.
     let parsed: AgentEnvParseResult;
@@ -144,5 +152,7 @@ export async function PUT(req: Request) {
   if (JSON.stringify(transport) !== previousTransport) broadcastBrowserTransport(transport);
   // Every host daemon deletes sent uploads by this value: the ones linked now are told at once, the others when they link.
   if (settings.uploadRetentionDays !== previousRetention) pushUploadRetention(settings.uploadRetentionDays);
+  // Turned on: do not make the user wait for the next timed check.
+  if (patch.ompAutoUpdate) void updateOmpOnHosts();
   return Response.json({ ...settings, agentEnv: sanitizeAgentEnvValues(settings.agentEnv).values });
 }

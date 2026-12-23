@@ -1,8 +1,12 @@
 #!/usr/bin/env node
 "use strict";
 
-// This fork releases from GitHub, not npm: keep the npm-based updater off unless OMP_WEB_DISABLE_AUTOUPDATE is set.
-process.env.OMP_WEB_DISABLE_AUTOUPDATE ??= "1";
+// This fork releases from GitHub, not npm: keep the npm-based updater off unless OMP_WEB_DISABLE_AUTOUPDATE is set. omp's
+// own updates stay on under this default (lib/update-policy.ts).
+if (process.env.OMP_WEB_DISABLE_AUTOUPDATE === undefined) {
+  process.env.OMP_WEB_DISABLE_AUTOUPDATE = "1";
+  process.env.OMP_WEB_ALLOW_OMP_UPDATE ??= "1";
+}
 
 // `ompweb host`: link this machine to a main omp-web so sessions can run here (lib/hosts/host-cli.ts).
 //   ompweb host login --url <url>   reads the host token from stdin

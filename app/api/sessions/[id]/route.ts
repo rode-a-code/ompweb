@@ -150,7 +150,8 @@ export async function GET(
       ...(context ? { context } : {}),
       ...(agent ? { agent } : {}),
     }));
-    return withServerTiming(new Response(bodyJson, { headers: { "Content-Type": "application/json" } }), timing);
+    // X-Body-Bytes: the answer goes out compressed, so the loading screen gets its full size from here.
+    return withServerTiming(new Response(bodyJson, { headers: { "Content-Type": "application/json", "X-Body-Bytes": String(Buffer.byteLength(bodyJson)) } }), timing);
   } catch (error) {
     return sessionsErrorResponse(error);
   }

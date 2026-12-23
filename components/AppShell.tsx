@@ -2394,7 +2394,7 @@ export function AppShell({ appName }: { appName: string }) {
           borderBottom: "1px solid var(--border)",
           minHeight: "var(--shell-topbar-height)",
           background: "var(--bg-panel)",
-          padding: isMobile ? "env(safe-area-inset-top, 0px) max(4px, env(safe-area-inset-right, 0px)) 0 max(4px, env(safe-area-inset-left, 0px))" : "0 8px",
+          padding: isMobile ? "var(--safe-top) max(4px, env(safe-area-inset-right, 0px)) 0 max(4px, env(safe-area-inset-left, 0px))" : "0 8px",
           gap: "0 8px",
           minWidth: 0,
         }}>

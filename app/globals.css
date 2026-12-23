@@ -158,6 +158,10 @@
   line-gap-override: 0.00%;
   size-adjust: 117.91%;
 }
+/* The top inset every bar pads by. In fullscreen the camera-area setting can give the strip back. */
+:root { --safe-top: env(safe-area-inset-top, 0px); }
+:root[data-camera-area="use"]:fullscreen { --safe-top: 0px; }
+
 :root {
   --font-geist: "Geist Variable", "Geist Fallback";
   --font-jb-mono: "JetBrains Mono Variable", "JetBrains Mono Fallback";
@@ -3026,9 +3030,9 @@ html.dark .dropdown-surface :is(select, option) {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  min-height: calc(48px + env(safe-area-inset-top, 0px));
+  min-height: calc(48px + var(--safe-top));
   height: auto;
-  padding: env(safe-area-inset-top, 0px) 20px 0;
+  padding: var(--safe-top) 20px 0;
   border-bottom: 1px solid var(--border);
   background: var(--bg-panel);
   flex-shrink: 0;
@@ -3483,7 +3487,7 @@ button.provider-grid-card:hover {
     padding: 16px 18px max(32px, env(safe-area-inset-bottom, 0px));
   }
   .settings-header {
-    padding: env(safe-area-inset-top, 0px) 12px 0;
+    padding: var(--safe-top) 12px 0;
   }
   .settings-nav,
   .settings-nav-horizontal {
@@ -3864,7 +3868,7 @@ html[data-touch-targets="accessible"] .right-panel-toolbar {
     --tab-height: 44px;
   }
   html:root .shell-toolbar-btn.right-panel-close-button {
-    padding-top: env(safe-area-inset-top, 0px) !important;
+    padding-top: var(--safe-top) !important;
     border-bottom: 1px solid var(--border);
   }
   .shell-toolbar-divider {
@@ -3933,13 +3937,13 @@ html[data-touch-targets="accessible"] .right-panel-toolbar {
 
 @media (max-width: 640px) {
   :root {
-    --shell-topbar-height: calc(44px + env(safe-area-inset-top, 0px));
+    --shell-topbar-height: calc(44px + var(--safe-top));
   }
   .shell-topbar {
     --topbar-side: max(96px, calc(92px + env(safe-area-inset-right, 0px)));
   }
   .shell-topbar-center {
-    top: env(safe-area-inset-top, 0px);
+    top: var(--safe-top);
   }
   .shell-topbar-center .shell-topbar-breadcrumb {
     visibility: visible;
@@ -4093,6 +4097,8 @@ html[data-touch-targets="accessible"] .right-panel-toolbar {
   align-items: center;
   gap: 7px;
   width: auto;
+  /* A summary longer than a phone is wide wraps instead of widening the transcript. */
+  max-width: 100%;
   min-height: 22px;
   padding: 2px 0;
   margin: 0;
@@ -4128,9 +4134,7 @@ html[data-touch-targets="accessible"] .right-panel-toolbar {
 
 .process-details-label {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 /* Terminal-like operation timeline: one quiet row per tool/thinking block. */
 .activity-row {
@@ -4665,7 +4669,7 @@ html[data-touch-targets="accessible"] .right-panel-toolbar {
     right: 0;
     height: 100%;
     /* Full-screen drawer: safe-area padding (the list adds its own bottom). */
-    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
+    padding: var(--safe-top) env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
     transition: transform var(--dur-slow) var(--ease-out-warm);
   }
   .sidebar-container.sidebar-open {
@@ -4690,7 +4694,7 @@ html[data-touch-targets="accessible"] .right-panel-toolbar {
     transition: transform var(--dur-slow) var(--ease-out-warm), visibility 0s;
   }
   .right-panel-toolbar {
-    padding-top: env(safe-area-inset-top, 0px);
+    padding-top: var(--safe-top);
     min-height: var(--shell-topbar-height) !important;
   }
   .right-panel-container.right-panel-open {

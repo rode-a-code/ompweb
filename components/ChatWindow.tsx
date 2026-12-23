@@ -2,7 +2,7 @@
 import { sendAgentCommand } from "@/lib/agent-client";
 import { registerAbortHandler } from "@/hooks/useKeyboardShortcuts";
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
-import { ArrowDown, ChevronDown, ChevronUp, Paperclip, Square } from "lucide-react";
+import { ArrowDown, ChevronsDown, ChevronUp, Paperclip, Square } from "lucide-react";
 import type { AgentMessage, AssistantMessage, SessionInfo, SessionTreeNode, ToolResultMessage, UiCustomFrame } from "@/lib/types";
 import { translate, useI18n } from "@/lib/i18n";
 import { collectToolResults, isGroupAnchor, planTranscriptRows, type TranscriptRow } from "@/lib/chat-transcript-plan";
@@ -17,6 +17,7 @@ import { SubagentTranscript } from "./SubagentTranscript";
 import { ChatMinimap, useMessageRefs } from "./ChatMinimap";
 import { ComposerPanels, transcriptMinHeight, useComposerCardVisibility } from "./ComposerPanels";
 import { CacheStatusBanner } from "./CacheStatusBanner";
+import { SessionLoadProgressText } from "./SessionLoadProgressText";
 import { BtwHistoryDialog, type BtwPanelProps } from "./BtwPanel";
 import OmpWebLogo from "./OmpWebLogo";
 import { CHAT_COLUMN_MAX_WIDTH, MINIMAP_WIDTH } from "@/lib/chat-layout";
@@ -1179,7 +1180,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
   );
 
   if (loading) {
-    return shell(childView ? null : <WorkspaceState kind="loading" title={t("chatWindow.loadingSession")} />);
+    return shell(childView ? null : <WorkspaceState kind="loading" title={t("chatWindow.loadingSession")} detail={<SessionLoadProgressText />} />);
   }
 
   if (error && heldMessages.length === 0 && !(currentHostStatus && !isLinkUp(currentHostStatus))) {
@@ -1466,8 +1467,9 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
           panels block below scrolls and the input stays reachable instead of
           being clipped off the bottom. */}
       <div className="relative" style={{ display: composerMinimized ? "none" : "flex", flexDirection: "column", minHeight: 0 }}>
-        {/* Minimize chevron above the composer area (not while the phone keyboard is up) */}
-        {!softKeyboardOpen && (
+        {/* Minimize chevron above the composer area (not while the phone keyboard is up). */}
+        {/* With a Tasks or Subagents card it sits beside that card instead (ComposerPanels). */}
+        {!softKeyboardOpen && !hasStatusHostRow && (
           <div style={{ padding: `0 ${CHAT_COLUMN_PADDING}px`, flexShrink: 0 }}>
             <div style={{ maxWidth: CHAT_COLUMN_MAX_WIDTH, margin: "0 auto", display: "flex", justifyContent: "center" }}>
               <button
@@ -1487,7 +1489,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
                 onMouseEnter={(e) => { e.currentTarget.style.color = "var(--text-muted)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
                 onMouseLeave={(e) => { e.currentTarget.style.color = "var(--text-dim)"; e.currentTarget.style.background = "none"; }}
               >
-                <ChevronDown size={14} strokeWidth={1.8} />
+                <ChevronsDown size={14} strokeWidth={1.8} />
               </button>
             </div>
           </div>
@@ -1516,6 +1518,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
               onSelectSubagent={openSubagent}
               btw={btwPanel}
               liveStatus={composerStatusText}
+              onMinimize={softKeyboardOpen ? undefined : handleMinimize}
             />
             <ExtensionWidgets widgets={belowEditorWidgets} />
           </div>

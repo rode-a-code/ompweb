@@ -1,6 +1,7 @@
 "use client";
 
 import { useI18n } from "@/lib/i18n";
+import { SessionLoadProgressText } from "./SessionLoadProgressText";
 import type { SessionCacheState } from "@/hooks/useAgentSession";
 
 interface CacheStatusBannerProps {
@@ -27,7 +28,7 @@ export function CacheStatusBanner({ state, cachedAt, onRetry, inset, compact = f
     return (
       <div role="status" data-cache-state="cached" style={{ ...wrapper, color: "var(--text-muted)" }}>
         <span style={{ display: "inline-block", padding: compact ? "1px 8px" : "2px 8px", border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "var(--bg-subtle)" }}>
-          {t("sessionCache.updating")}
+          {t("sessionCache.updating")}<SessionLoadProgressText separator=" · " />
         </span>
       </div>
     );

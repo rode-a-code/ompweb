@@ -694,7 +694,7 @@ test("upload continuity: an uploaded file reaches held outbox intent after a rea
   assert.deepEqual(world.outbox[0].uploadProofs, { [id]: "accepted-completion-proof" }, "a new hook lifetime cannot strip the held intent");
 });
 
-for (const [preference, mode] of [["steer", "steer"], ["followup", "followUp"]]) {
+for (const [preference, mode] of [["steer", "steer"], ["queue", "followUp"]]) {
   test(`upload continuity: real composer ${mode} preserves completed proof in held intent`, async (t) => {
     resetWorld();
     const { setDraft, getDraft, clearDraft } = await import("@/lib/draft-store");
@@ -9626,3 +9626,20 @@ test("an update does not pull a reader to the bottom after they opened a tool ca
   assert.equal(followed, 0);
 });
 
+test("a model list request lost to a dropped connection shows no error and is asked again", async () => {
+  resetWorld();
+  const sid = "models-dropped";
+  primeSession(sid, [userMsg("u0", "hi")]);
+  let lost = false;
+  world.respond = (method, url) => {
+    if (lost || !url.startsWith("/api/models")) return undefined;
+    lost = true;
+    return Promise.reject(new TypeError("Failed to fetch"));
+  };
+  const view = await mountSession(sid);
+  assert.equal(view.latest.modelError, null);
+  world.models = { models: {}, modelList: [{ id: "m", name: "M", provider: "p" }], defaultModel: null };
+  await act(async () => { window.dispatchEvent(new window.Event("online")); });
+  await settle();
+  assert.deepEqual(view.latest.modelList.map((model) => model.id), ["m"]);
+});

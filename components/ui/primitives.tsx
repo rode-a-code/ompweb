@@ -108,7 +108,7 @@ export function DialogContent({ children, className, style, ariaLabel }: {
           boxShadow: "var(--shadow-modal)",
           padding: 20,
           maxWidth: "min(92vw, 560px)",
-          maxHeight: "calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom))",
+          maxHeight: "calc(100dvh - 24px - var(--safe-top) - env(safe-area-inset-bottom))",
           overflow: "auto",
           ...style,
         }}

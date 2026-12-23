@@ -1071,14 +1071,15 @@ function wake(reason: string): void {
   }
   const justDialed = link.ws !== null && !link.welcomed && now - link.dialedAt < WAKE_REDIAL_GAP_MS;
   if (justDialed || (link.ws === null && link.reconnectTimer === undefined)) return;
-  if (reason === "online" || reason === "network" || (reason === "visible" && link.reconnectTimer !== undefined)) {
+  if (reason === "online" || (reason !== "hidden" && link.reconnectTimer !== undefined) || (reason === "network" && !link.welcomed)) {
     redial(0, reason);
-  } else if (reason === "visible" && link.welcomed) {
-    // The server answers a clock ping at once: no frame within VISIBLE_PROBE_MS means the socket died while hidden.
+  } else if ((reason === "visible" || reason === "network") && link.welcomed) {
+    // Phones report a `network` change whenever their speed estimate moves, so a working socket is only probed.
+    // The server answers a clock ping at once: no frame within VISIBLE_PROBE_MS means the socket is dead.
     const ws = link.ws;
     clockPing();
     setTimeout(() => {
-      if (link.ws === ws && link.lastFrameAt < now) redial(0, "visible");
+      if (link.ws === ws && link.lastFrameAt < now) redial(0, reason);
     }, VISIBLE_PROBE_MS);
   }
 }

@@ -49,6 +49,7 @@ import { isRecord } from "@/lib/type-guards";
 import { subscribeSessionsChanged } from "@/lib/session-change-bus";
 import { dropCachedContext, getCachedContext, handlePasswordRequired, scheduleCachedContext } from "@/lib/session-cache";
 import { markLoad, startSessionLoad } from "@/lib/load-timing-client";
+import { trackSessionLoad } from "@/lib/session-load-progress";
 import { EVENT_STREAM_CLOSED, EVENT_STREAM_OPEN, addToOutbox, dropFromOutbox, newOutboxId, openEventStream, reconcileOutbox, subscribeOutbox, type EventStream, type LocalOutboxEntry } from "@/lib/event-stream";
 import { createSessionCatchUp, type SessionCatchUp, type SessionLiveFields } from "./useAgentSession-sync";
 import type { SessionLiveSnapshot } from "@/lib/session-sync";
@@ -510,6 +511,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [modelList, setModelList] = useState<ModelEntry[]>([]);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelError, setModelError] = useState<string | null>(null);
+  /** Model-list requests in a row that never reached ompweb. */
+  const [modelsMissed, setModelsMissed] = useState(0);
   const [liveModelMeta, setLiveModelMeta] = useState<ThinkingModelMeta | null>(null);
   const [modelThinkingLevels, setModelThinkingLevels] = useState<Record<string, string[]>>({});
   const [modelThinkingLevelMaps, setModelThinkingLevelMaps] = useState<Record<string, Record<string, string | null>>>({});
@@ -1344,6 +1347,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     const loadTimer = showLoading ? setTimeout(() => {
       if (cachedViewRef.current) loadAbort.abort(new DOMException("Session load timed out", "TimeoutError"));
     }, cachedLoadTimeoutRef.current) : undefined;
+    const progress = showLoading ? trackSessionLoad() : null;
     try {
       if (showLoading) {
         // A saved view stays on screen, read-only, while the server answers; only an empty screen shows the loading state.
@@ -1351,7 +1355,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         else setLoading(true);
       }
       const params = new URLSearchParams({ deferThinking: "1", deferMedia: "1" });
-      const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}?${params}`, showLoading ? { signal: loadAbort.signal } : undefined);
+      let res = await fetch(`/api/sessions/${encodeURIComponent(sid)}?${params}`, showLoading ? { signal: loadAbort.signal } : undefined);
       if (!hookAliveRef.current || sessionIdRef.current !== sid || contextRequestSeqRef.current !== requestSeq || promptRunIdRef.current !== requestRun) return null;
       // The proxy answers a signed-out browser's API call with this 401: what this device saved goes before the login page loads.
       if (res.status === 401 && await handlePasswordRequired(res)) return null;
@@ -1375,6 +1379,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         return null;
       }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (progress) res = progress.response(res);
       const d = await res.json() as SessionData;
       if (!hookAliveRef.current || contextRequestSeqRef.current !== requestSeq || promptRunIdRef.current !== requestRun) return null;
       if (sessionIdRef.current !== sid) return null;
@@ -1486,6 +1491,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       return null;
     } finally {
       clearTimeout(loadTimer);
+      progress?.done();
       if (showLoading && !messagesLoaded) setLoading(false);
       // Ensure the flag is cleared even if the pre-state early-return path was taken
       if (showLoading && includeState && !messagesLoaded) initialHydrationPendingRef.current = false;
@@ -4612,7 +4618,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     try {
       const modelCwd = remoteWorkspace ? "" : newSessionCwd ?? session?.cwd ?? "";
       const modelsUrl = modelCwd ? `/api/models?cwd=${encodeURIComponent(modelCwd)}` : "/api/models";
-      const res = await fetch(modelsUrl, { cache: "no-store", ...(signal ? { signal } : {}) });
+      const res = await fetch(modelsUrl, { cache: "no-store", ...(signal ? { signal } : {}) }).catch(() => null);
+      // A dropped connection, or a restarting server behind its proxy, says nothing about the models: ask again.
+      if (!res || res.status === 502 || res.status === 503 || res.status === 504) {
+        if (!signal?.aborted) setModelsMissed((missed) => missed + 1);
+        return;
+      }
+      setModelsMissed(0);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const d = await res.json() as ModelsResponse;
       setModelNames(d.models);
@@ -5308,6 +5320,19 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     });
     return () => controller.abort();
   }, [loadModels, modelsRefreshKey]);
+
+  useEffect(() => {
+    if (modelsMissed === 0) return;
+    const controller = new AbortController();
+    const retry = () => void loadModels(controller.signal);
+    const timer = setTimeout(retry, Math.min(2000 * 2 ** (modelsMissed - 1), 30_000));
+    window.addEventListener("online", retry);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      window.removeEventListener("online", retry);
+    };
+  }, [loadModels, modelsMissed]);
 
   // Compact error auto-dismiss
   useEffect(() => {

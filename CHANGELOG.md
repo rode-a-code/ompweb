@@ -6,6 +6,21 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ## [Unreleased]
 
+## [v0.9.0-rode.5] - 2026-12-23
+
+### Changed
+- **The hide-the-input arrow no longer takes a row of its own** when a Tasks or Subagents card is shown: it sits beside that card.
+
+### Added
+- **Update omp automatically** (Settings → System): installs a newer ompweb omp build on every host as it is published, without interrupting running sessions. Off by default. "Update omp" itself works again in this fork: the default that keeps the npm updater off no longer blocks it.
+- **Camera area in fullscreen** (Settings → General): the top bar can move up beside the phone's front camera. Off by default.
+- **What a loading session is waiting for.** The loading screen, and the "Cached – updating…" note, show whether ompweb is still waiting for the server or downloading, with the seconds passed, the size received and how long the server worked on it.
+
+### Fixed
+- **Sideways scrolling in the chat on phones.** The "Completed N steps…" line could be wider than the screen; it now wraps to a second row.
+- **Needless reconnects on phones.** A phone reports a "network change" whenever its speed estimate moves, and ompweb dropped a working connection each time. It now checks the connection first and only reconnects if it does not answer.
+- **"Model error: Failed to fetch" that stayed.** When the model list could not be fetched because the connection dropped or ompweb was restarting, the red banner stayed even after everything worked again. No banner now; the list is simply asked for again.
+
 ## [v0.9.0-rode.4] - 2026-12-22
 
 ### Added

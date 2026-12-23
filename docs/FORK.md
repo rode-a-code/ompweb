@@ -18,7 +18,7 @@ npm install -g https://github.com/rode-a-code/ompweb/raw/releases/ompweb.tgz
 
 Run the same command to update, then restart ompweb. The branch holds one commit with the newest package, `ompweb.tgz.sha256` and a README naming the version.
 
-Both launchers set `OMP_WEB_DISABLE_AUTOUPDATE=1` unless it is already set. That turns off the in-app updater and everything gated by it: omp updates, linked-host updates, host recovery and upgrade plans. Set `OMP_WEB_DISABLE_AUTOUPDATE=0` to turn it back on.
+Both launchers set `OMP_WEB_DISABLE_AUTOUPDATE=1` unless it is already set. That turns off the ompweb updater and what is gated by it: linked-host ompweb updates, host recovery and upgrade plans. Under this default "Update omp" (and "Update omp automatically") stays on, because omp builds do not come from npm; the launchers mark it with `OMP_WEB_ALLOW_OMP_UPDATE=1`. Setting `OMP_WEB_DISABLE_AUTOUPDATE=1` yourself turns both off; `=0` turns everything back on.
 
 ## Releasing
 

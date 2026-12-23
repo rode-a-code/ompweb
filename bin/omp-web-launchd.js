@@ -152,6 +152,7 @@ function install(pkgArg) {
     OMP_WEB_HOSTNAME: hostname,
     OMP_WEB_NO_OPEN: noOpen,
     ...(disableAutoUpdate ? { OMP_WEB_DISABLE_AUTOUPDATE: disableAutoUpdate } : {}),
+    ...(process.env.OMP_WEB_ALLOW_OMP_UPDATE ? { OMP_WEB_ALLOW_OMP_UPDATE: process.env.OMP_WEB_ALLOW_OMP_UPDATE } : {}),
     ...(installName ? { OMP_WEB_NAME: installName } : {}),
     ...(passwordHash ? { OMP_WEB_PASSWORD_HASH: passwordHash } : {}),
     ...(trustedHeaderDigest ? { OMP_WEB_TRUSTED_HEADER_SHA256: trustedHeaderDigest } : {}),

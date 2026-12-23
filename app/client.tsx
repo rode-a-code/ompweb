@@ -7,6 +7,9 @@ import { AppShell } from "@/components/AppShell";
 import { IosFocusZoomGuard } from "@/components/IosFocusZoomGuard";
 import { LoginForm } from "@/components/LoginForm";
 import { RouteLoadingFallback } from "@/components/RouteLoadingFallback";
+import { applyCameraAreaMode } from "@/lib/camera-area-pref";
+
+applyCameraAreaMode();
 
 // createRoot (not hydrateRoot) replaces the static skeleton or sign-in form that app/index.html puts in #root; a
 // password typed into the static form carries over.
