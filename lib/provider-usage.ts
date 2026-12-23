@@ -127,6 +127,8 @@ function normalizeReport(
     const tier = nonEmptyString(scope.tier);
     const normalizedModelId = modelId?.toLowerCase();
     const normalizedTier = tier?.toLowerCase();
+    // Z.AI's Zread documentation-reader quota limits no model, so it would only add a row of noise.
+    if (provider === "zai" && normalizedTier === "zread") continue;
     // Antigravity buckets must not merge: without a bucket in the key, a
     // Gemini weekly limit and a Claude & GPT weekly limit collapse into
     // one group and only the larger fraction survives (#284).

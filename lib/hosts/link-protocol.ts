@@ -102,6 +102,7 @@ export const SESSION_OP_PARAMS: { readonly [K in keyof SessionOps]: readonly str
   readSessionState: ["id"],
   readSubagentHistory: ["id"],
   readSubagentTranscript: ["id", "subagentId", "mode", "cursor"],
+  readSessionUsage: ["id"],
   renameSessionFile: ["id", "title", "source"],
   deleteSession: ["id", "liveSessionIds"],
   archiveSession: ["id"],
@@ -122,9 +123,42 @@ export const SESSION_OP_PARAMS: { readonly [K in keyof SessionOps]: readonly str
 };
 
 /** Unknown additions are answered with 501; pool preparation needs a v8 peer. */
-export const HOST_OP_NAMES = [...(Object.keys(SESSION_OP_PARAMS) as (keyof SessionOps)[]), ...Object.keys(WORKSPACE_OP_PARAMS) as (keyof typeof WORKSPACE_OP_PARAMS)[], "open", "close", "editLease", "sessionFileExists", "invalidateSessionLists", "checkUpdates", "updateSoftware", "uploadStart", "uploadAbort", "uploadAttach", "setUploadRetention", "clusterConfig"] as const;
+export const HOST_OP_NAMES = [...(Object.keys(SESSION_OP_PARAMS) as (keyof SessionOps)[]), ...Object.keys(WORKSPACE_OP_PARAMS) as (keyof typeof WORKSPACE_OP_PARAMS)[], "open", "close", "editLease", "sessionFileExists", "invalidateSessionLists", "checkUpdates", "updateSoftware", "uploadStart", "uploadAbort", "uploadAttach", "setUploadRetention", "clusterConfig", "loadedSessions", "unloadSession"] as const;
 
 export type HostOpName = (typeof HOST_OP_NAMES)[number];
+
+export type LoadedSessionState = "starting" | "busy" | "idle";
+/** One omp child a daemon keeps loaded (op `loadedSessions`): what the sidebar's host resources list, and what
+ * `unloadSession {ch}` stops when `canUnload`. A daemon from before these ops answers 501 `unknown_op`. */
+export interface LoadedSession {
+  ch: string;
+  /** The session the child last reported (null before it named one). */
+  sessionId: string | null;
+  cwd: string;
+  state: LoadedSessionState;
+  /** Some web app watches it: left alone, it stops after the idle time, not the abandoned one. */
+  watched: boolean;
+  /** When the daemon would stop it unattended, and why; null while work protects it (a pending answer, a queued message,
+   * a preparation) and for a terminal's. */
+  unloadAt: number | null;
+  unloadReason: "idle" | "abandoned" | null;
+  /** A TUI's runner attached over the host socket: it stops where it started, never by `unloadSession`. */
+  adopted: boolean;
+  /** `unloadSession` would stop it now. */
+  canUnload: boolean;
+  /** Its whole process tree's memory as the daemon's process table reports it; null when that cannot be read. */
+  memoryBytes: number | null;
+  /** Processes under it (shells, language servers, dev servers): they stop with it. */
+  childProcesses: number;
+}
+export interface LoadedSessions {
+  sessions: LoadedSession[];
+  /** The daemon's own resident memory. */
+  daemonMemoryBytes: number | null;
+  /** The omp processes of the host that this daemon does not run (a terminal's, another daemon's sessions); null when
+   * the process table cannot be read. */
+  otherOmp: { count: number; memoryBytes: number | null } | null;
+}
 
 export type OpenChannelRequest = { sessionId: string | null; launch: SpawnRequest; replaceAdvisor?: boolean; preparing?: boolean; expectedChannel?: string };
 /** `continuous`: the opening link was already a member and got every output line in order, so `streaming` repeats lines it has. */
@@ -536,6 +570,42 @@ function res(o: Obj): UpMessage {
   }
   if (o.ok === false) return { type: "res", seq, id, ok: false, error: errorBody(o.error) };
   return fail("ok must be true or false");
+}
+
+const LOADED_STATES: readonly string[] = ["starting", "busy", "idle"];
+const UNLOAD_REASONS: readonly string[] = ["idle", "abandoned"];
+
+/** A daemon's `loadedSessions` result (see `LoadedSession`). Throws LinkProtocolError. */
+export function decodeLoadedSessions(value: unknown): LoadedSessions {
+  if (!isObj(value) || !Array.isArray(value.sessions)) fail("loaded sessions must be an object with a sessions list");
+  const count = (o: Obj, key: string): number => {
+    const n = o[key];
+    if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) fail(`${key} must be a non-negative integer`);
+    return n;
+  };
+  const nullableCount = (o: Obj, key: string): number | null => (o[key] === null ? null : count(o, key));
+  const oneOf = (o: Obj, key: string, allowed: readonly string[]): string => {
+    const v = o[key];
+    if (typeof v !== "string" || !allowed.includes(v)) fail(`Invalid ${key}`);
+    return v;
+  };
+  const nullableOneOf = (o: Obj, key: string, allowed: readonly string[]): string | null => (o[key] === null ? null : oneOf(o, key, allowed));
+  const sessions: LoadedSession[] = value.sessions.map((s: unknown) => {
+    if (!isObj(s) || typeof s.ch !== "string" || !s.ch) fail("loaded session must name its channel");
+    const sessionId = nullable(s, "sessionId", str);
+    if (sessionId !== null && !isValidSessionId(sessionId)) fail("loaded session has an invalid session id");
+    return {
+      ch: s.ch, sessionId, cwd: str(s, "cwd"), state: oneOf(s, "state", LOADED_STATES) as LoadedSessionState, watched: bool(s, "watched"),
+      unloadAt: nullable(s, "unloadAt", count), unloadReason: nullableOneOf(s, "unloadReason", UNLOAD_REASONS) as "idle" | "abandoned" | null,
+      adopted: bool(s, "adopted"), canUnload: bool(s, "canUnload"), memoryBytes: nullableCount(s, "memoryBytes"), childProcesses: count(s, "childProcesses"),
+    };
+  });
+  const other = value.otherOmp;
+  if (other !== null && !isObj(other)) fail("otherOmp must be an object or null");
+  return {
+    sessions, daemonMemoryBytes: nullableCount(value, "daemonMemoryBytes"),
+    otherOmp: other === null ? null : { count: count(other, "count"), memoryBytes: nullableCount(other, "memoryBytes") },
+  };
 }
 
 function helloLink(value: unknown): { id: string; notifier: boolean } {

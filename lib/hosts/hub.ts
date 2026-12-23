@@ -21,6 +21,7 @@ import {
   CREATION_ID_RE,
   decodeConfigState,
   decodeBlobFrame,
+  decodeLoadedSessions,
   decodeUp,
   encodeLine,
   encodeQueued,
@@ -42,6 +43,7 @@ import {
   type OpenChannelRequest,
   type OpenChannelResult,
   type HostUriScheme,
+  type LoadedSessions,
   type Unsequenced,
   UnknownMessageLog,
   type UpMessage,
@@ -1191,6 +1193,17 @@ function validResult(op: keyof SessionOps, result: unknown, args: unknown[]): bo
     // An unknown answer must not read as "fenced and stopped": the route drops its claim on `running: false`.
     case "restoreFence":
       return isRecord(value) && typeof value.instance === "string" && value.instance !== "" && typeof value.running === "boolean";
+    // The context panel sums and formats these: every count a finite number that is not negative.
+    case "readSessionUsage": {
+      if (!isRecord(value)) return false;
+      const count = (field: unknown) => typeof field === "number" && Number.isFinite(field) && field >= 0;
+      const counts = (fields: unknown, names: string[]) => isRecord(fields) && names.every((name) => count(fields[name]));
+      return typeof value.complete === "boolean" && count(value.files)
+        && counts(value.total, ["input", "output", "reasoning", "cacheRead", "cacheWrite", "total", "cost"])
+        && counts(value.artifacts, ["input", "output", "reasoning", "cacheRead", "cacheWrite", "total", "cost"])
+        && counts(value.inherited, ["input", "output", "reasoning", "cacheRead", "cacheWrite", "total", "cost"])
+        && counts(value.messages, ["user", "assistant", "toolCalls", "toolResults", "total"]);
+    }
     // Usage rows are stored as sent: every field must have its UsageRecord type.
     case "listUsageTranscripts":
       return isRecord(value) && Number.isSafeInteger(value.parserVersion) && Array.isArray(value.sessions)
@@ -2201,6 +2214,38 @@ export function hostResources(): HostResourcesRow[] {
     const fresh = report && ageMs !== null && ageMs < 60_000;
     return { id: host.id, label: host.label, status: host.status, resources: fresh ? report.sample : null, ageMs: fresh ? ageMs : null };
   });
+}
+
+/** A host's omp children as its daemon reports them (`LoadedSessions`), or why it could not: `unsupported` (a daemon from
+ * before the ops, or one held to upgrades only), `offline`, `timeout` (a slow process table), `failed` (an unreadable answer). */
+export interface HostLoadedSessionsRow { id: string; label: string; status: HostStatus; loaded: LoadedSessions | null; problem: "unsupported" | "offline" | "timeout" | "failed" | null }
+
+/** Under the op limit: one slow host's process table holds the panel up no longer than this, and the daemon caches its
+ * table, so the next poll of a host that took longer gets that read's answer. */
+const LOADED_SESSIONS_TIMEOUT_MS = 12_000;
+
+/** Every host's loaded sessions, all asked at once: each row says what its daemon answered or why it could not. */
+export async function hostsLoadedSessions(): Promise<HostLoadedSessionsRow[]> {
+  return Promise.all(hostsSnapshot().hosts.map(async (host): Promise<HostLoadedSessionsRow> => {
+    const row: HostLoadedSessionsRow = { id: host.id, label: host.label, status: host.status, loaded: null, problem: null };
+    try {
+      row.loaded = await request(host.id, "loadedSessions", {}, LOADED_SESSIONS_TIMEOUT_MS, (value) => {
+        try { return decodeLoadedSessions(value); }
+        catch { throw new HostOpError(502, "host_bad_result", `${labelOf(host.id)} sent an invalid loadedSessions result`); }
+      }) as LoadedSessions;
+    } catch (error) {
+      if (!(error instanceof HostOpError)) throw error;
+      row.problem = error.code === "unknown_op" || error.status === 426 ? "unsupported"
+        : error.status === 503 ? "offline" : error.status === 504 ? "timeout" : "failed";
+    }
+    return row;
+  }));
+}
+
+/** Stops an idle session's omp on `hostId` (its next prompt starts it again); resolves once it exited. A busy session is
+ * 409 `session_busy`, a terminal's 409 `session_adopted`, a daemon from before the op 501 `unknown_op`. */
+export async function unloadHostSession(hostId: string, ch: string): Promise<void> {
+  await request(hostId, "unloadSession", { ch });
 }
 
 /** Link telemetry is internal scheduling state; reading it never creates a link or broadcasts a change. */

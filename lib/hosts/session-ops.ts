@@ -14,6 +14,7 @@ import { setImmediate as nextTurn } from "timers/promises";
 import { promisify } from "util";
 import { comparableProjectPath } from "../comparable-path";
 import { MAX_SESSION_SEARCH_QUERY_LENGTH, searchSessions as searchSessionContent } from "../session-content-search";
+import { sumSessionUsage, type SessionUsage } from "../session-usage";
 import { mediaFilePath } from "../media-cache";
 import { guardedWindowsScriptCommand, OMP_NOT_FOUND, resolveOmpBin } from "../omp/omp-cli";
 import { listArchivedSessionInfos, restoreArchivedSession, restoreFailureStatus } from "../omp/archive";
@@ -128,6 +129,10 @@ export interface SessionOps {
   readSessionState(id: string): Promise<OpResult<unknown>>;
   readSubagentHistory(id: string): Promise<OpResult<unknown>>;
   readSubagentTranscript(id: string, subagentId: string, mode: "page" | "completion", cursor: number): Promise<OpResult<unknown>>;
+  /** The session's usage from its files whole: every branch, before and after compactions, and each helper transcript
+   * (subagents, advisors). Read incrementally: `complete: false` says the read stopped at its budget and the next one
+   * reads on. */
+  readSessionUsage(id: string): Promise<OpResult<SessionUsage>>;
   renameSessionFile(id: string, title: string, source?: SessionTitleSource): Promise<OpResult<null>>;
   /** `liveSessionIds`: sessions main has a live omp process for; their files are never rewritten. */
   deleteSession(id: string, liveSessionIds: string[]): Promise<OpResult<{ skippedChildren?: Array<{ id: string; reason: string }> }>>;
@@ -540,6 +545,17 @@ export const sessionOps: SessionOps = {
     const resolved = resolveSubagentArtifact(filePath, subagentId, ".jsonl");
     if (!resolved) return fail(404, "transcript_not_found", "Subagent transcript not found");
     return ok(readSubagentTranscriptPage(resolved, fromByte));
+  },
+
+  async readSessionUsage(id) {
+    const filePath = await resolveSessionPath(id);
+    if (!filePath) return sessionNotFound();
+    try {
+      return ok(await sumSessionUsage(filePath));
+    } catch (error) {
+      // As the usage ops: a transcript or folder this host cannot read fails the read rather than leave its usage out.
+      return usageUnreadable(error);
+    }
   },
 
   async renameSessionFile(id, title, source = "user") {

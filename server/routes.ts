@@ -32,6 +32,8 @@ import * as hostsClusterConfigManifest from "@/app/api/hosts/cluster-config/mani
 import * as hostsLink from "@/app/api/hosts/link/route";
 import * as hostsMaintenance from "@/app/api/hosts/maintenance/route";
 import * as hostsResources from "@/app/api/hosts/resources/route";
+import * as hostsSessions from "@/app/api/hosts/sessions/route";
+import * as hostsSessionsUnload from "@/app/api/hosts/sessions/unload/route";
 import * as hosts from "@/app/api/hosts/route";
 import * as hostsIdCluster from "@/app/api/hosts/[id]/cluster/route";
 import * as hostsIdUpdates from "@/app/api/hosts/[id]/updates/route";
@@ -69,6 +71,7 @@ import * as sessionsId from "@/app/api/sessions/[id]/route";
 import * as sessionsIdState from "@/app/api/sessions/[id]/state/route";
 import * as sessionsIdSubagentsSubagentId from "@/app/api/sessions/[id]/subagents/[subagentId]/route";
 import * as sessionsIdSubagents from "@/app/api/sessions/[id]/subagents/route";
+import * as sessionsIdUsage from "@/app/api/sessions/[id]/usage/route";
 import * as sessionsMessagesSearch from "@/app/api/sessions/messages/search/route";
 import * as sessionsArchive from "@/app/api/sessions/archive/route";
 import * as sessionsImport from "@/app/api/sessions/import/route";
@@ -145,6 +148,8 @@ export const ROUTE_MODULES: Record<string, RouteModule> = {
   "hosts/link": hostsLink,
   "hosts/maintenance": hostsMaintenance,
   "hosts/resources": hostsResources,
+  "hosts/sessions": hostsSessions,
+  "hosts/sessions/unload": hostsSessionsUnload,
   "hosts": hosts,
   "hosts/[id]/cluster": hostsIdCluster,
   "hosts/[id]/maintenance": hostsIdMaintenance,
@@ -182,6 +187,7 @@ export const ROUTE_MODULES: Record<string, RouteModule> = {
   "sessions/[id]/state": sessionsIdState,
   "sessions/[id]/subagents/[subagentId]": sessionsIdSubagentsSubagentId,
   "sessions/[id]/subagents": sessionsIdSubagents,
+  "sessions/[id]/usage": sessionsIdUsage,
   "sessions/messages/search": sessionsMessagesSearch,
   "sessions/archive": sessionsArchive,
   "sessions/import": sessionsImport,

@@ -124,12 +124,15 @@ app/api/
   sessions/[id]/matches/route.ts  GET ?q=&limit= — best `limit` search hits in the active conversation (best match, then newest); Load more asks for a longer prefix
   sessions/[id]/export/route.ts   GET exported HTML for a session
   sessions/[id]/local-file/route.ts GET ?uri=local://<file> → `{ path, sessionId }`: the absolute path of a file in the session's own local:// directory, resolved on the owning host's daemon, and the canonical session that owns it (a live alias resolves to its current id; the tab must store that, since the alias goes with its wrapper). The open_file host tool then reads it through /api/files with that `sessionId`; 400 `invalid_local_uri` / `not_a_file`, 404 `session_not_found` / `file_not_found`, 403 on a symlink out, 501 `workspace_unsupported` for a host daemon that predates `resolveLocalFile`
+  sessions/[id]/usage/route.ts    GET the session's usage from its files whole (every branch and compaction, each helper transcript), read incrementally on the owning host's daemon (`session-usage.ts`); 404 until omp has written the file, 501 from a daemon that predates the op
   agent/new/route.ts              POST { cwd, message, toolNames?, provider?, modelId? }
   agent/[id]/route.ts             GET state (?systemPrompt=0 drops the ~13 KB prompt from the poll) | POST any channel command
   events/route.ts                 GET multiplexed SSE | POST subscribe/unsubscribe channels
   events/link/route.ts            GET WebSocket upgrade: the browser link (lib/browser-link.ts), bound to the request's web session; gated like every API route, 426 without an upgrade
   transport-metrics/route.ts      GET { now } (the SSE clock probe) | POST { samples } → <agent dir>/omp-web/transport-metrics.jsonl
   hosts/resources/route.ts        GET each host's latest `resources` report (`hostResources` in hub.ts; null when older than 60 s, offline, or a daemon that predates it)
+  hosts/sessions/route.ts         GET each host's loaded omp sessions with their process tree's memory, the daemon's own and the other omp processes of the host (`hostsLoadedSessions` in hub.ts; a row says `unsupported` for a daemon from before the ops, `offline`, `timeout` or `failed`), plus `serverMemoryBytes`
+  hosts/sessions/unload/route.ts  POST { hostId, ch } stop an idle session's omp once it exited (its next prompt starts it again); 409 `session_busy` while it runs, holds an edit lease or an answer is pending, 409 `session_adopted` for a terminal's, 501 for a daemon from before the op
   hosts/route.ts                  GET hosts (this machine first) | POST { label } → token once + login command | PATCH { id, label?, allowAgentStart?, shareCredentials? } (`local`: label only, empty resets to "This machine"; `shareCredentials` on `local` is 400) | DELETE ?id= revoke (registry first, then close the link); 503 if hosts.json is unreadable
   hosts/link/route.ts             GET WebSocket upgrade (the `ompweb host` daemon; bearer checked before the upgrade, skipped by the `proxy.ts` gate) | POST 426 for pre-WebSocket daemons
   hosts/broker/[...path]/route.ts allow-listed forwarding of an omp auth broker's endpoints for a host that shares credentials (`sharesCredentials`: its `shareCredentials` flag or cluster membership); authenticated by the host token, outside the password gate (`proxy.ts` `UNGATED`); see "Remote hosts → Shared credentials"
@@ -190,6 +193,7 @@ lib/
     daemon-broker.ts   daemon side: the loopback forwarder that gives a sharing host's omp processes `OMP_AUTH_BROKER_URL`/`OMP_AUTH_BROKER_TOKEN` (`credentialsEnv`); forwards to the link's server with the link's host token
     registry.ts        `<agent dir>/omp-web/hosts.json`: create/update/revoke, token hashing and lookup; the `local` record (`rotateLocalHostToken`, `customLocalLabel`)
     resources.ts       daemon side: `sampleHostResources` (CPU interval, memory with cgroup limit, swap, distinct disks of agent dir/home/root); sent as the unsequenced `resources` report next to `capacity` every 5 s
+    process-snapshot.ts daemon side: the host's process table in one read (`readProcessTable`: Windows CIM through PowerShell, `/proc` on Linux, `ps` on macOS; `ProcessRow`), `processTree` (a child is a row under a live member's pid that started no later than it: Windows reuses parent pids), `otherOmpProcesses` (the omp processes this daemon does not run, ompweb's own broker/gateway/probe children aside) and `ProcessTableCache` (one read per 10 s, on request only); feeds the `loadedSessions` op
     usage-sync.ts      main side of usage from linked hosts: `pullAllHostUsage` pulls each linked host's transcript stamps and records (`listUsageTranscripts`, `readUsageRecords`) into `usage.db` on `/api/usage`, 30 s TTL per host (a forced refresh reads every transcript again); a host's sync state follows its link status, its last sync time is kept in `usage.db`
     session-index.ts   sessions and projects across hosts, cached per host; `hostForSessionId`, `sessionSpawnTarget`, `invalidateLocalSessionLists`
     cluster.ts         pure cluster rules: `clusterOf` (= `pools[0]`), `isClusterMember`, `sharesCredentials`, `joinCluster`/`leaveCluster`, `clusterJoinBlock`, `ompSharesCredentials` (also the daemon's spawn check); browser-importable (Settings uses it)
@@ -242,6 +246,7 @@ lib/
   notification-client.ts  browser: device id, prefs store, service worker + push subscription
   rpc-manager.ts       session registry + startRpcSession over RpcProcess (spawn via a Host)
   session-reader.ts    session .jsonl parsing + path cache + buildSessionContext
+  session-usage.ts     daemon side: a session's usage from its files whole (the main transcript and every helper transcript, by the Usage page's rules), read incrementally with a reader kept per transcript; the op `readSessionUsage` behind the context panel's full-session totals
   session-search.ts    shared fuzzy/phrase query scorer for sidebar search (title weights ≫ transcript)
   session-content-search.ts  server: per-file transcript text cache (size+mtime) + searchSessions()
   session-search-matches.ts  shared types/constants of the sidebar's per-session search hits

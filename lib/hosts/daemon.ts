@@ -14,7 +14,7 @@ import { readHostLinks, readHostLogin, type HostLink } from "./host-login";
 import { DaemonLink, dialable, nextRedialDelay } from "./daemon-link";
 import { DaemonMaintenance } from "./daemon-maintenance";
 import { MAINTENANCE_API_VERSION, type MaintenanceOp } from "./maintenance-protocol";
-import { ChannelTable } from "./daemon-channels";
+import { ChannelTable, type LoadedChannel, type SessionChange } from "./daemon-channels";
 import { credentialsEnv, serverFetch, startBrokerForwarder } from "./daemon-broker";
 import { createClusterConfig } from "./daemon-cluster-config";
 import { runOmpCli } from "../omp/plugins-cli";
@@ -22,8 +22,10 @@ import { HostResumeTracker, type HostResumeEntry } from "./host-resume";
 import { recordSessionCwd } from "./session-cwds";
 import { SessionWakes } from "./session-wakes";
 import type { SessionInfo } from "../types";
-import { CONFIG_VERSION_RE, CREATION_ID_RE, encodeLine, HostOpError, isHostOp, LINK_LIMITS, LINK_PROTOCOL_VERSION, SESSION_OP_PARAMS, type DownMessage, type OpenChannelRequest, type UnknownMessage } from "./link-protocol";
+import { CONFIG_VERSION_RE, CREATION_ID_RE, encodeLine, HostOpError, isHostOp, LINK_LIMITS, LINK_PROTOCOL_VERSION, SESSION_OP_PARAMS, type DownMessage, type LoadedSessions, type OpenChannelRequest, type UnknownMessage } from "./link-protocol";
 import { localHost, resolveSpawnCwdResult } from "./local-host";
+import { knownMemory, otherOmpProcesses, ProcessTableCache, processTree, startedPrograms } from "./process-snapshot";
+import { invalidateSessions } from "../session-reader";
 import { listenHostSocket, type HostSocket } from "./omp-socket";
 import { sessionOps } from "./session-ops";
 import packageJson from "../../package.json";
@@ -108,6 +110,9 @@ type DaemonOptions = { allowHttp: boolean; url?: string; token?: string; links?:
 /** A daemon whose omp version read found nothing reads it again after this, doubling up to OMP_VERSION_RETRY_MAX_MS. */
 const OMP_VERSION_RETRY_MS = 30_000;
 const OMP_VERSION_RETRY_MAX_MS = 5 * 60_000;
+/** A cold Windows process table takes seconds; the op that reads one answers, with null memory, before its 30 s limit. */
+const PROCESS_TABLE_TIMEOUT_MS = 15_000;
+const PROCESS_TABLE_TTL_MS = 10_000;
 export function runHostDaemon(options: DaemonOptions): HostDaemon {
   const explicit = options.url !== undefined && options.token !== undefined ? [{ url: options.url, token: options.token }] : options.links;
   const initial = explicit ?? readHostLinks();
@@ -131,7 +136,7 @@ export function runHostDaemon(options: DaemonOptions): HostDaemon {
   const executable = realpathSync(process.execPath);
   const entrypoint = canonicalPath(process.argv[1] || process.execPath) || resolve(process.argv[1] || process.execPath);
   const resume = new HostResumeTracker();
-  const wakes = new SessionWakes({ wake: entry => channels.wake(entry), changed: () => sessionsChanged(), log });
+  const wakes = new SessionWakes({ wake: entry => channels.wake(entry), changed: () => sessionsChanged({ scope: "notify" }), log });
   // A cluster member runs on the master's configuration (spec K3-K6): fetched over the link that asks, with its token.
   // Each link is told whether the configuration this host holds is its server's.
   const config = createClusterConfig({
@@ -187,7 +192,7 @@ export function runHostDaemon(options: DaemonOptions): HostDaemon {
     },
     autoApproveExtension: () => localHost.autoApproveExtension(), log,
     runningChanged: () => { try { resume.recordRunning(channels.running()); } catch (error) { log("could not save interrupted sessions: " + reason(error)); } },
-    sessionsChanged,
+    sessionsChanged: change => sessionsChanged(change),
     channelsChanged,
     started: (cwd) => { try { recordSessionCwd(cwd); } catch (error) { log("could not record a session's working directory: " + reason(error)); } },
     scheduledPrompt: (entry, next) => wakes.update(entry, next),
@@ -267,10 +272,36 @@ export function runHostDaemon(options: DaemonOptions): HostDaemon {
   let sampling = false;
   const capacityTimer = setInterval(reportCapacity, 5_000); capacityTimer.unref?.();
 
-  function sessionsChanged(): void {
-    localHost.invalidateSessionLists(); invalidateWorkspaceRoots();
+  /** Tells every link a session list may differ, after invalidating what `change` needs here: one file's caches, the
+   * list alone, everything, or nothing (a change read from elsewhere when the list is). */
+  function sessionsChanged(change: SessionChange = { scope: "all" }): void {
+    if (change.scope !== "notify") { invalidateSessions(change); invalidateWorkspaceRoots(); }
     if (!stopped) for (const link of links.values()) link.queue({ type: "sessions_changed" }, "sessions");
   }
+  const processTable = new ProcessTableCache({ timeoutMs: PROCESS_TABLE_TIMEOUT_MS, ttlMs: PROCESS_TABLE_TTL_MS });
+  /** What the loaded sessions cost in memory: one process-table read, shared for PROCESS_TABLE_TTL_MS, summed over each
+   * child's whole process tree. A table that cannot be read leaves the memory fields null; the op never fails on it.
+   * The wire carries each row's sums, never its process id. */
+  async function loadedSessions(): Promise<LoadedSessions> {
+    const loaded = channels.loadedSessions();
+    const daemonMemoryBytes = process.memoryUsage().rss;
+    const table = await processTable.read();
+    // The rows are built without their process ids, which stay here with the trees they root.
+    const rows: Omit<LoadedChannel, "pid">[] = loaded.map((session) => ({
+      ch: session.ch, sessionId: session.sessionId, cwd: session.cwd, state: session.state, watched: session.watched, adopted: session.adopted,
+      canUnload: session.canUnload, unloadAt: session.unloadAt, unloadReason: session.unloadReason,
+    }));
+    if (table === null) return { sessions: rows.map((row) => ({ ...row, memoryBytes: null, childProcesses: 0 })), daemonMemoryBytes, otherOmp: null };
+    const trees = new Map(loaded.map(({ ch, pid }) => [ch, pid === null ? [] : processTree(table, [pid])]));
+    const own = new Set([...trees.values()].flat().map((row) => row.pid));
+    const other = otherOmpProcesses(table, own);
+    const sessions = rows.map((row) => {
+      const tree = trees.get(row.ch) ?? [];
+      return { ...row, memoryBytes: knownMemory(tree), childProcesses: startedPrograms(tree) };
+    });
+    return { sessions, daemonMemoryBytes, otherOmp: { count: other.length, memoryBytes: knownMemory(other) } };
+  }
+
   function channelsChanged(ch: string): void {
     if (stopped) return;
     for (const link of links.values()) if (link.isUp()) {
@@ -424,7 +455,9 @@ export function runHostDaemon(options: DaemonOptions): HostDaemon {
     const session = isRecord(args) && typeof args.id === "string" && isValidSessionId(args.id) ? args.id : null;
     let opened: string | undefined;
     const nativeUpdate = op === "checkUpdates" || op === "updateSoftware";
-    if (nativeUpdate) nativeUpdatesInFlight++; else operationsInFlight++;
+    // Reading the loaded sessions is not work: the resources panel asks every 10 s, and a drain must not wait on it.
+    const counted = op !== "loadedSessions";
+    if (nativeUpdate) nativeUpdatesInFlight++; else if (counted) operationsInFlight++;
     try {
       const result = await runOp(link, op, args);
       if (op === "open" && isRecord(result) && typeof result.ch === "string") opened = result.ch;
@@ -438,9 +471,9 @@ export function runHostDaemon(options: DaemonOptions): HostDaemon {
         : error instanceof HostUpdateError ? { status: error.httpStatus, code: error.code, message: error.message }
         : error instanceof ProjectPathError ? { status: 400, code: error.code, message: error.message }
         : { status: 500, code: "host_op_failed", message: reason(error) };
-      link.queue({ type: "res", id, ok: false, error: failure }, id, { session });
+        link.queue({ type: "res", id, ok: false, error: failure }, id, { session });
     } finally {
-      if (nativeUpdate) nativeUpdatesInFlight--; else operationsInFlight--;
+      if (nativeUpdate) nativeUpdatesInFlight--; else if (counted) operationsInFlight--;
     }
   }
   function requireUploadOwner(link: DaemonLink, id: unknown): void {
@@ -451,8 +484,9 @@ export function runHostDaemon(options: DaemonOptions): HostDaemon {
     if (!isHostOp(op)) throw new HostOpError(501, "unknown_op", "Unknown host op: " + op);
     if (!isRecord(args)) throw new HostOpError(400, "invalid_request", "Host op arguments must be an object");
     if (stopped) throw new HostOpError(503, "host_stopping", "This host is stopping");
-    // Putting this host's own configuration back is not new work: a drained member can still leave its cluster.
-    if (drained && !["closeFile", "unwatchFile", "cancelClone", "close"].includes(op) && !(op === "clusterConfig" && args.action === "restore")) {
+    // Putting this host's own configuration back is not new work: a drained member can still leave its cluster. Nor is
+    // seeing which sessions are loaded and unloading one: that is how a drained host is emptied.
+    if (drained && !["closeFile", "unwatchFile", "cancelClone", "close", "loadedSessions", "unloadSession"].includes(op) && !(op === "clusterConfig" && args.action === "restore")) {
       throw new HostOpError(409, "host_drained", "This host is locally drained for maintenance; resume it before starting new work");
     }
     if (isWorkspaceOp(op)) {
@@ -480,7 +514,12 @@ export function runHostDaemon(options: DaemonOptions): HostDaemon {
         return result;
       }
       case "sessionFileExists": return localHost.sessionFileExists(sessionsPath(args.path));
-      case "invalidateSessionLists": invalidateWorkspaceRoots(); localHost.invalidateSessionLists(args.path === undefined ? undefined : sessionsPath(args.path)); sessionsChanged(); return;
+      // With a path the caller names the one file that changed: its caches go once, not every session's.
+      case "invalidateSessionLists": sessionsChanged(args.path === undefined ? { scope: "all" } : { scope: "file", file: sessionsPath(args.path) }); return;
+      case "loadedSessions": return loadedSessions();
+      case "unloadSession":
+        if (typeof args.ch !== "string" || !args.ch) throw new HostOpError(400, "invalid_request", "Invalid channel id");
+        await channels.unload(args.ch); return {};
       case "checkUpdates": {
         if (args.force !== undefined && typeof args.force !== "boolean") throw new HostOpError(400, "invalid_request", "force must be a boolean");
         const releasePin = args.releasePin === undefined ? undefined : validateApprovedReleasePin(args.releasePin);
@@ -529,7 +568,10 @@ export function runHostDaemon(options: DaemonOptions): HostDaemon {
           return scheduledPrompt ? { ...session, scheduledPrompt } : session;
         });
         if (op === "addProject" || op === "updateProject" || op === "hideProject") invalidateWorkspaceRoots();
-        if (["renameSessionFile", "deleteSession", "archiveSession", "restoreArchive"].includes(op) && !(isRecord(result) && result.ok === false)) sessionsChanged();
+        // A rename already dropped its own file's caches (session-ops); a restored file is new to every cache.
+        const changed = !(isRecord(result) && result.ok === false);
+        if (op === "renameSessionFile" && changed) sessionsChanged({ scope: "notify" });
+        if (op === "restoreArchive" && changed) sessionsChanged();
         return result;
       }
     }

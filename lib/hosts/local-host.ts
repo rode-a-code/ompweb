@@ -6,7 +6,7 @@ import { getAgentEnvOverrides } from "../omp/agent-env";
 import { spawnOmpTransport } from "../omp/rpc-process";
 import { readNativeSettings } from "../omp/settings-config";
 import { isReservedLaunchArg, loadProjectRegistry } from "../project-registry";
-import { invalidateSessionEntriesCache, invalidateSessionListCache, invalidateSessionListMeta } from "../session-reader";
+import { invalidateSessions } from "../session-reader";
 import { PRESET_FULL } from "../tool-presets";
 import type { ProjectLaunchConfig } from "../types";
 import { resolveProject } from "../worktree";
@@ -171,12 +171,7 @@ export const localHost: Omit<Host, "workspaceOps" | "supportsWorkspaceOp"> = {
   /** Invalidate session-list metadata plus ONLY this session's parse caches
    * when the file path is known, else fall back to the full invalidation. */
   invalidateSessionLists(sessionFile) {
-    if (sessionFile) {
-      invalidateSessionListMeta();
-      invalidateSessionEntriesCache(sessionFile);
-    } else {
-      invalidateSessionListCache();
-    }
+    invalidateSessions(sessionFile ? { scope: "file", file: sessionFile } : { scope: "all" });
   },
   autoApproveExtension() {
     // Only the "Allow tool: <name>" confirmation is covered (see the wrapper).

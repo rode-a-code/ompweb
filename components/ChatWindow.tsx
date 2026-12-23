@@ -12,6 +12,7 @@ import { renderTranscriptGroupRow, type RenderMessage } from "./ChatWindow-trans
 import { ChatLiveTail } from "./ChatWindow-live-tail";
 import { HeldMessageView, MessageView } from "./MessageView";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
+import { SelectionMenu, buildQuotedDraft } from "./SelectionMenu";
 import { ExtensionDialog } from "./ExtensionDialog";
 import { SubagentTranscript } from "./SubagentTranscript";
 import { ChatMinimap, useMessageRefs } from "./ChatMinimap";
@@ -1058,6 +1059,15 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
     const active = document.activeElement;
     if (askOpen && active instanceof HTMLElement && hiddenComposerRef.current?.contains(active)) active.blur();
   }, [askOpen]);
+
+  // "Add to chat" from a transcript selection asks for the composer: an ask that hid it stays answered in its
+  // panel, but the composer is shown for the rest of that ask; the next one hides it again.
+  const [composerRevealedFor, setComposerRevealedFor] = useState<string | number | null>(null);
+  const handleAddSelectionToChat = useCallback((selection: string) => {
+    setComposerMinimized(false);
+    if (askOpen) setComposerRevealedFor(dialogId ?? null);
+    composerRef.current?.setText((draft) => buildQuotedDraft(draft, selection));
+  }, [askOpen, composerRef, dialogId]);
   // The live status is merged into a ComposerPanels header row (#245)
   // whenever one is shown (todo or subagent row); only then is the
   // standalone ChatInput status bar suppressed. With no host row (none
@@ -1447,6 +1457,8 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
         )}
       </div>
 
+      <SelectionMenu transcriptRef={scrollContainerRef} onAddToChat={handleAddSelectionToChat} />
+
       {/* Minimized pill bar - shown when composer is collapsed */}
       {composerMinimized && (
         <MinimizedComposerBar
@@ -1526,7 +1538,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
         {/* An open ask is answered (or cancelled) in its panel; hiding the
             composer leaves no doubt where to type. Kept mounted so the
             draft, attachments and a recording survive. */}
-        <div ref={hiddenComposerRef} style={{ display: askOpen ? "none" : "contents" }}>{chatInputElement}</div>
+        <div ref={hiddenComposerRef} style={{ display: askOpen && composerRevealedFor !== dialogId ? "none" : "contents" }}>{chatInputElement}</div>
       </div>
       </>
       )}

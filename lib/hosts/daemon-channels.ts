@@ -5,8 +5,9 @@ import type { RpcTransport } from "../omp/rpc-transport";
 import { readSessionHeaderSync } from "../omp/session-files";
 import { isValidSessionId } from "../session-file-references-core";
 import { isRecord } from "../type-guards";
+import type { SessionCacheScope } from "../session-reader";
 import type { DaemonLink } from "./daemon-link";
-import { CONFIG_VERSION_RE, CREATION_ID_RE, HISTORY_MUTATING_COMMANDS, HostOpError, LINK_LIMITS, MESSAGE_COMMANDS, PEER_MESSAGE_FRAME, PEER_PROMPT_OUTCOME_FRAME, type HelloChannel, type HostUriScheme, type OpenChannelRequest, type OpenChannelResult, type Unsequenced, type UpMessage } from "./link-protocol";
+import { CONFIG_VERSION_RE, CREATION_ID_RE, HISTORY_MUTATING_COMMANDS, HostOpError, LINK_LIMITS, MESSAGE_COMMANDS, PEER_MESSAGE_FRAME, PEER_PROMPT_OUTCOME_FRAME, type HelloChannel, type HostUriScheme, type LoadedSession, type LoadedSessionState, type OpenChannelRequest, type OpenChannelResult, type Unsequenced, type UpMessage } from "./link-protocol";
 import { CHANNEL_PROTO } from "./omp-socket";
 import { idOf, parseWire, PendingRequests, wireEvent, type WireFrame } from "./pending-requests";
 import { StreamSnapshot } from "./stream-snapshot";
@@ -32,6 +33,8 @@ type Channel = {
   adopted?: boolean;
   sessionMovePending?: boolean;
   replacing?: boolean;
+  /** `unload` is stopping it: like a replacement, a link's command is refused rather than written. */
+  unloading?: boolean;
   /** The link holding the history-edit lease: other links' history mutations are refused. */
   editor?: string;
   /** Why the daemon stopped it (lifecycle reason or "asked"); unset for a crash. */
@@ -46,13 +49,24 @@ type ChannelDeps = {
   autoApproveExtension?(): boolean;
   log(message: string): void;
   runningChanged?(): void;
-  sessionsChanged?(): void;
+  sessionsChanged?(change: SessionChange): void;
   channelsChanged?(ch: string): void;
   started?(cwd: string): void;
   scheduledPrompt?(entry: HostResumeEntry, next: { dueAt: number; usageReset: boolean } | null): void;
 };
+/** What a session change invalidates on the host before the links hear of it: the caches a changed file needs, or
+ * nothing (`notify`: the change is overlaid when the list is read, as a scheduled prompt is). */
+export type SessionChange = SessionCacheScope | { scope: "notify" };
+/** A channel as `loadedSessions` reports it, before the daemon adds what the process table says. */
+export type LoadedChannel = Omit<LoadedSession, "memoryBytes" | "childProcesses"> & {
+  /** The child's own process on this host, when its transport names it; the daemon sums its tree from the process table. */
+  pid: number | null;
+};
 const collision = () => new HostOpError(409, "session_running_elsewhere", "This session is already running on another link");
 const invalid = (message = "Invalid channel request") => new HostOpError(400, "invalid_request", message);
+/** What a channel's own change (its startup, a turn, a session info update) invalidates: its current session file when
+ * it named one, else the list alone. */
+const changedFor = (channel: Channel): SessionChange => (channel.launch.sessionFile ? { scope: "file", file: channel.launch.sessionFile } : { scope: "list" });
 /** A process start's launch, from what its opener asked: the wire never names the credentials server (it is the opening
  * link's own, and only when the hub asks), and a configuration version passes only in its one valid form. */
 function forStart(launch: SpawnRequest, link: DaemonLink, opener: SpawnRequest): SpawnRequest {
@@ -96,6 +110,23 @@ export class ChannelTable {
   cwdForSession(id: string): string | undefined {
     for (const channel of this.channels.values()) if (channel.pending.sessionId === id) return channel.cwd;
     return undefined;
+  }
+  /** Every child the daemon keeps loaded, as the host resources list them. `busy` follows `isRunning`: a lifecycle that
+   * already fired stays disposed, which is no work of the session's. */
+  loadedSessions(): LoadedChannel[] {
+    return [...this.channels.values()].map((channel) => {
+      const lifecycle = channel.lifecycle;
+      const pid = Number(channel.transport.id);
+      const armed = channel.adopted ? null : lifecycle?.armed ?? null;
+      const state: LoadedSessionState = lifecycle?.isStarting === true ? "starting"
+        : lifecycle?.isRunning === true || lifecycle?.isCompacting === true || channel.resuming === true ? "busy" : "idle";
+      return {
+        ch: channel.ch, sessionId: channel.pending.sessionId, cwd: channel.cwd, state, watched: lifecycle?.watched === true,
+        unloadAt: armed?.unloadAt ?? null, unloadReason: armed?.reason ?? null, adopted: channel.adopted === true,
+        canUnload: this.unloadRefusal(channel) === null,
+        pid: channel.transport.id !== undefined && Number.isSafeInteger(pid) && pid > 0 ? pid : null,
+      };
+    });
   }
 
   private identity(launch: SpawnRequest): string | null {
@@ -330,7 +361,7 @@ export class ChannelTable {
       await channel.startup;
       startupStderr = null;
       if (channel.exited) throw new HostOpError(502, "host_process_exited", "omp exited during startup");
-      this.deps.sessionsChanged?.();
+      this.deps.sessionsChanged?.(changedFor(channel));
       return channel;
     } finally { this.spawningCount--; }
   }
@@ -395,7 +426,7 @@ export class ChannelTable {
       // Until a `session` frame names the moved session, recovery must not record the old id/file pair.
       channel.sessionMovePending = true; this.deps.runningChanged?.();
     }
-    if (event?.type === "agent_start" || event?.type === "agent_end" || event?.type === "session_info_update") this.deps.sessionsChanged?.();
+    if (event?.type === "agent_start" || event?.type === "agent_end" || event?.type === "session_info_update") this.deps.sessionsChanged?.(changedFor(channel));
     if (event?.type === "scheduled_prompts_update") this.noteScheduled(channel, event.prompts);
     if (channel.resuming && (event?.type === "agent_start" || event?.type === "agent_end")) { channel.resuming = false; this.deps.runningChanged?.(); }
     if (frame.t === "res" && typeof frame.id === "number") {
@@ -490,6 +521,7 @@ export class ChannelTable {
       if (op !== null) this.deliver(channel, member, { type: "stdout", ch, line: JSON.stringify({ t: "res", id: frame.id, ok: false, code, error }) }, true);
     };
     if (channel.replacing) return refuse("session_restarting", "This session is restarting to apply advisor mode; retry once it is ready");
+    if (channel.unloading) return refuse("session_restarting", "This session is unloading; retry once it has stopped");
     if (op !== null && channel.editor !== undefined && channel.editor !== link.id && HISTORY_MUTATING_COMMANDS.has(op)) {
       return refuse("session_busy", "Another web app is editing this session's history; retry once it finishes");
     }
@@ -630,6 +662,41 @@ export class ChannelTable {
       return await action(id, liveIds);
     } finally {
       for (const key of keys) if (this.mutating.get(key) === promise) this.mutating.delete(key);
+      resolve();
+    }
+  }
+
+  /** Why `unload` would refuse `channel` now, or null when it may stop it. */
+  private unloadRefusal(channel: Channel): HostOpError | null {
+    const busy = (message: string) => new HostOpError(409, "session_busy", message);
+    if (channel.adopted) return new HostOpError(409, "session_adopted", "This session is open in a terminal; close it there");
+    if (channel.exited || channel.unloading || channel.stopReason !== undefined) return busy("This session is already stopping");
+    if (channel.editor !== undefined) return busy("Another web app is editing this session's history; wait until it finishes");
+    if (channel.resuming || channel.sessionMovePending || channel.replacing) return busy("This session is between two runs or two session files");
+    if ([...channel.aliases, ...channel.files].some((key) => this.mutating.has(key))) return busy("An operation on this session is under way");
+    if (!channel.lifecycle?.isIdle) return busy("This session is still starting, running or waiting for an answer");
+    return null;
+  }
+  /** Stops an idle session's child to free its memory; the next prompt starts it again. Resolves once it has exited.
+   * Fenced like a session file mutation: until then an open of the session waits, and a link's command is refused
+   * (`session_restarting`, which the message outbox retries) rather than written to the dying child. */
+  async unload(ch: string): Promise<void> {
+    const channel = this.channels.get(ch);
+    if (!channel || channel.exited) throw new HostOpError(404, "session_not_running", "This session is no longer loaded");
+    const refusal = this.unloadRefusal(channel);
+    if (refusal) throw refusal;
+    const keys = [...new Set([...channel.aliases, ...channel.files])];
+    const { promise, resolve } = Promise.withResolvers<void>();
+    for (const key of keys) this.mutating.set(key, promise);
+    channel.unloading = true;
+    try {
+      const exit = Promise.withResolvers<void>();
+      channel.transport.onExit(() => exit.resolve());
+      this.stopChannel(channel, "unloaded");
+      await exit.promise;
+    } finally {
+      for (const key of keys) if (this.mutating.get(key) === promise) this.mutating.delete(key);
+      channel.unloading = false;
       resolve();
     }
   }

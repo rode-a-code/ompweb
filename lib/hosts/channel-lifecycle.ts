@@ -51,6 +51,20 @@ export class ChannelLifecycle {
 
   get isRunning(): boolean { return this.running || this.unsettled; }
   get activeTurn(): boolean { return this.running; }
+  /** True until the daemon finished starting the child. */
+  get isStarting(): boolean { return this.startup; }
+  /** True while the daemon's own compaction runs: not a turn, but work a stop would cut off. */
+  get isCompacting(): boolean { return this.compacting; }
+  /** True while some link watches the channel (an abandoned one stops sooner than a watched idle one). */
+  get watched(): boolean {
+    for (const link of this.links.values()) if (link.on) return true;
+    return false;
+  }
+  /** The stop the timer has armed: when it fires and why. Null while protected work holds the channel open, and once it fired. */
+  get armed(): { unloadAt: number; reason: "idle" | "abandoned" } | null {
+    if (this.disposed || this.timer === undefined) return null;
+    return this.armedAfter();
+  }
   get isIdle(): boolean {
     if (this.disposed || this.startup || this.isRunning || this.compacting || this.commands.size > 0 || this.requests.size > 0
       || this.awaitingStart.size > 0 || this.awaitingQueue.size > 0 || this.queuePresent) return false;
@@ -177,14 +191,20 @@ export class ChannelLifecycle {
     const interested = [...this.links.values()].some(link => link.on);
     if (interested) this.abandonedSince = null;
     else this.abandonedSince ??= now;
-    const abandonedAt = this.abandonedMs > 0 && this.abandonedSince !== null ? this.abandonedSince + this.abandonedMs : Infinity;
-    const idleAt = this.idleSince + this.idleMs;
+    const armed = this.armedAfter();
     this.timer = this.later(() => {
       this.timer = undefined;
       if (this.disposed) return;
       this.disposed = true;
-      this.options.stop(abandonedAt <= idleAt ? "abandoned" : "idle");
-    }, Math.max(0, Math.min(abandonedAt, idleAt) - now));
+      this.options.stop(armed.reason);
+    }, Math.max(0, armed.unloadAt - now));
+  }
+
+  /** The stop that would be armed on an unprotected channel: the abandoned stop when it comes first, else the idle one. */
+  private armedAfter(): { unloadAt: number; reason: "idle" | "abandoned" } {
+    const abandonedAt = this.abandonedMs > 0 && this.abandonedSince !== null ? this.abandonedSince + this.abandonedMs : Infinity;
+    const idleAt = this.idleSince + this.idleMs;
+    return abandonedAt <= idleAt ? { unloadAt: abandonedAt, reason: "abandoned" } : { unloadAt: idleAt, reason: "idle" };
   }
 
   dispose(): void {

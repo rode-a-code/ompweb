@@ -1,16 +1,24 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, Server, TriangleAlert } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import type { HostResourcesRow } from "@/lib/hosts/hub";
+import type { HostLoadedSessionsRow, HostResourcesRow } from "@/lib/hosts/hub";
+import type { LoadedSession, LoadedSessions } from "@/lib/hosts/link-protocol";
 import type { HostResources } from "@/lib/hosts/resource-types";
+import type { SessionInfo } from "@/lib/types";
+import { useSessionList } from "@/hooks/useSessionList";
+import { LOCAL_HOST_ID } from "@/lib/project-ordering";
+import { isRecord } from "@/lib/type-guards";
 import { usageTone } from "./AppShell-provider-usage";
 import { HOST_STATUS_COLOR, hostName } from "./host-status";
+import { ConfirmDialog } from "./ui/field";
 import { Dialog, DialogContent, DialogTitle } from "./ui/primitives";
 
 const COLLAPSED_STORAGE_KEY = "omp-web:host-resources-collapsed";
 const WARN_PERCENT = 90;
+/** The daemon reads its process table once per 10 s; asking more often gets the same answer. */
+const LOADED_SESSIONS_POLL_MS = 10_000;
 
 type Translate = (key: string, vars?: Record<string, string | number>) => string;
 
@@ -60,9 +68,14 @@ export function isHostLow(r: HostResources): boolean {
   return percentOf(memory.used, memory.total) >= WARN_PERCENT || (disk !== null && percentOf(disk.used, disk.total) >= WARN_PERCENT);
 }
 
-export function useHostResources(intervalMs = 5_000): { hosts: HostResourcesRow[] | null; failed: boolean } {
-  const [state, setState] = useState<{ hosts: HostResourcesRow[] | null; failed: boolean }>({ hosts: null, failed: false });
+/** Polls `url` every `intervalMs` while `active` and the tab is visible; nothing while either is false. `data` is the
+ * last answer `read` accepted (null before one); an answer `read` rejects leaves the state as it was; one that does not
+ * arrive within 15 s, or fails, sets `failed`. `reload` asks now (an unload's answer should show at once). */
+function usePoll<T>(url: string, active: boolean, intervalMs: number, read: (data: unknown) => T | null): { data: T | null; failed: boolean; reload: () => void } {
+  const [state, setState] = useState<{ data: T | null; failed: boolean }>({ data: null, failed: false });
+  const loadRef = useRef<() => void>(() => {});
   useEffect(() => {
+    if (!active) return;
     let timer: number | undefined;
     let controller: AbortController | null = null;
     const load = async () => {
@@ -74,10 +87,10 @@ export function useHostResources(intervalMs = 5_000): { hosts: HostResourcesRow[
       let timedOut = false;
       const deadline = window.setTimeout(() => { timedOut = true; current.abort(); }, 15_000);
       try {
-        const response = await fetch("/api/hosts/resources", { signal: current.signal });
+        const response = await fetch(url, { signal: current.signal });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data = await response.json() as { hosts?: HostResourcesRow[] };
-        if (Array.isArray(data.hosts)) setState({ hosts: data.hosts, failed: false });
+        const data = read(await response.json());
+        if (data !== null) setState({ data, failed: false });
       } catch {
         if (current.signal.aborted && !timedOut) return;
         setState((previous) => ({ ...previous, failed: true }));
@@ -86,16 +99,37 @@ export function useHostResources(intervalMs = 5_000): { hosts: HostResourcesRow[
       }
       timer = window.setTimeout(() => void load(), intervalMs);
     };
+    loadRef.current = () => void load();
     void load();
     const onVisibility = () => void load();
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
+      loadRef.current = () => {};
       window.clearTimeout(timer);
       controller?.abort();
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [intervalMs]);
-  return state;
+  }, [url, active, intervalMs, read]);
+  return { ...state, reload: () => loadRef.current() };
+}
+
+const readResources = (data: unknown): HostResourcesRow[] | null => (isRecord(data) && Array.isArray(data.hosts) ? (data.hosts as HostResourcesRow[]) : null);
+
+interface LoadedSessionsAnswer { hosts: HostLoadedSessionsRow[]; serverMemoryBytes: number | null }
+
+const readLoadedSessions = (data: unknown): LoadedSessionsAnswer | null => {
+  if (!isRecord(data) || !Array.isArray(data.hosts)) return null;
+  return { hosts: data.hosts as HostLoadedSessionsRow[], serverMemoryBytes: typeof data.serverMemoryBytes === "number" ? data.serverMemoryBytes : null };
+};
+
+export function useHostResources(intervalMs = 5_000): { hosts: HostResourcesRow[] | null; failed: boolean } {
+  const { data, failed } = usePoll("/api/hosts/resources", true, intervalMs, readResources);
+  return { hosts: data, failed };
+}
+
+/** The hosts' loaded omp sessions and their memory, polled only while `active` (the section is expanded). */
+function useLoadedSessions(active: boolean) {
+  return usePoll("/api/hosts/sessions", active, LOADED_SESSIONS_POLL_MS, readLoadedSessions);
 }
 
 function Meter({ label, used, total }: { label: string; used: number; total: number }) {
@@ -216,11 +250,135 @@ export function HostResourcesDialog({ hostId, onClose }: { hostId: string; onClo
   );
 }
 
+const noteStyle = { fontSize: 10.5, color: "var(--text-dim)", fontVariantNumeric: "tabular-nums" } as const;
+const unloadButtonStyle = { padding: "2px 8px", minHeight: 24, border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "transparent", color: "var(--text)", fontSize: 11, lineHeight: 1.2, flexShrink: 0 } as const;
+
+/** The memory of every omp the host runs that its daemon could read: the loaded sessions' process trees and the omp
+ * processes it does not run. Null when it could read none of them; nothing loaded and none elsewhere is zero. */
+function ompMemory(loaded: LoadedSessions): number | null {
+  let sum: number | null = loaded.sessions.length === 0 && (loaded.otherOmp === null || loaded.otherOmp.count === 0) ? 0 : null;
+  for (const session of loaded.sessions) if (session.memoryBytes !== null) sum = (sum ?? 0) + session.memoryBytes;
+  if (loaded.otherOmp?.memoryBytes != null) sum = (sum ?? 0) + loaded.otherOmp.memoryBytes;
+  return sum;
+}
+
+/** A loaded session's state for its row: what it does now, or when the daemon stops it unattended. */
+function sessionStateText(t: Translate, session: LoadedSession, now: number): string {
+  if (session.adopted) return t("hostResources.sessionInTerminal");
+  if (session.state === "busy") return t("hostResources.sessionRunning");
+  if (session.state === "starting") return t("hostResources.sessionStarting");
+  if (session.unloadAt !== null) return t("hostResources.sessionUnloadsIn", { minutes: Math.max(1, Math.ceil((session.unloadAt - now) / 60_000)) });
+  return t("hostResources.sessionInUse");
+}
+
+/** The session's title as the sidebar lists it (its name, else the start of its first message), else its working
+ * directory's name. */
+function sessionTitle(sessions: SessionInfo[], hostId: string, session: LoadedSession): string {
+  const listed = session.sessionId === null ? undefined : sessions.find((item) => item.id === session.sessionId && (item.hostId ?? LOCAL_HOST_ID) === hostId);
+  const folder = session.cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || session.cwd;
+  return (listed && (listed.name || listed.firstMessage.slice(0, 50))) || folder;
+}
+
+/** One host's loaded omp sessions under its meters: the omp memory, a row per session with its Unload button, and the omp
+ * processes the host runs elsewhere. An unload asks first: the background commands stop with the session. */
+function HostLoadedSessions({ row, t, onUnloaded }: { row: HostLoadedSessionsRow; t: Translate; onUnloaded: () => void }) {
+  const { sessions } = useSessionList();
+  const [confirm, setConfirm] = useState<LoadedSession | null>(null);
+  const [posting, setPosting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const loaded = row.loaded;
+  // Offline is said by the host's own row; no answer yet is no news.
+  if (row.status === "offline" || (loaded === null && row.problem === null)) return null;
+  const now = Date.now();
+  const total = loaded === null ? null : ompMemory(loaded);
+  const others = loaded !== null && loaded.otherOmp !== null && loaded.otherOmp.count > 0 ? loaded.otherOmp : null;
+  const unload = async (session: LoadedSession) => {
+    setPosting(true);
+    setError(null);
+    try {
+      const response = await fetch("/api/hosts/sessions/unload", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ hostId: row.id, ch: session.ch }) });
+      if (!response.ok) {
+        const body: unknown = await response.json().catch(() => null);
+        throw new Error(isRecord(body) && typeof body.error === "string" ? body.error : `HTTP ${response.status}`);
+      }
+      setConfirm(null);
+      onUnloaded();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setPosting(false);
+    }
+  };
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 4, padding: "0 6px 6px", minWidth: 0 }}>
+      {loaded === null ? <div style={noteStyle}>{t(row.problem === "unsupported" ? "hostResources.sessionsUnsupported" : "hostResources.sessionsUnavailable")}</div> : (
+        <>
+          <div style={{ display: "flex", flexWrap: "wrap", columnGap: 6, ...noteStyle }}>
+            <span>
+              {t("hostResources.ompMemory")}: <span style={{ color: "var(--text-muted)", fontWeight: 600 }}>{total === null ? t("hostResources.memoryUnknown") : formatBytes(total)}</span>
+            </span>
+            {loaded.daemonMemoryBytes !== null && <span>· {t("hostResources.daemonMemory", { memory: formatBytes(loaded.daemonMemoryBytes) })}</span>}
+          </div>
+          {loaded.sessions.length === 0 && others === null ? <div style={noteStyle}>{t("hostResources.noLoadedSessions")}</div> : (
+            <ul aria-label={t("hostResources.loadedSessions")} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 5 }}>
+              {loaded.sessions.map((session) => {
+                const title = sessionTitle(sessions, row.id, session);
+                return (
+                  <li key={session.ch} style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                    <span style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 1 }}>
+                      <span title={title} style={{ fontSize: 11.5, color: "var(--text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{title}</span>
+                      <span style={{ ...noteStyle, fontSize: 10, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {session.memoryBytes === null ? t("hostResources.memoryUnknown") : formatBytes(session.memoryBytes)} · {sessionStateText(t, session, now)}
+                      </span>
+                    </span>
+                    {!session.adopted && (
+                      <button
+                        type="button"
+                        className="ui-focus-ring"
+                        disabled={!session.canUnload || posting}
+                        aria-label={t("hostResources.unloadAria", { session: title })}
+                        style={{ ...unloadButtonStyle, opacity: session.canUnload ? 1 : 0.55, cursor: session.canUnload ? "pointer" : "default" }}
+                        onClick={() => { setError(null); setConfirm(session); }}
+                      >
+                        {t("hostResources.unload")}
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+              {others !== null && (
+                <li style={noteStyle}>
+                  {t("hostResources.ompElsewhere", { count: others.count })}{others.memoryBytes !== null ? ` · ${formatBytes(others.memoryBytes)}` : ""}
+                </li>
+              )}
+            </ul>
+          )}
+        </>
+      )}
+      {error && <div role="alert" style={{ fontSize: 11, color: "var(--status-error)", overflowWrap: "anywhere" }}>{error}</div>}
+      <ConfirmDialog
+        open={confirm !== null}
+        onOpenChange={(open) => { if (!open) setConfirm(null); }}
+        title={t("hostResources.unloadTitle")}
+        description={confirm ? [
+          t("hostResources.unloadBody", { memory: confirm.memoryBytes === null ? "—" : formatBytes(confirm.memoryBytes) }),
+          confirm.childProcesses > 0 ? t("hostResources.unloadBackground", { count: confirm.childProcesses }) : null,
+        ].filter(Boolean).join("\n") : undefined}
+        confirmLabel={t("hostResources.unload")}
+        danger={confirm !== null && confirm.childProcesses > 0}
+        busy={posting}
+        onConfirm={() => { if (confirm) void unload(confirm); }}
+      />
+    </div>
+  );
+}
+
 export function HostResourcesBar() {
   const { t } = useI18n();
   const { hosts, failed } = useHostResources();
   const [open, setOpen] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(true);
+  const loaded = useLoadedSessions(!collapsed);
   useEffect(() => {
     try {
       if (window.localStorage.getItem(COLLAPSED_STORAGE_KEY) === "false") setCollapsed(false);
@@ -256,6 +414,9 @@ export function HostResourcesBar() {
             <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 2, minHeight: 0, overflowY: "auto" }}>
               {hosts.map((row) => {
                 const name = hostName(t, row);
+                // Until the first answer each host shows nothing; a failed one says so.
+                const sessions = loaded.data?.hosts.find((host) => host.id === row.id)
+                  ?? (loaded.failed ? { id: row.id, label: row.label, status: row.status, loaded: null, problem: "failed" as const } : null);
                 return (
                   <li key={row.id}>
                     <button
@@ -271,10 +432,14 @@ export function HostResourcesBar() {
                       {row.resources ? <SummaryMeters resources={row.resources} t={t} />
                         : <span style={{ fontSize: 10.5, color: "var(--text-dim)" }}>{unavailableText(t, row)}</span>}
                     </button>
+                    {!collapsed && sessions && <HostLoadedSessions row={sessions} t={t} onUnloaded={loaded.reload} />}
                   </li>
                 );
               })}
             </ul>
+            {!collapsed && loaded.data?.serverMemoryBytes != null && (
+              <div style={{ ...noteStyle, padding: "2px 6px 4px" }}>{t("hostResources.serverMemory", { memory: formatBytes(loaded.data.serverMemoryBytes) })}</div>
+            )}
           </div>
         </div>
       )}

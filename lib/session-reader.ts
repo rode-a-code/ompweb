@@ -211,18 +211,29 @@ export function invalidateSessionListCache(): void {
   invalidateAllSessionScanCaches();
 }
 
+/** How much of the session caches a change invalidates. */
+export type SessionCacheScope =
+  /** One known session file changed: the list metadata and that file's parse caches. */
+  | { scope: "file"; file: string }
+  /** Only the list metadata: a channel that has not named its session file yet. Its scan memo keys on size and mtime,
+   * so the next list reads the file's new window anyway. */
+  | { scope: "list" }
+  /** Every cache: a file appeared, moved or went away, or the changed file is unknown. */
+  | { scope: "all" };
+
+export function invalidateSessions(scope: SessionCacheScope): void {
+  if (scope.scope === "all") return invalidateSessionListCache();
+  invalidateSessionListMeta();
+  if (scope.scope === "file") invalidateSessionEntriesCache(scope.file);
+}
+
 /** Invalidate session-list metadata plus ONLY the given file's parse caches
  * when the path is known; without a path, fall back to the full flush (list
  * + every session's parse caches). This is the shared entry point for code
  * that edits a session and knows which file it touched — a busy session must
  * not force unrelated open sessions to re-parse their transcripts. */
 export function invalidateSessionCaches(filePath?: string): void {
-  if (filePath) {
-    invalidateSessionListMeta();
-    invalidateSessionEntriesCache(filePath);
-  } else {
-    invalidateSessionListCache();
-  }
+  invalidateSessions(filePath ? { scope: "file", file: filePath } : { scope: "all" });
 }
 
 /** Invalidate ONLY the per-session caches for one session file (full-entry

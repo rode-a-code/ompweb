@@ -3598,6 +3598,47 @@ html[data-touch-targets="accessible"] .chat-scroll-bottom {
 html[data-touch-targets="accessible"] .message-copy-action {
   min-height: 44px;
 }
+
+/* Actions for a text selection in the transcript (components/SelectionMenu). Fixed inside a body portal: the chat
+   column clips its own overflow, and the menu has to reach over the composer when the selection sits low. */
+.selection-menu {
+  position: fixed;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  user-select: none;
+}
+.selection-menu-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: none;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color var(--dur-fast) var(--ease-out-warm);
+}
+.selection-menu-item:hover,
+.selection-menu-item:active {
+  background: var(--bg-hover);
+}
+html[data-touch-targets="accessible"] .selection-menu-item {
+  min-height: 44px;
+}
+@media (max-width: 640px) and (pointer: coarse) and (hover: none) {
+  html:not([data-touch-targets="compact"]):not([data-touch-targets="accessible"]) .selection-menu-item {
+    min-height: 40px;
+  }
+}
 .message-overflow-toggle {
   display: inline-flex;
   align-items: center;

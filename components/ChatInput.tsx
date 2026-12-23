@@ -286,6 +286,8 @@ export interface ChatInputHandle {
   insertText: (text: string) => void;
   insertIfEmpty: (text: string, options?: PromptSendOptions) => void;
   prependText: (text: string) => void;
+  /** Replaces the whole draft, caret at its end; an updater is handed the current text (the transcript selection's "Add to chat"). */
+  setText: (text: string | ((draft: string) => string)) => void;
   addFiles: (files: File[]) => void;
   openContextPanel: () => void;
   /** Retarget captured queue recoveries before a confirmed move can render. */
@@ -676,6 +678,20 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         if (!ta) return;
         ta.focus();
         ta.setSelectionRange(combined.length, combined.length);
+        ta.style.height = "auto";
+        ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
+      });
+    },
+    setText(next: string | ((draft: string) => string)) {
+      const ta = textareaRef.current;
+      const text = typeof next === "function" ? next(ta ? ta.value : value) : next;
+      setValue(text);
+      setAtQuery(null);
+      setSlashMatch(null);
+      requestAnimationFrame(() => {
+        if (!ta) return;
+        ta.focus();
+        ta.setSelectionRange(text.length, text.length);
         ta.style.height = "auto";
         ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
       });
@@ -4026,6 +4042,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                       contextUsage={contextUsage}
                       modelCapacity={modelCapacity}
                       generationSpeed={generationSpeed}
+                      sessionRunning={isStreaming}
                     />
                     <button
                       type="button"

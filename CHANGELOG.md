@@ -6,6 +6,17 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ## [Unreleased]
 
+## [v0.9.0-rode.6] - 2026-12-23
+
+### Added
+- **Add to chat.** Select text in the chat and a small menu offers "Add to chat", which quotes it into the message box and leaves the cursor below the quote, and "Copy".
+- **omp memory and loaded sessions** (sidebar → Host resources): how much memory omp uses, which sessions are loaded, how much each takes and when it will be unloaded, with an **Unload** button.
+
+### Fixed
+- **Session cost and token totals** in the context panel counted only what was on screen since the last compaction. They now cover the whole session, including subagents and advisors. The Usage page also counts compaction and title calls now, so its totals are a little higher.
+- **Less work on the server.** Every agent start or stop in any session re-read the whole session list; now only the changed session is read again.
+- **Z.AI's Zread quota** no longer takes a row in the provider usage list.
+
 ## [v0.9.0-rode.5] - 2026-12-23
 
 ### Changed
