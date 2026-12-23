@@ -21,7 +21,7 @@ export interface ProcessRow {
  * A child is a row whose parent pid is a member's AND that started no later than that member: Windows hands a dead
  * parent's pid to the next process, so a row older than the member carrying its parent's pid belongs to an earlier one.
  * A child of unknown start counts. A parent that already exited takes its subtree out of the table's reach. */
-export function processTree(table: readonly ProcessRow[], roots: Iterable<number>): ProcessRow[] {
+export function processTree(table: readonly ProcessRow[], roots: Iterable<number>, without: ReadonlySet<number> = new Set()): ProcessRow[] {
   const byPid = new Map<number, ProcessRow>();
   const children = new Map<number, ProcessRow[]>();
   for (const row of table) {
@@ -37,7 +37,7 @@ export function processTree(table: readonly ProcessRow[], roots: Iterable<number
   }
   while (queue.length > 0) {
     const row = queue.pop()!;
-    if (seen.has(row.pid)) continue;
+    if (seen.has(row.pid) || without.has(row.pid)) continue;
     seen.add(row.pid);
     tree.push(row);
     for (const child of children.get(row.pid) ?? []) {
@@ -62,6 +62,13 @@ export function knownMemory(rows: readonly ProcessRow[]): number | null {
 }
 
 const OMP_NAME_RE = /^(?:omp|ompweb-omp)(?:\.exe)?$/i;
+
+/** Whether `row` is omp's per-user worker daemon, which every session shares: the headless browser, tool servers and
+ * background services hang off it, so their memory is no one session's. */
+export function isSharedOmpDaemon(row: ProcessRow): boolean {
+  return OMP_NAME_RE.test(row.name) && row.command?.includes("__omp_worker_daemon") === true;
+}
+
 /** What the web apps and the daemon run their omp for: its broker and gateway, plugin lists and probes. A session's omp
  * (a terminal's, another daemon's `--headless` child) carries none of these as its first argument. */
 const OMP_HELPER_ARGS = new Set(["auth-broker", "auth-gateway", "plugin", "--version", "--runner-info", "--smoke-test"]);

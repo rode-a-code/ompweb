@@ -6,6 +6,15 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ## [Unreleased]
 
+## [v0.9.0-rode.7] - 2026-12-23
+
+### Added
+- **Open a loaded session** by clicking it under Host resources, as in the session list.
+
+### Fixed
+- **Session cost and totals** no longer show a small number first and then jump. The last totals show while they are read again.
+- **omp memory** now includes omp's shared headless browser and tool servers, listed on their own line.
+
 ## [v0.9.0-rode.6] - 2026-12-23
 
 ### Added

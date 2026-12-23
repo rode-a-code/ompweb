@@ -5288,6 +5288,24 @@ html[data-touch-targets="accessible"] :is(.extension-choice, .extension-field) {
   background: var(--bg-hover);
 }
 
+/* A loaded session's row: opens the session, as its row in the session list does. */
+.host-resources-session {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 2px 4px;
+  margin: 0 -4px;
+  border: none;
+  border-radius: var(--radius-control);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.host-resources-session:hover { background: var(--bg-hover); }
+
 .host-resources-host {
   display: flex;
   flex-direction: column;

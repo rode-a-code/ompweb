@@ -24,7 +24,7 @@ import { SessionWakes } from "./session-wakes";
 import type { SessionInfo } from "../types";
 import { CONFIG_VERSION_RE, CREATION_ID_RE, encodeLine, HostOpError, isHostOp, LINK_LIMITS, LINK_PROTOCOL_VERSION, SESSION_OP_PARAMS, type DownMessage, type LoadedSessions, type OpenChannelRequest, type UnknownMessage } from "./link-protocol";
 import { localHost, resolveSpawnCwdResult } from "./local-host";
-import { knownMemory, otherOmpProcesses, ProcessTableCache, processTree, startedPrograms } from "./process-snapshot";
+import { isSharedOmpDaemon, knownMemory, otherOmpProcesses, ProcessTableCache, processTree, startedPrograms } from "./process-snapshot";
 import { invalidateSessions } from "../session-reader";
 import { listenHostSocket, type HostSocket } from "./omp-socket";
 import { sessionOps } from "./session-ops";
@@ -291,15 +291,23 @@ export function runHostDaemon(options: DaemonOptions): HostDaemon {
       ch: session.ch, sessionId: session.sessionId, cwd: session.cwd, state: session.state, watched: session.watched, adopted: session.adopted,
       canUnload: session.canUnload, unloadAt: session.unloadAt, unloadReason: session.unloadReason,
     }));
-    if (table === null) return { sessions: rows.map((row) => ({ ...row, memoryBytes: null, childProcesses: 0 })), daemonMemoryBytes, otherOmp: null };
-    const trees = new Map(loaded.map(({ ch, pid }) => [ch, pid === null ? [] : processTree(table, [pid])]));
-    const own = new Set([...trees.values()].flat().map((row) => row.pid));
+    if (table === null) return { sessions: rows.map((row) => ({ ...row, memoryBytes: null, childProcesses: 0 })), daemonMemoryBytes, otherOmp: null, sharedTools: null };
+    // omp's shared daemon may hang under the session that first started it: neither tree takes the other's processes.
+    const sharedRoots = new Set(table.filter(isSharedOmpDaemon).map((row) => row.pid));
+    const channelRoots = new Set(loaded.flatMap(({ pid }) => pid === null ? [] : [pid]));
+    const trees = new Map(loaded.map(({ ch, pid }) => [ch, pid === null ? [] : processTree(table, [pid], sharedRoots)]));
+    const shared = processTree(table, sharedRoots, channelRoots);
+    const own = new Set([...trees.values(), shared].flat().map((row) => row.pid));
     const other = otherOmpProcesses(table, own);
     const sessions = rows.map((row) => {
       const tree = trees.get(row.ch) ?? [];
       return { ...row, memoryBytes: knownMemory(tree), childProcesses: startedPrograms(tree) };
     });
-    return { sessions, daemonMemoryBytes, otherOmp: { count: other.length, memoryBytes: knownMemory(other) } };
+    return {
+      sessions, daemonMemoryBytes,
+      otherOmp: { count: other.length, memoryBytes: knownMemory(other) },
+      sharedTools: shared.length === 0 ? null : { memoryBytes: knownMemory(shared) },
+    };
   }
 
   function channelsChanged(ch: string): void {

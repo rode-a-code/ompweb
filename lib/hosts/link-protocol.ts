@@ -158,6 +158,9 @@ export interface LoadedSessions {
   /** The omp processes of the host that this daemon does not run (a terminal's, another daemon's sessions); null when
    * the process table cannot be read. */
   otherOmp: { count: number; memoryBytes: number | null } | null;
+  /** omp's shared worker daemon with everything under it (headless browser, tool servers, services); null when none
+   * runs, the table cannot be read, or the daemon is too old to report it. */
+  sharedTools: { memoryBytes: number | null } | null;
 }
 
 export type OpenChannelRequest = { sessionId: string | null; launch: SpawnRequest; replaceAdvisor?: boolean; preparing?: boolean; expectedChannel?: string };
@@ -602,9 +605,12 @@ export function decodeLoadedSessions(value: unknown): LoadedSessions {
   });
   const other = value.otherOmp;
   if (other !== null && !isObj(other)) fail("otherOmp must be an object or null");
+  const shared = value.sharedTools ?? null;
+  if (shared !== null && !isObj(shared)) fail("sharedTools must be an object or null");
   return {
     sessions, daemonMemoryBytes: nullableCount(value, "daemonMemoryBytes"),
     otherOmp: other === null ? null : { count: count(other, "count"), memoryBytes: nullableCount(other, "memoryBytes") },
+    sharedTools: shared === null ? null : { memoryBytes: nullableCount(shared, "memoryBytes") },
   };
 }
 

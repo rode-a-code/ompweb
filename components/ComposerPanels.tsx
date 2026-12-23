@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Activity, Bot, Check, ChevronDown, ChevronsDown, Copy,
   CircleDollarSign, Clock3, Cpu, Gauge, GitBranch, Network, RefreshCw,
@@ -469,15 +469,40 @@ function sessionUsageOf(body: unknown): SessionUsage | null {
   return body as unknown as SessionUsage;
 }
 
+const USAGE_STORAGE_KEY = "omp-web:session-usage";
+/** Sessions whose last totals the browser keeps. */
+const USAGE_STORED_SESSIONS = 30;
+
+function storedUsages(): Record<string, unknown> {
+  try {
+    const stored: unknown = JSON.parse(window.localStorage.getItem(USAGE_STORAGE_KEY) ?? "{}");
+    return isRecord(stored) ? stored : {};
+  } catch {
+    return {};
+  }
+}
+
+function storeUsage(sessionId: string, usage: SessionUsage): void {
+  const others = Object.entries(storedUsages()).filter(([id]) => id !== sessionId);
+  try {
+    window.localStorage.setItem(USAGE_STORAGE_KEY, JSON.stringify(Object.fromEntries([...others, [sessionId, usage]].slice(-USAGE_STORED_SESSIONS))));
+  } catch {
+    // Storage full or refused: the next open reads the totals again.
+  }
+}
+
 /** The session's whole-file totals (lib/session-usage.ts) while the context panel is mounted. Read again when the
- * loaded stats change and, slowly, while the session runs; `undefined` until the first read answered. A session
- * without a file has nothing to sum. */
+ * loaded stats change and, slowly, while the session runs; until a read answers, the totals last read for the session.
+ * `state`: `reading` (no totals yet), `updating` (the last read ones, a read under way), `fresh`, `lastRead` (the host
+ * could not sum it now), `none` (nothing to sum, or it cannot and nothing was read before). */
 function useSessionUsage(sessionFile: string | null | undefined, sessionId: string | undefined, revision: string | null, running: boolean) {
   const [answer, setAnswer] = useState<{ sessionId: string; usage: SessionUsage | null } | null>(null);
+  const stored = useMemo(() => sessionId ? sessionUsageOf(storedUsages()[sessionId]) : null, [sessionId]);
   useEffect(() => {
     if (!sessionId || !sessionFile) return;
     let alive = true;
     let reading = false;
+    let more: ReturnType<typeof setTimeout> | undefined;
     const read = (onlyWhenVisible = false) => {
       // One read at a time; the ones while the session runs wait for a visible tab.
       if (reading || (onlyWhenVisible && document.hidden)) return;
@@ -485,7 +510,15 @@ function useSessionUsage(sessionFile: string | null | undefined, sessionId: stri
       fetch(`/api/sessions/${encodeURIComponent(sessionId)}/usage`, { cache: "no-store" })
         .then((response) => (response.ok ? response.json() : null))
         .then((body: unknown) => {
-          if (alive) setAnswer({ sessionId, usage: sessionUsageOf(body) });
+          if (!alive) return;
+          const usage = sessionUsageOf(body);
+          setAnswer({ sessionId, usage });
+          if (usage?.complete) storeUsage(sessionId, usage);
+          // A read that stopped at its budget goes on from there: ask again for the rest.
+          else if (usage) {
+            clearTimeout(more);
+            more = setTimeout(() => read(true), 1_000);
+          }
         })
         // A read that failed on the way keeps the totals it last showed.
         .catch(() => {})
@@ -499,11 +532,16 @@ function useSessionUsage(sessionFile: string | null | undefined, sessionId: stri
     return () => {
       alive = false;
       clearTimeout(first);
+      clearTimeout(more);
       clearInterval(timer);
     };
   }, [sessionId, sessionFile, revision, running]);
-  if (!sessionFile) return null;
-  return answer && answer.sessionId === sessionId ? answer.usage : undefined;
+  if (!sessionFile) return { usage: null, state: "none" } as const;
+  const fresh = answer && answer.sessionId === sessionId ? answer.usage : undefined;
+  // A read still short of the whole session would take the shown totals back down.
+  if (fresh && (fresh.complete || !stored)) return { usage: fresh, state: "fresh" } as const;
+  if (stored) return { usage: stored, state: fresh === null ? "lastRead" : "updating" } as const;
+  return { usage: null, state: fresh === null ? "none" : "reading" } as const;
 }
 
 /** Context detail for the composer ring popover: usage bar plus the full
@@ -533,7 +571,7 @@ export function ContextDetailPanel({ sessionStats, contextUsage, modelCapacity, 
   const revision = sessionStats
     ? `${sessionStats.userMessages}/${sessionStats.assistantMessages}/${sessionStats.toolCalls}/${sessionStats.toolResults}/${sessionStats.tokens.input}/${sessionStats.tokens.output}/${sessionStats.tokens.cacheRead}/${sessionStats.tokens.cacheWrite}/${sessionStats.cost}`
     : null;
-  const whole = useSessionUsage(sessionStats?.sessionFile, sessionStats?.sessionId, revision, sessionRunning);
+  const { usage: whole, state: wholeState } = useSessionUsage(sessionStats?.sessionFile, sessionStats?.sessionId, revision, sessionRunning);
   if (!sessionStats && !ctx) return null;
 
   const pct = ctx?.percent ?? null;
@@ -542,7 +580,17 @@ export function ContextDetailPanel({ sessionStats, contextUsage, modelCapacity, 
     : pct !== null && pct > 70
       ? "var(--status-warning)"
       : "var(--text-muted)";
-  // Whole-session totals where the session's files could be summed; else what the loaded messages hold.
+  // Whole-session totals where the session's files could be summed; else what the loaded messages hold. While the first
+  // read runs there is no number to show: the loaded ones are a fraction of a compacted session's.
+  const pending = wholeState === "reading";
+  const count = (value: number) => pending ? "…" : value.toLocaleString(locale);
+  const usageLabel = {
+    reading: "composerContext.usageReading",
+    updating: "composerContext.usageUpdating",
+    fresh: "composerContext.usageWholeSession",
+    lastRead: "composerContext.usageLastRead",
+    none: "composerContext.usageSinceCompaction",
+  }[wholeState];
   const messages = whole?.messages ?? (sessionStats && {
     user: sessionStats.userMessages,
     assistant: sessionStats.assistantMessages,
@@ -552,8 +600,8 @@ export function ContextDetailPanel({ sessionStats, contextUsage, modelCapacity, 
   });
   const sums = whole ? whole.total : sessionStats?.tokens;
   const cost = whole ? whole.total.cost : sessionStats?.cost;
-  const costStr = cost !== undefined ? formatCost(cost) : null;
-  const cacheHitRate = sums ? getCacheHitRate(sums.input, sums.cacheRead) : null;
+  const costStr = pending ? "…" : cost !== undefined ? formatCost(cost) : null;
+  const cacheHitRate = sums && !pending ? getCacheHitRate(sums.input, sums.cacheRead) : null;
 
   const copyField = (field: "file" | "id", value: string) => {
     void copyText(value).then(() => {
@@ -621,11 +669,7 @@ export function ContextDetailPanel({ sessionStats, contextUsage, modelCapacity, 
           ) : null}
           {sessionStats && messages && sums && (
             <div>
-              {whole !== undefined ? (
-                <div style={{ fontSize: 10, color: "var(--text-dim)", margin: "0 0 4px" }}>
-                  {whole ? t("composerContext.usageWholeSession") : t("composerContext.usageSinceCompaction")}
-                </div>
-              ) : null}
+              <div style={{ fontSize: 10, color: "var(--text-dim)", margin: "0 0 4px" }}>{t(usageLabel)}</div>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 12, fontSize: 11, fontFamily: "var(--font-mono)" }}>
                 <div style={{ minWidth: 0 }}>
                   <h4 style={sectionTitleStyle}>{t("appShell.sectionSessionInfo")}</h4>
@@ -635,19 +679,19 @@ export function ContextDetailPanel({ sessionStats, contextUsage, modelCapacity, 
                 </div>
                 <div style={{ minWidth: 0 }}>
                   <h4 style={sectionTitleStyle}>{t("appShell.sectionMessages")}</h4>
-                  {statRow(t("appShell.statUser"), messages.user.toLocaleString(locale))}
-                  {statRow(t("appShell.statAssistant"), messages.assistant.toLocaleString(locale))}
-                  {statRow(t("appShell.statToolCalls"), messages.toolCalls.toLocaleString(locale))}
-                  {statRow(t("appShell.statToolResults"), messages.toolResults.toLocaleString(locale))}
-                  {statRow(t("appShell.statTotal"), messages.total.toLocaleString(locale))}
+                  {statRow(t("appShell.statUser"), count(messages.user))}
+                  {statRow(t("appShell.statAssistant"), count(messages.assistant))}
+                  {statRow(t("appShell.statToolCalls"), count(messages.toolCalls))}
+                  {statRow(t("appShell.statToolResults"), count(messages.toolResults))}
+                  {statRow(t("appShell.statTotal"), count(messages.total))}
                 </div>
                 <div style={{ minWidth: 0 }}>
                   <h4 style={sectionTitleStyle}>{t("appShell.sectionTokens")}</h4>
-                  {statRow(t("appShell.statInput"), sums.input.toLocaleString(locale))}
-                  {statRow(t("appShell.statOutput"), sums.output.toLocaleString(locale))}
-                  {sums.cacheRead > 0 ? statRow(t("appShell.statCacheRead"), sums.cacheRead.toLocaleString(locale)) : null}
-                  {sums.cacheWrite > 0 ? statRow(t("appShell.statCacheWrite"), sums.cacheWrite.toLocaleString(locale)) : null}
-                  {statRow(t("appShell.statTotal"), sums.total.toLocaleString(locale))}
+                  {statRow(t("appShell.statInput"), count(sums.input))}
+                  {statRow(t("appShell.statOutput"), count(sums.output))}
+                  {sums.cacheRead > 0 ? statRow(t("appShell.statCacheRead"), count(sums.cacheRead)) : null}
+                  {sums.cacheWrite > 0 ? statRow(t("appShell.statCacheWrite"), count(sums.cacheWrite)) : null}
+                  {statRow(t("appShell.statTotal"), count(sums.total))}
                   {cacheHitRate !== null ? statRow(t("appShell.statCacheRate"), formatPercent(cacheHitRate)) : null}
                   {costStr ? statRow(t("appShell.statCost"), costStr) : null}
                   {whole ? shareRow(t("composerContext.usageSubagents"), whole.artifacts) : null}

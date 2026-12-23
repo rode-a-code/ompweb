@@ -43,8 +43,10 @@ function mount(body, status = 200) {
 test("the panel shows the session's whole-file totals, with what the subagents and the inherited history spent of them", async () => {
   const { asked, view } = mount(whole);
   try {
-    // Nothing to take back until the route answered.
-    assert.doesNotMatch(view.container.innerHTML, /Whole session|Since the last compaction/);
+    // No number to take back until the route answered: the loaded ones are a fraction of a compacted session's.
+    assert.match(view.container.innerHTML, /Reading the whole session/);
+    assert.match(view.container.innerHTML, row("Cost", "…"));
+    assert.doesNotMatch(view.container.innerHTML, /\$0\.50<|Since the last compaction/);
     await readDone();
     assert.deepEqual(asked, ["/api/sessions/s1/usage"]);
     const html = view.container.innerHTML;
@@ -97,4 +99,27 @@ test("a session without a file asks for nothing, and a read that stopped at its 
   }
 });
 
-afterEach(() => cleanup());
+test("reopening the panel shows the totals read last while they are read again, and keeps them if the host cannot", async () => {
+  const first = mount(whole);
+  await readDone();
+  first.view.unmount();
+
+  // A later read that stopped short of the whole session does not take the totals back down.
+  const again = mount({ ...whole, total: sums(10, 20, 0.1), complete: false });
+  assert.match(again.view.container.innerHTML, /Whole session · updating/);
+  assert.match(again.view.container.innerHTML, row("Cost", "$12.50"));
+  await readDone();
+  assert.match(again.view.container.innerHTML, row("Cost", "$12.50"));
+  again.view.unmount();
+
+  const down = mount({ error: "not supported" }, 501);
+  await readDone();
+  assert.match(down.view.container.innerHTML, /Whole session · as last read/);
+  assert.match(down.view.container.innerHTML, row("Cost", "$12.50"));
+  down.view.unmount();
+});
+
+afterEach(() => {
+  cleanup();
+  window.localStorage.clear();
+});

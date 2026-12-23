@@ -253,12 +253,14 @@ export function HostResourcesDialog({ hostId, onClose }: { hostId: string; onClo
 const noteStyle = { fontSize: 10.5, color: "var(--text-dim)", fontVariantNumeric: "tabular-nums" } as const;
 const unloadButtonStyle = { padding: "2px 8px", minHeight: 24, border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "transparent", color: "var(--text)", fontSize: 11, lineHeight: 1.2, flexShrink: 0 } as const;
 
-/** The memory of every omp the host runs that its daemon could read: the loaded sessions' process trees and the omp
- * processes it does not run. Null when it could read none of them; nothing loaded and none elsewhere is zero. */
+/** The memory of every omp the host runs that its daemon could read: the loaded sessions' process trees, omp's shared
+ * daemon with what it runs, and the omp processes outside both. Null when it could read none; nothing running is zero. */
 function ompMemory(loaded: LoadedSessions): number | null {
-  let sum: number | null = loaded.sessions.length === 0 && (loaded.otherOmp === null || loaded.otherOmp.count === 0) ? 0 : null;
-  for (const session of loaded.sessions) if (session.memoryBytes !== null) sum = (sum ?? 0) + session.memoryBytes;
-  if (loaded.otherOmp?.memoryBytes != null) sum = (sum ?? 0) + loaded.otherOmp.memoryBytes;
+  const nothing = loaded.sessions.length === 0 && loaded.sharedTools === null && (loaded.otherOmp === null || loaded.otherOmp.count === 0);
+  let sum: number | null = nothing ? 0 : null;
+  for (const bytes of [...loaded.sessions.map((session) => session.memoryBytes), loaded.sharedTools?.memoryBytes, loaded.otherOmp?.memoryBytes]) {
+    if (bytes != null) sum = (sum ?? 0) + bytes;
+  }
   return sum;
 }
 
@@ -273,15 +275,15 @@ function sessionStateText(t: Translate, session: LoadedSession, now: number): st
 
 /** The session's title as the sidebar lists it (its name, else the start of its first message), else its working
  * directory's name. */
-function sessionTitle(sessions: SessionInfo[], hostId: string, session: LoadedSession): string {
-  const listed = session.sessionId === null ? undefined : sessions.find((item) => item.id === session.sessionId && (item.hostId ?? LOCAL_HOST_ID) === hostId);
+function sessionTitle(listed: SessionInfo | undefined, session: LoadedSession): string {
   const folder = session.cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || session.cwd;
   return (listed && (listed.name || listed.firstMessage.slice(0, 50))) || folder;
 }
 
-/** One host's loaded omp sessions under its meters: the omp memory, a row per session with its Unload button, and the omp
- * processes the host runs elsewhere. An unload asks first: the background commands stop with the session. */
-function HostLoadedSessions({ row, t, onUnloaded }: { row: HostLoadedSessionsRow; t: Translate; onUnloaded: () => void }) {
+/** One host's loaded omp sessions under its meters: the omp memory, a row per session (opening it as the session list
+ * does) with its Unload button, and the omp memory outside those sessions. An unload asks first: the background commands
+ * stop with the session. */
+function HostLoadedSessions({ row, t, onUnloaded, onOpenSession }: { row: HostLoadedSessionsRow; t: Translate; onUnloaded: () => void; onOpenSession: (session: SessionInfo) => void }) {
   const { sessions } = useSessionList();
   const [confirm, setConfirm] = useState<LoadedSession | null>(null);
   const [posting, setPosting] = useState(false);
@@ -292,6 +294,7 @@ function HostLoadedSessions({ row, t, onUnloaded }: { row: HostLoadedSessionsRow
   const now = Date.now();
   const total = loaded === null ? null : ompMemory(loaded);
   const others = loaded !== null && loaded.otherOmp !== null && loaded.otherOmp.count > 0 ? loaded.otherOmp : null;
+  const shared = loaded?.sharedTools ?? null;
   const unload = async (session: LoadedSession) => {
     setPosting(true);
     setError(null);
@@ -319,18 +322,26 @@ function HostLoadedSessions({ row, t, onUnloaded }: { row: HostLoadedSessionsRow
             </span>
             {loaded.daemonMemoryBytes !== null && <span>· {t("hostResources.daemonMemory", { memory: formatBytes(loaded.daemonMemoryBytes) })}</span>}
           </div>
-          {loaded.sessions.length === 0 && others === null ? <div style={noteStyle}>{t("hostResources.noLoadedSessions")}</div> : (
+          {loaded.sessions.length === 0 && others === null && shared === null ? <div style={noteStyle}>{t("hostResources.noLoadedSessions")}</div> : (
             <ul aria-label={t("hostResources.loadedSessions")} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 5 }}>
               {loaded.sessions.map((session) => {
-                const title = sessionTitle(sessions, row.id, session);
+                const listed = session.sessionId === null ? undefined : sessions.find((item) => item.id === session.sessionId && (item.hostId ?? LOCAL_HOST_ID) === row.id);
+                const title = sessionTitle(listed, session);
+                const summary = (
+                  <>
+                    <span title={title} style={{ fontSize: 11.5, color: "var(--text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "100%" }}>{title}</span>
+                    <span style={{ ...noteStyle, fontSize: 10, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "100%" }}>
+                      {session.memoryBytes === null ? t("hostResources.memoryUnknown") : formatBytes(session.memoryBytes)} · {sessionStateText(t, session, now)}
+                    </span>
+                  </>
+                );
                 return (
                   <li key={session.ch} style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-                    <span style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 1 }}>
-                      <span title={title} style={{ fontSize: 11.5, color: "var(--text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{title}</span>
-                      <span style={{ ...noteStyle, fontSize: 10, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {session.memoryBytes === null ? t("hostResources.memoryUnknown") : formatBytes(session.memoryBytes)} · {sessionStateText(t, session, now)}
-                      </span>
-                    </span>
+                    {listed ? (
+                      <button type="button" className="ui-focus-ring host-resources-session" aria-label={t("hostResources.openSession", { session: title })} onClick={() => onOpenSession(listed)}>
+                        {summary}
+                      </button>
+                    ) : <span style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 1 }}>{summary}</span>}
                     {!session.adopted && (
                       <button
                         type="button"
@@ -346,6 +357,11 @@ function HostLoadedSessions({ row, t, onUnloaded }: { row: HostLoadedSessionsRow
                   </li>
                 );
               })}
+              {shared !== null && (
+                <li style={noteStyle}>
+                  {t("hostResources.ompShared", { memory: shared.memoryBytes === null ? t("hostResources.memoryUnknown") : formatBytes(shared.memoryBytes) })}
+                </li>
+              )}
               {others !== null && (
                 <li style={noteStyle}>
                   {t("hostResources.ompElsewhere", { count: others.count })}{others.memoryBytes !== null ? ` · ${formatBytes(others.memoryBytes)}` : ""}
@@ -373,7 +389,7 @@ function HostLoadedSessions({ row, t, onUnloaded }: { row: HostLoadedSessionsRow
   );
 }
 
-export function HostResourcesBar() {
+export function HostResourcesBar({ onOpenSession }: { onOpenSession: (session: SessionInfo) => void }) {
   const { t } = useI18n();
   const { hosts, failed } = useHostResources();
   const [open, setOpen] = useState<string | null>(null);
@@ -432,7 +448,7 @@ export function HostResourcesBar() {
                       {row.resources ? <SummaryMeters resources={row.resources} t={t} />
                         : <span style={{ fontSize: 10.5, color: "var(--text-dim)" }}>{unavailableText(t, row)}</span>}
                     </button>
-                    {!collapsed && sessions && <HostLoadedSessions row={sessions} t={t} onUnloaded={loaded.reload} />}
+                    {!collapsed && sessions && <HostLoadedSessions row={sessions} t={t} onUnloaded={loaded.reload} onOpenSession={onOpenSession} />}
                   </li>
                 );
               })}

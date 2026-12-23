@@ -2205,7 +2205,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
         </div>
 
       {/* Provider usage bar — pinned above Settings */}
-      <HostResourcesBar />
+      <HostResourcesBar onOpenSession={handleSelectSessionFromList} />
       {usageVisible && <ProviderUsageBar />}
       {/* Pinned footer: Settings */}
       <div style={{ borderTop: "1px solid var(--border)", flexShrink: 0 }}>
