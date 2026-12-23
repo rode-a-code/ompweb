@@ -6,6 +6,11 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ## [Unreleased]
 
+## [v0.9.0-rode.8] - 2026-12-23
+
+### Added
+- **Rebuild session list from disk**, in the top bar's controls: reads every session again if the list ever looks stale.
+
 ## [v0.9.0-rode.7] - 2026-12-23
 
 ### Added

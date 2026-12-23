@@ -31,6 +31,7 @@ import { CommandPaletteMount } from "./CommandPaletteMount";
 import { Check, ChevronDown, Command, Ellipsis, Folder, GitBranch, History, Menu, PanelLeft, PanelRight, Server, Terminal, Wand2, Zap } from "lucide-react";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 import { FullscreenButton } from "./FullscreenButton";
+import { RescanSessionsButton } from "./RescanSessionsButton";
 import { translate, useI18n } from "@/lib/i18n";
 import { formatApiError } from "@/lib/i18n/api-error";
 import { formatGenerationSpeed } from "@/lib/generation-speed";
@@ -2450,6 +2451,18 @@ export function AppShell({ appName }: { appName: string }) {
                     if (!isMobile || !mobileToolsRef.current) return;
                     mobileToolsRef.current.open = false;
                     setActiveTopPanel(null);
+                  }}
+                />
+                <RescanSessionsButton
+                  onStart={() => {
+                    if (!isMobile || !mobileToolsRef.current) return;
+                    mobileToolsRef.current.open = false;
+                    setActiveTopPanel(null);
+                  }}
+                  onDone={() => {
+                    // The open chat re-reads its transcript, the sidebar its list.
+                    if (selectedSession) publishSessionsChanged([selectedSession.id]);
+                    setRefreshKey((key) => key + 1);
                   }}
                 />
             {showChat && !childId && (

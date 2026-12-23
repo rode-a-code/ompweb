@@ -75,6 +75,7 @@ import * as sessionsIdUsage from "@/app/api/sessions/[id]/usage/route";
 import * as sessionsMessagesSearch from "@/app/api/sessions/messages/search/route";
 import * as sessionsArchive from "@/app/api/sessions/archive/route";
 import * as sessionsImport from "@/app/api/sessions/import/route";
+import * as sessionsRescan from "@/app/api/sessions/rescan/route";
 import * as sessions from "@/app/api/sessions/route";
 import * as sessionsSearch from "@/app/api/sessions/search/route";
 import * as skillsCheck from "@/app/api/skills/check/route";
@@ -191,6 +192,7 @@ export const ROUTE_MODULES: Record<string, RouteModule> = {
   "sessions/messages/search": sessionsMessagesSearch,
   "sessions/archive": sessionsArchive,
   "sessions/import": sessionsImport,
+  "sessions/rescan": sessionsRescan,
   "sessions": sessions,
   "sessions/search": sessionsSearch,
   "skills/check": skillsCheck,
