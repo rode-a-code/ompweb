@@ -6,6 +6,17 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ## [Unreleased]
 
+## [v0.9.0-rode.10] - 2026-12-24
+
+### Added
+- **GLM resets** in Provider Usage: the 5-hour and weekly resets of a Z.AI Coding Plan, each with its expiry and a button to use one.
+- **Sessions view** in the sidebar, beside Workspaces: every session in one list, last run first, pinned ones on top.
+- **Change the model while a turn runs.** The reply being written finishes on the old model; the turn's next step uses the new one.
+
+### Fixed
+- **Deleting or archiving a loaded session** no longer takes two minutes.
+- **Unloading a session** on Windows lets omp close by itself instead of waiting five seconds and forcing it.
+
 ## [v0.9.0-rode.9] - 2026-12-24
 
 ### Added

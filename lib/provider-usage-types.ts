@@ -6,7 +6,7 @@ export interface ProviderUsageWindow {
   resetHours?: number;
 }
 
-/** Limit resets the provider granted an account to spend when it likes (Claude, Codex, omp pass). */
+/** Limit resets the provider granted an account to spend when it likes (Claude, Codex, omp pass, GLM). */
 export interface ProviderSavedResets {
   /** Resets the account holds, usable now or not. */
   available: number;
@@ -43,8 +43,9 @@ export interface ProviderUsageReport {
   fiveHour?: ProviderUsageWindow;
   sevenDay?: ProviderUsageWindow;
   monthly?: ProviderUsageWindow;
-  /** On the account's first row only: they belong to the account, not to one of its limits. */
-  resets?: ProviderSavedResets;
+  /** One entry per kind of reset that is spent by itself. On the account's first row only: they belong to the account,
+   * not to one of its limits. */
+  resets?: ProviderSavedResets[];
 }
 
 export interface ProviderUsageSnapshot {

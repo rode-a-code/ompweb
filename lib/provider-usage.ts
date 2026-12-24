@@ -4,6 +4,7 @@ import { OMP_NOT_FOUND, resolveOmpBin, wrapWindowsScript } from "./omp/omp-cli";
 import { createChildProcessEnvironment } from "./project-command-env";
 import { savedResets } from "./provider-saved-resets";
 import { asNumber, isRecord } from "./type-guards";
+import { listZaiResets, zaiSavedResets, type ZaiReset } from "./zai-resets";
 import type {
   ProviderUsageReport,
   ProviderUsageSnapshot,
@@ -17,10 +18,13 @@ const USAGE_CACHE_TTL_MS = 5 * 60_000;
 
 type UsageQuery = { provider?: string; modelId?: string };
 
-type CachedUsage = { expiresAt: number; output: string };
+/** omp's usage JSON, and the GLM plan's resets, which omp does not report. */
+type UsageRead = { output: string; zaiResets: ZaiReset[] };
+
+type CachedUsage = UsageRead & { expiresAt: number };
 
 let usageCache: CachedUsage | undefined;
-let usageInFlight: Promise<string> | undefined;
+let usageInFlight: Promise<UsageRead> | undefined;
 let usageInFlightForced = false;
 
 function nonEmptyString(value: unknown): string | undefined {
@@ -107,6 +111,7 @@ function normalizeReport(
   query: UsageQuery,
   now: number,
   reportIndex: number,
+  zaiResets: readonly ZaiReset[] = [],
 ): ProviderUsageReport[] {
   const provider = nonEmptyString(rawReport.provider);
   if (!provider || (query.provider && provider !== query.provider)) return [];
@@ -163,7 +168,8 @@ function normalizeReport(
   // show as "Account N".
   const label = nonEmptyString(metadata?.email);
   const plan = nonEmptyString(metadata?.planType);
-  const resets = savedResets(provider, rawReport.resetCredits, metadata?.credentialId, now);
+  const ompResets = savedResets(provider, rawReport.resetCredits, metadata?.credentialId, now);
+  const resets = provider === "zai" ? zaiSavedResets(zaiResets, metadata?.credentialId) : ompResets ? [ompResets] : [];
   if (selectedGroups.length === 0) {
     return [{
       provider,
@@ -171,7 +177,7 @@ function normalizeReport(
       ...(!label ? { accountIndex: reportIndex + 1 } : {}),
       ...(plan ? { plan } : {}),
       noLimits: true,
-      ...(resets ? { resets } : {}),
+      ...(resets.length > 0 ? { resets } : {}),
     }];
   }
   const rows = selectedGroups.flatMap((group) => {
@@ -192,11 +198,11 @@ function normalizeReport(
     }
     return result.fiveHour || result.sevenDay || result.monthly ? [result] : [];
   });
-  if (resets && rows[0]) rows[0].resets = resets;
+  if (resets.length > 0 && rows[0]) rows[0].resets = resets;
   return rows;
 }
 
-export function parseProviderUsageOutput(output: string, query: UsageQuery = {}, now = Date.now()): ProviderUsageSnapshot {
+export function parseProviderUsageOutput(output: string, query: UsageQuery = {}, now = Date.now(), zaiResets: readonly ZaiReset[] = []): ProviderUsageSnapshot {
   let payload: unknown;
   try {
     payload = JSON.parse(output);
@@ -205,7 +211,7 @@ export function parseProviderUsageOutput(output: string, query: UsageQuery = {},
   }
   if (!isRecord(payload)) throw new Error("omp usage returned an invalid response");
   const rawReports = Array.isArray(payload.reports) ? payload.reports : [];
-  const reports = rawReports.flatMap((report, index) => isRecord(report) ? normalizeReport(report, query, now, index) : []);
+  const reports = rawReports.flatMap((report, index) => isRecord(report) ? normalizeReport(report, query, now, index, zaiResets) : []);
   const accountsWithoutUsage = Array.isArray(payload.accountsWithoutUsage) ? payload.accountsWithoutUsage : [];
   for (const [index, account] of accountsWithoutUsage.entries()) {
     if (!isRecord(account)) continue;
@@ -218,7 +224,24 @@ export function parseProviderUsageOutput(output: string, query: UsageQuery = {},
   return { generatedAt, reports };
 }
 
-async function fetchProviderUsage(refresh = false): Promise<string> {
+/** The GLM plan's resets, when omp reports exactly one Z.AI account: with several, the key omp hands out could be any
+ * of theirs. None when they cannot be read, so the limits still show. */
+async function readZaiResets(output: string): Promise<ZaiReset[]> {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(output);
+  } catch {
+    return [];
+  }
+  const reports = isRecord(payload) && Array.isArray(payload.reports) ? payload.reports : [];
+  if (reports.filter((report) => isRecord(report) && report.provider === "zai").length !== 1) return [];
+  return listZaiResets().catch((error: unknown) => {
+    console.warn("[provider-usage] could not read the GLM resets:", error instanceof Error ? error.message : error);
+    return [];
+  });
+}
+
+async function fetchProviderUsage(refresh = false): Promise<UsageRead> {
   const bin = resolveOmpBin();
   if (!bin) throw new Error(OMP_NOT_FOUND);
   if (refresh) {
@@ -241,7 +264,7 @@ async function fetchProviderUsage(refresh = false): Promise<string> {
     windowsHide: true,
     env: createChildProcessEnvironment(),
   });
-  return stdout;
+  return { output: stdout, zaiResets: await readZaiResets(stdout) };
 }
 
 /** Have the next read ask omp again: a claimed reset changed the limits. */
@@ -249,23 +272,24 @@ export function dropProviderUsageCache(): void {
   usageCache = undefined;
 }
 
-function getUsageOutput(refresh = false): Promise<string> {
-  if (!refresh && usageCache && usageCache.expiresAt > Date.now()) return Promise.resolve(usageCache.output);
+function readUsage(refresh = false): Promise<UsageRead> {
+  if (!refresh && usageCache && usageCache.expiresAt > Date.now()) return Promise.resolve(usageCache);
   if (usageInFlight) {
     return refresh && !usageInFlightForced
-      ? usageInFlight.then(() => getUsageOutput(true), () => getUsageOutput(true))
+      ? usageInFlight.then(() => readUsage(true), () => readUsage(true))
       : usageInFlight;
   }
   usageInFlightForced = refresh;
   usageInFlight = fetchProviderUsage(refresh)
-    .then((output) => {
-      usageCache = { output, expiresAt: Date.now() + USAGE_CACHE_TTL_MS };
-      return output;
+    .then((read) => {
+      usageCache = { ...read, expiresAt: Date.now() + USAGE_CACHE_TTL_MS };
+      return read;
     })
     .finally(() => { usageInFlight = undefined; });
   return usageInFlight;
 }
 
 export async function getProviderUsage(query: UsageQuery = {}, refresh = false): Promise<ProviderUsageSnapshot> {
-  return parseProviderUsageOutput(await getUsageOutput(refresh), query);
+  const { output, zaiResets } = await readUsage(refresh);
+  return parseProviderUsageOutput(output, query, Date.now(), zaiResets);
 }

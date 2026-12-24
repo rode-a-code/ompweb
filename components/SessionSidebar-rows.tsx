@@ -30,9 +30,11 @@ import {
   SidebarPortalMenu,
 } from "./SessionSidebar-chrome";
 
-/** A row's host, named beside it where the list mixes hosts: its name, its status while not online and, while its link is down, why it cannot be used. */
+/** Where a row belongs, named beside it where the list mixes hosts or workspaces: its host's name (or its workspace's, with
+ * `title` saying so), the host's status while not online and, while its link is down, why it cannot be used. */
 export interface HostNodeLabel {
   label: string;
+  title?: string;
   statusText?: string | null;
   unavailableReason?: string | null;
 }
@@ -737,6 +739,41 @@ function PinnedSessionsGroup({
   );
 }
 
+/** Rows the flat session list shows at first, and adds with each "show more". */
+const RECENT_SESSIONS_PAGE = 50;
+
+/** Sessions of every workspace in the order given, as flat rows that name their workspace. */
+function RecentSessionsList({ sessions, parentSessionIds, hostNodes, ...rows }: Omit<PinnedSessionsGroupProps, "collapsed" | "onToggleCollapsed" | "onDropSession"> & {
+  searchQuery?: string;
+  onOpenSearchMatch?: (session: SessionInfo, target: SearchMatchTarget) => void;
+  sessionDragEnabled: boolean;
+}) {
+  const { t } = useI18n();
+  const [limit, setLimit] = useState(RECENT_SESSIONS_PAGE);
+  const nodes = useMemo(() => sessions.slice(0, limit).map((session): SessionTreeNode => ({ session, children: [] })), [sessions, limit]);
+  const hidden = sessions.length - nodes.length;
+  return (
+    <section className="sidebar-project-sessions sidebar-recent-sessions">
+      {nodes.map((node) => (
+        <SessionTreeItem
+          key={node.session.id}
+          node={node}
+          {...rows}
+          hasForksElsewhere={parentSessionIds.has(node.session.id)}
+          hostNode={hostNodes?.get(node.session.id)}
+          depth={0}
+        />
+      ))}
+      {hidden > 0 && (
+        <button type="button" className="sidebar-show-more ui-focus-ring" onClick={() => setLimit((shown) => shown + RECENT_SESSIONS_PAGE)}>
+          <ChevronDown size={11} strokeWidth={1.8} aria-hidden="true" />
+          {t("projects.showMoreSessions", { count: Math.min(hidden, RECENT_SESSIONS_PAGE) })}
+        </button>
+      )}
+    </section>
+  );
+}
+
 export interface SubagentRowsProps {
   subagent?: SubagentInfo;
   onSelectSubagent?: (subagent: SubagentInfo) => void;
@@ -1255,11 +1292,11 @@ const SessionItem = memo(function SessionItem({
             </span>
             {hostNode && (
               <>
-                <span className="sr-only">{t("hosts.onNode", { node: hostNode.label })}</span>
+                <span className="sr-only">{hostNode.title ?? t("hosts.onNode", { node: hostNode.label })}</span>
                 <span
                   aria-hidden="true"
-                  title={hostNode.unavailableReason ? `${t("hosts.onNode", { node: hostNode.label })}\n${hostNode.unavailableReason}` : t("hosts.onNode", { node: hostNode.label })}
-                  style={{ flexShrink: 1, minWidth: 0, marginLeft: 6, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 10.5, color: "var(--text-dim)" }}
+                  title={[hostNode.title ?? t("hosts.onNode", { node: hostNode.label }), hostNode.unavailableReason].filter(Boolean).join("\n")}
+                  style={{ flexShrink: 0, maxWidth: "35%", marginLeft: 6, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 10.5, color: "var(--text-dim)" }}
                 >
                   {hostNode.statusText ? `${hostNode.label} · ${hostNode.statusText}` : hostNode.label}
                 </span>
@@ -1356,6 +1393,7 @@ export {
   HostGroup,
   PinnedSessionsGroup,
   ProjectRow,
+  RecentSessionsList,
   SessionItem,
   SessionTreeItem,
   type ProjectRowProps,

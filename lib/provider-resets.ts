@@ -4,13 +4,14 @@ import { createChildProcessEnvironment } from "./project-command-env";
 import { dropProviderUsageCache } from "./provider-usage";
 import { savedResets } from "./provider-saved-resets";
 import { isRecord } from "./type-guards";
+import { listZaiResets, spendZaiReset, ZaiResetRefused, zaiSavedResets } from "./zai-resets";
 
 const LIST_TIMEOUT_MS = 30_000;
 /** omp bounds the provider's answer itself; past this the claim's outcome is unknown. */
 const CLAIM_TIMEOUT_MS = 90_000;
 
-/** Providers omp can spend a saved reset for. */
-export const RESET_PROVIDERS: ReadonlySet<string> = new Set(["anthropic", "openai-codex", "stencil"]);
+/** Providers a saved reset can be spent for: through omp, and for Z.AI directly. */
+export const RESET_PROVIDERS: ReadonlySet<string> = new Set(["anthropic", "openai-codex", "stencil", "zai"]);
 
 const text = (value: unknown) => typeof value === "string" && value.trim() ? value.trim() : undefined;
 
@@ -42,6 +43,25 @@ function runOmp(args: string[], timeout: number): Promise<OmpResult> {
       resolve({ ok: !error, exited: !error || typeof error.code === "number", stdout: stdout.trim(), stderr: stderr.trim() });
     });
   });
+}
+
+async function claimZai({ credentialId, creditId }: ResetClaim): Promise<string> {
+  const live = await listZaiResets().catch(() => {
+    throw new ResetClaimError("Z.AI did not list this plan's resets, so nothing was spent. Try again in a few minutes.", "reset_list_failed", 502);
+  });
+  if (live.length === 0) throw new ResetClaimError("This plan has no saved reset to use right now. Nothing was spent.", "reset_unavailable", 409);
+  const reset = live.find(({ id }) => id === creditId);
+  if (!reset || !zaiSavedResets(live, credentialId).some((next) => next.creditId === creditId)) {
+    throw new ResetClaimError("Z.AI now offers a different reset, so nothing was spent. Check it and claim again.", "reset_changed", 409);
+  }
+  try {
+    return await spendZaiReset(reset);
+  } catch (error) {
+    if (error instanceof ZaiResetRefused) throw new ResetClaimError(error.message, "reset_refused", 409);
+    throw new ResetClaimError("Z.AI did not report the result. The reset may have been used: check the usage before trying again.", "reset_unconfirmed", 502);
+  } finally {
+    dropProviderUsageCache();
+  }
 }
 
 async function claim({ provider, credentialId, creditId }: ResetClaim): Promise<string> {
@@ -82,7 +102,7 @@ export async function claimProviderReset(request: ResetClaim): Promise<string> {
   if (claiming.has(key)) throw new ResetClaimError("A reset for this account is already being used.", "reset_in_progress", 409);
   claiming.add(key);
   try {
-    return await claim(request);
+    return await (request.provider === "zai" ? claimZai(request) : claim(request));
   } finally {
     claiming.delete(key);
   }

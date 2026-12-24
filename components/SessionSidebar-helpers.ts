@@ -131,6 +131,28 @@ function saveProjectSortMode(mode: ProjectSortMode): void {
     // ignore storage quota / privacy-mode errors
   }
 }
+/** The sidebar's list: sessions under their workspaces, or all of them in one list by last run. */
+type SidebarView = "workspaces" | "sessions";
+const SIDEBAR_VIEW_STORAGE_KEY = "omp-web:sidebar-view";
+
+function loadSidebarView(): SidebarView {
+  if (typeof window === "undefined") return "workspaces";
+  try {
+    return window.localStorage.getItem(SIDEBAR_VIEW_STORAGE_KEY) === "sessions" ? "sessions" : "workspaces";
+  } catch {
+    return "workspaces";
+  }
+}
+
+function saveSidebarView(view: SidebarView): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (view === "sessions") window.localStorage.setItem(SIDEBAR_VIEW_STORAGE_KEY, view);
+    else window.localStorage.removeItem(SIDEBAR_VIEW_STORAGE_KEY);
+  } catch {
+    // ignore storage quota / privacy-mode errors
+  }
+}
 const PINNED_SESSIONS_COLLAPSED_STORAGE_KEY = "omp-web:pinned-sessions-collapsed";
 
 function loadPinnedSessionsCollapsed(): boolean {
@@ -280,15 +302,18 @@ export {
   loadExpandedProjects,
   loadPinnedSessionsCollapsed,
   loadProjectSortMode,
+  loadSidebarView,
   loadUnreadSessionIds,
   normalizeProjectKey,
   projectLabel,
   saveExpandedProjects,
   savePinnedSessionsCollapsed,
   saveProjectSortMode,
+  saveSidebarView,
   saveUnreadSessionIds,
   type LivePlace,
   type SessionTreeNode,
+  type SidebarView,
   type WorktreeContext,
   type WorktreeEntry,
   type WorktreeState,

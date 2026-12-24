@@ -5,7 +5,7 @@ import { Check, ChevronRight, Gauge, RefreshCw } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { formatUsageReset, usageBucketLabel, usageTone, useProviderUsage } from "./AppShell-provider-usage";
 import type { ProviderUsageReport, ProviderUsageWindow } from "@/lib/provider-usage-types";
-import { SavedResetsBadge, SavedResetsRow } from "./ProviderSavedResets";
+import { SavedResetsBadge, SavedResetsRows } from "./ProviderSavedResets";
 import { SidebarIconButton } from "./SessionSidebar-chrome";
 import { Tooltip } from "./ui/primitives";
 
@@ -351,7 +351,7 @@ export function ProviderUsageBar() {
                 })}
               </div>
             )}
-            {(expanded || report.noLimits) && <SavedResetsRow report={report} account={account} onClaimed={() => void refresh()} />}
+            {(expanded || report.noLimits) && <SavedResetsRows report={report} account={account} onClaimed={() => void refresh()} />}
           </div>
         );
       })}

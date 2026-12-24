@@ -363,3 +363,33 @@ test("the sidebar refetches its projects and sessions when the loaded pools chan
     window.matchMedia = original.matchMedia;
   }
 });
+
+test("the Sessions view lists every workspace's sessions by last run, pinned ones on top, and is remembered", async () => {
+  const originalFetch = globalThis.fetch;
+  const at = (day) => `2026-01-0${day}T00:00:00.000Z`;
+  const session = (id, cwd, day) => ({ id, cwd, name: id, path: `${cwd}/${id}.jsonl`, created: at(1), modified: at(day), messageCount: 1, firstMessage: id });
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url === "/api/projects") return Response.json({ projects: [{ path: "/w/a" }, { path: "/w/b", alias: "Bee" }] });
+    if (url === "/api/sessions") return Response.json({ sessions: [session("old", "/w/a", 2), session("newest", "/w/b", 5), session("middle", "/w/a", 4), session("kept", "/w/b", 1)], pinnedSessionIds: ["kept"] });
+    return Response.json({});
+  };
+  const props = { selectedSessionId: null, skipInitialProjectSelection: true, onSelectSession() {}, addProjectOpen: false, setAddProjectOpen() {}, usageVisible: false };
+  const rows = (selector) => [...document.querySelectorAll(`${selector} .session-item-button`)].map((row) => row.textContent);
+  try {
+    const { container, unmount } = render(React.createElement(SessionSidebar, props));
+    await waitFor(() => assert.equal(container.querySelectorAll(".sidebar-project-header").length, 3));
+    fireEvent.click(screen.getByRole("button", { name: "Sessions" }));
+    const order = () => rows(".sidebar-recent-sessions").map((text) => ["newest", "middle", "old", "kept"].find((name) => text.startsWith(name)));
+    assert.deepEqual(order(), ["newest", "middle", "old"]);
+    assert.ok(rows(".sidebar-recent-sessions")[0].includes("Bee"), "a row names its workspace");
+    assert.ok(rows(".sidebar-pinned-sessions")[0].startsWith("kept"));
+    unmount();
+    render(React.createElement(SessionSidebar, props));
+    await waitFor(() => assert.deepEqual(order(), ["newest", "middle", "old"]));
+  } finally {
+    cleanup();
+    localStorage.clear();
+    globalThis.fetch = originalFetch;
+  }
+});

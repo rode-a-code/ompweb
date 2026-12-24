@@ -103,6 +103,8 @@ export function spawnLocalRpcTransport(options: {
     // portable negative-pid equivalent, so use taskkill's tree operation to
     // avoid orphaning extension and LSP grandchildren.
     if (process.platform === "win32") {
+      // taskkill without /f cannot reach a process without a window: the end of its input is what asks omp to exit.
+      if (!force) { try { child.stdin.end(); } catch {} }
       const args = ["/pid", String(pid), "/t", ...(force ? ["/f"] : [])];
       const reaper = spawnProcess("taskkill", args, { windowsHide: true, stdio: "ignore" });
       reaper.once("error", () => {

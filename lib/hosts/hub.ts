@@ -1296,9 +1296,6 @@ function archiveEntry(value: unknown): ArchivedSessionInfo | null {
 
 const MEDIA_HASH_RE = /^[0-9a-f]{64}$/;
 
-/** Ops that rewrite or move a session's file: an exiting orphan of that session may still flush it. */
-const ORPHAN_SENSITIVE_OPS: Partial<Record<keyof SessionOps, true>> = { archiveSession: true, deleteSession: true, renameSessionFile: true };
-
 /** A clone/fetch may outlast ordinary operations, but preparation still has a bounded deadline. */
 const POOL_PREPARE_TIMEOUT_MS = 10 * 60_000;
 const SESSION_SEARCH_TIMEOUT_MS = 5_000;
@@ -1310,7 +1307,9 @@ function remoteSessionOps(hostId: string): SessionOps {
       if (op === "readMedia" && !MEDIA_HASH_RE.test(String(args[0]))) {
         return { ok: false, status: 400, code: "invalid_hash", error: "Invalid media hash" };
       }
-      if (ORPHAN_SENSITIVE_OPS[op]) await orphanExit(hostId, String(args[0]));
+      // An exiting orphan of the session may still flush its file. Delete and archive must not wait here: the daemon stops
+      // the session's child itself before it touches the file, and nothing else would.
+      if (op === "renameSessionFile") await orphanExit(hostId, String(args[0]));
       const timeout = op === "preparePoolProject" ? POOL_PREPARE_TIMEOUT_MS
         : op === "searchSessions" ? SESSION_SEARCH_TIMEOUT_MS : linkTimings.opTimeoutMs;
       const result = await request(hostId, op, Object.fromEntries(params.map((name, i) => [name, args[i]])), timeout);

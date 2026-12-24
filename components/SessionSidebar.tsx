@@ -48,21 +48,24 @@ import {
   loadExpandedProjects,
   loadPinnedSessionsCollapsed,
   loadProjectSortMode,
+  loadSidebarView,
   loadUnreadSessionIds,
   normalizeProjectKey,
   projectLabel,
   saveExpandedProjects,
   savePinnedSessionsCollapsed,
   saveProjectSortMode,
+  saveSidebarView,
   saveUnreadSessionIds,
   type LivePlace,
+  type SidebarView,
   type WorktreeContext,
   type WorktreeEntry,
   type WorktreeState,
   hostsCameOnline,
 } from "./SessionSidebar-helpers";
 import { OmpWebTitle, SIDEBAR_BUTTON_TRANSITION, SidebarIconButton, SidebarPortalMenu } from "./SessionSidebar-chrome";
-import { HostGroup, isSessionDrag, PinnedSessionsGroup, ProjectRow, SubagentRowsContext, type HostNodeLabel, type SubagentRowsProps } from "./SessionSidebar-rows";
+import { HostGroup, isSessionDrag, PinnedSessionsGroup, ProjectRow, RecentSessionsList, SubagentRowsContext, type HostNodeLabel, type SubagentRowsProps } from "./SessionSidebar-rows";
 
 /** Deadline for one /api/sessions fetch. A wedged-but-listening server never
  * answers; without this the initial spinner would pend forever. */
@@ -287,6 +290,12 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   // The sidebar is server-rendered: start at "none" and read storage after mount.
   const [projectSortMode, setProjectSortMode] = useState<ProjectSortMode>("none");
   useEffect(() => setProjectSortMode(loadProjectSortMode()), []);
+  const [view, setView] = useState<SidebarView>("workspaces");
+  useEffect(() => setView(loadSidebarView()), []);
+  const chooseView = (next: SidebarView) => {
+    setView(next);
+    saveSidebarView(next);
+  };
   const [pinnedCollapsed, setPinnedCollapsed] = useState(false);
   useEffect(() => setPinnedCollapsed(loadPinnedSessionsCollapsed()), []);
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
@@ -1147,6 +1156,30 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     return entries;
   }, [sortedProjects, sessionsByProject, runningOnly, trimmedSearchQuery, currentTranscriptSearch, runningSessionIds, effectiveRecentCompletedSet]);
 
+  // The Sessions view: the same matches in one list, best match first while searching, else last run first.
+  const recentSessions = useMemo(() => {
+    if (view !== "sessions") return NO_SESSIONS;
+    const scoreOf = new Map(visibleProjectEntries.flatMap(({ scores }) => [...scores ?? []]));
+    return visibleProjectEntries.flatMap(({ sessions }) => sessions)
+      .sort((a, b) => (scoreOf.get(b.id) ?? 0) - (scoreOf.get(a.id) ?? 0) || Date.parse(b.modified) - Date.parse(a.modified));
+  }, [view, visibleProjectEntries]);
+  // Its rows, pinned ones too, name their workspace, and with a remote host linked the host as well.
+  const recentSessionNodes = useMemo(() => {
+    const nodes = new Map<string, HostNodeLabel>();
+    if (view !== "sessions") return nodes;
+    const byProject = groupSessionsByProject(sortedProjects, visibleSessions);
+    for (const project of sortedProjects) {
+      const name = project.alias ?? project.name ?? projectLabel(project.path);
+      for (const session of byProject.get(projectIdentity(project)) ?? []) {
+        const host = showHostGroups ? hosts?.find((candidate) => candidate.id === hostOf(session)) : undefined;
+        const unavailable = host ? hostUnavailableReason(host.id) : null;
+        const label = host ? `${name} · ${hostName(t, host)}` : name;
+        nodes.set(session.id, { label, title: t("sessionSidebar.inWorkspace", { name: label }), statusText: host && unavailable ? hostStatusText(t, host) : null, unavailableReason: unavailable });
+      }
+    }
+    return nodes;
+  }, [view, sortedProjects, visibleSessions, showHostGroups, hosts, hostUnavailableReason, t]);
+
   const treesByProject = useMemo(() => {
     const m = new Map<string, ReturnType<typeof buildSessionTree>>();
     for (const { project, sessions, scores } of visibleProjectEntries) m.set(projectIdentity(project), buildSessionTree(sessions, scores));
@@ -1920,18 +1953,13 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
 
       {/* Workspaces section header: label + search / sort / filter / add */}
       <div style={{ flexShrink: 0, padding: "4px 10px 2px", display: "flex", alignItems: "center", gap: 2 }}>
-        <span
-          style={{
-            flex: 1,
-            color: "var(--text-muted)",
-            fontSize: 11,
-            fontWeight: 600,
-            letterSpacing: "0.08em",
-            textTransform: "uppercase",
-          }}
-        >
-          {t("projects.heading")}
-        </span>
+        <div className="sidebar-view-switch" role="group" aria-label={t("sessionSidebar.view")}>
+          {([["workspaces", t("projects.heading")], ["sessions", t("sessionSidebar.sessionsView")]] as const).map(([value, label]) => (
+            <button key={value} type="button" className="ui-focus-ring" aria-pressed={view === value} onClick={() => chooseView(value)}>
+              {label}
+            </button>
+          ))}
+        </div>
         <SidebarIconButton
           label={t("sessionSidebar.search")}
           title={t("sessionSidebar.searchTitle")}
@@ -1945,35 +1973,39 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
         >
           <Search size={15} strokeWidth={1.9} aria-hidden="true" />
         </SidebarIconButton>
-        <SidebarIconButton
-          ref={sortButtonRef}
-          label={t("projects.sort")}
-          active={sortActive || sortMenuOpen}
-          menuExpanded={sortMenuOpen}
-          onClick={() => setSortMenuOpen((open) => !open)}
-        >
-          <ArrowDownUp size={15} strokeWidth={1.9} aria-hidden="true" />
-        </SidebarIconButton>
-        <SidebarPortalMenu anchor={sortButtonRef} open={sortMenuOpen} onClose={closeSortMenu} placement="below" minWidth={150}>
-          {([
-            ["none", t("projects.sortNone")],
-            ["alphabetical", t("projects.sortAlphabetical")],
-            ["updated", t("projects.sortUpdated")],
-          ] as const).map(([mode, label]) => (
-            <button
-              key={mode}
-              type="button"
-              role="menuitemradio"
-              aria-checked={projectSortMode === mode}
-              className="sidebar-menu-item"
-              onClick={() => chooseProjectSortMode(mode)}
-              style={{ display: "flex", alignItems: "center", gap: 6, width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text)", cursor: "pointer", textAlign: "left", fontSize: 11 }}
+        {view === "workspaces" && (
+          <>
+            <SidebarIconButton
+              ref={sortButtonRef}
+              label={t("projects.sort")}
+              active={sortActive || sortMenuOpen}
+              menuExpanded={sortMenuOpen}
+              onClick={() => setSortMenuOpen((open) => !open)}
             >
-              <Check size={12} strokeWidth={2} aria-hidden="true" style={{ flexShrink: 0, visibility: projectSortMode === mode ? "visible" : "hidden" }} />
-              {label}
-            </button>
-          ))}
-        </SidebarPortalMenu>
+              <ArrowDownUp size={15} strokeWidth={1.9} aria-hidden="true" />
+            </SidebarIconButton>
+            <SidebarPortalMenu anchor={sortButtonRef} open={sortMenuOpen} onClose={closeSortMenu} placement="below" minWidth={150}>
+              {([
+                ["none", t("projects.sortNone")],
+                ["alphabetical", t("projects.sortAlphabetical")],
+                ["updated", t("projects.sortUpdated")],
+              ] as const).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={projectSortMode === mode}
+                  className="sidebar-menu-item"
+                  onClick={() => chooseProjectSortMode(mode)}
+                  style={{ display: "flex", alignItems: "center", gap: 6, width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text)", cursor: "pointer", textAlign: "left", fontSize: 11 }}
+                >
+                  <Check size={12} strokeWidth={2} aria-hidden="true" style={{ flexShrink: 0, visibility: projectSortMode === mode ? "visible" : "hidden" }} />
+                  {label}
+                </button>
+              ))}
+            </SidebarPortalMenu>
+          </>
+        )}
         <SidebarIconButton
           label={t("sessionSidebar.filterRunning")}
           title={t("sessionSidebar.filterRunningTitle", { count: recentRunsLimit })}
@@ -1982,16 +2014,18 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
         >
           <SlidersHorizontal size={15} strokeWidth={1.9} aria-hidden="true" />
         </SidebarIconButton>
-        <SidebarIconButton
-          label={t("projects.add")}
-          title={t("projects.addTitle")}
-          onClick={() => {
-            setAddProjectOpen(true, selectedPoolProject ? projectTargetId(selectedPoolProject) : LOCAL_HOST_ID);
-            setAddProjectError(null);
-          }}
-        >
-          <Plus size={15} strokeWidth={1.9} aria-hidden="true" />
-        </SidebarIconButton>
+        {view === "workspaces" && (
+          <SidebarIconButton
+            label={t("projects.add")}
+            title={t("projects.addTitle")}
+            onClick={() => {
+              setAddProjectOpen(true, selectedPoolProject ? projectTargetId(selectedPoolProject) : LOCAL_HOST_ID);
+              setAddProjectError(null);
+            }}
+          >
+            <Plus size={15} strokeWidth={1.9} aria-hidden="true" />
+          </SidebarIconButton>
+        )}
       </div>
       {searchOpen && (
         <div style={{ padding: "0 10px 6px", flexShrink: 0 }}>
@@ -2093,7 +2127,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
               {t("projects.noProjects")}
             </div>
           )}
-          {!showSkeleton && !projectsError && !error && sortedProjects.length > 0 && visibleProjectEntries.length === 0 && (
+          {!showSkeleton && !projectsError && !error && sortedProjects.length > 0 && (view === "sessions" ? filtersActive && recentSessions.length === 0 : visibleProjectEntries.length === 0) && (
             <div style={{ padding: "14px 4px", color: "var(--text-dim)", fontSize: 11.5, lineHeight: 1.5 }}>
               {t("sessionSidebar.noMatches")}
             </div>
@@ -2118,11 +2152,33 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
               onToggleSessionPin={handleToggleSessionPin}
               parentSessionIds={parentSessionIds}
               onDropSession={handleDropSession}
-              hostNodes={pinnedHostNodes}
+              hostNodes={view === "sessions" ? recentSessionNodes : pinnedHostNodes}
             />
           )}
 
-          {groupProjectsByHost(visibleProjectEntries, hostList, pools).map(({ host, projects: entries }) => {
+          {view === "sessions" && !showSkeleton && (
+            <RecentSessionsList
+              sessions={recentSessions}
+              selectedSessionId={selectedSessionId}
+              runningSessionIds={runningSessionIds}
+              awaitingInputIds={awaitingInputIds}
+              unreadSessionIds={unreadSessionIds}
+              exitedSessions={exitedSessions}
+              relativeTimeNow={relativeTimeNow}
+              onSelectSession={handleSelectSessionFromList}
+              searchQuery={trimmedSearchQuery || undefined}
+              onOpenSearchMatch={onOpenSearchMatch ? handleOpenSearchMatch : undefined}
+              onRenamed={loadSessions}
+              onSessionDeleted={handleSessionDeleted}
+              pinnedSessionIds={pinnedSessionSet}
+              onToggleSessionPin={handleToggleSessionPin}
+              parentSessionIds={parentSessionIds}
+              sessionDragEnabled={!filtersActive}
+              hostNodes={recentSessionNodes}
+            />
+          )}
+
+          {view === "workspaces" && groupProjectsByHost(visibleProjectEntries, hostList, pools).map(({ host, projects: entries }) => {
             // A search or running filter hides hosts that have no match.
             if (showHostGroups && filtersActive && entries.length === 0) return null;
             const rows = entries.map(({ project, sessions }) => {

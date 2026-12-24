@@ -26,14 +26,19 @@ export function SavedResetsBadge({ reports }: { reports: readonly ProviderUsageR
   );
 }
 
-/** An account's saved resets in its expanded usage row, with the button that spends one. A claim cannot be undone, so it
- * asks first, showing how full the limits are. */
-export function SavedResetsRow({ report, account, onClaimed }: { report: ProviderUsageReport; account: string; onClaimed: () => void }) {
+type RowProps = { report: ProviderUsageReport; account: string; onClaimed: () => void };
+
+/** An account's saved resets in its expanded usage row, a line for each kind. */
+export function SavedResetsRows(props: RowProps) {
+  return props.report.resets?.map((resets) => <SavedResetsRow key={resets.title ?? resets.creditId ?? ""} resets={resets} {...props} />);
+}
+
+/** One kind of saved reset, with the button that spends one. A claim cannot be undone, so it asks first, showing how full
+ * the limits are. */
+function SavedResetsRow({ resets, report, account, onClaimed }: RowProps & { resets: SavedResets }) {
   const { t } = useI18n();
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
-  const { resets } = report;
-  if (!resets) return null;
   const expiry = resets.expiresAt === undefined ? null
     : t("providerUsage.savedResetExpires", { value: formatUsageReset(Math.max(0, Math.floor((resets.expiresAt - Date.now()) / 60_000)), "minutes") });
   const claim = async () => {
@@ -59,6 +64,7 @@ export function SavedResetsRow({ report, account, onClaimed }: { report: Provide
     <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "4px 8px 7px 23px", minWidth: 0 }}>
       <span style={{ flex: 1, minWidth: 0, fontSize: 10, lineHeight: 1.45, color: "var(--text-muted)", overflowWrap: "anywhere" }}>
         {t("providerUsage.savedResets", { count: resets.available })}
+        {resets.clears.length > 0 && ` · ${resets.clears.join(", ")}`}
         {expiry && <span style={{ color: expiresSoon(resets) ? "var(--status-warning)" : "var(--text-dim)" }}> · {expiry}</span>}
         {resets.claimable === 0 && resets.reason && <span style={{ color: "var(--text-dim)" }}> · {resets.reason}</span>}
       </span>
@@ -67,7 +73,7 @@ export function SavedResetsRow({ report, account, onClaimed }: { report: Provide
           type="button"
           className="ui-focus-ring provider-usage-claim"
           disabled={busy || resets.claimable === 0}
-          aria-label={t("providerUsage.claimFor", { account })}
+          aria-label={[t("providerUsage.claimFor", { account }), resets.title].filter(Boolean).join(": ")}
           onClick={() => setConfirming(true)}
         >
           {t("providerUsage.claim")}
