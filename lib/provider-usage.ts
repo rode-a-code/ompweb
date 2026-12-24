@@ -1,7 +1,8 @@
 import { execFile } from "child_process";
 import { promisify } from "util";
-import { OMP_NOT_FOUND, resolveOmpBin } from "./omp/omp-cli";
+import { OMP_NOT_FOUND, resolveOmpBin, wrapWindowsScript } from "./omp/omp-cli";
 import { createChildProcessEnvironment } from "./project-command-env";
+import { savedResets } from "./provider-saved-resets";
 import { asNumber, isRecord } from "./type-guards";
 import type {
   ProviderUsageReport,
@@ -162,6 +163,7 @@ function normalizeReport(
   // show as "Account N".
   const label = nonEmptyString(metadata?.email);
   const plan = nonEmptyString(metadata?.planType);
+  const resets = savedResets(provider, rawReport.resetCredits, metadata?.credentialId, now);
   if (selectedGroups.length === 0) {
     return [{
       provider,
@@ -169,9 +171,10 @@ function normalizeReport(
       ...(!label ? { accountIndex: reportIndex + 1 } : {}),
       ...(plan ? { plan } : {}),
       noLimits: true,
+      ...(resets ? { resets } : {}),
     }];
   }
-  return selectedGroups.flatMap((group) => {
+  const rows = selectedGroups.flatMap((group) => {
     const result: ProviderUsageReport = {
       provider,
       ...(label ? { accountLabel: label } : {}),
@@ -189,6 +192,8 @@ function normalizeReport(
     }
     return result.fiveHour || result.sevenDay || result.monthly ? [result] : [];
   });
+  if (resets && rows[0]) rows[0].resets = resets;
+  return rows;
 }
 
 export function parseProviderUsageOutput(output: string, query: UsageQuery = {}, now = Date.now()): ProviderUsageSnapshot {
@@ -217,7 +222,8 @@ async function fetchProviderUsage(refresh = false): Promise<string> {
   const bin = resolveOmpBin();
   if (!bin) throw new Error(OMP_NOT_FOUND);
   if (refresh) {
-    await execFileAsync(bin, ["usage", "invalidate"], {
+    const invalidate = wrapWindowsScript(bin, ["usage", "invalidate"]);
+    await execFileAsync(invalidate.file, invalidate.args, {
       timeout: USAGE_TIMEOUT_MS,
       maxBuffer: USAGE_MAX_BUFFER,
       windowsHide: true,
@@ -228,13 +234,19 @@ async function fetchProviderUsage(refresh = false): Promise<string> {
   }
   // Unredacted so accounts show their real email; only the parsed label, plan
   // and windows reach the browser, never the raw metadata.
-  const { stdout } = await execFileAsync(bin, ["usage", "--json"], {
+  const usage = wrapWindowsScript(bin, ["usage", "--json"]);
+  const { stdout } = await execFileAsync(usage.file, usage.args, {
     timeout: USAGE_TIMEOUT_MS,
     maxBuffer: USAGE_MAX_BUFFER,
     windowsHide: true,
     env: createChildProcessEnvironment(),
   });
   return stdout;
+}
+
+/** Have the next read ask omp again: a claimed reset changed the limits. */
+export function dropProviderUsageCache(): void {
+  usageCache = undefined;
 }
 
 function getUsageOutput(refresh = false): Promise<string> {

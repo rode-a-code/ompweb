@@ -6,6 +6,11 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ## [Unreleased]
 
+## [v0.9.0-rode.9] - 2026-12-24
+
+### Added
+- **Saved limit resets** in Provider Usage: how many each Claude, Codex or omp pass account holds, when they expire, and a button to use one.
+
 ## [v0.9.0-rode.8] - 2026-12-23
 
 ### Added

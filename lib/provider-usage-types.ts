@@ -6,6 +6,25 @@ export interface ProviderUsageWindow {
   resetHours?: number;
 }
 
+/** Limit resets the provider granted an account to spend when it likes (Claude, Codex, omp pass). */
+export interface ProviderSavedResets {
+  /** Resets the account holds, usable now or not. */
+  available: number;
+  /** How many of them can be spent now. */
+  claimable: number;
+  /** omp's number for the stored login, which a claim names; absent when omp did not report it. */
+  credentialId?: number;
+  /** The reset the provider spends next. */
+  creditId?: string;
+  title?: string;
+  /** The limits that reset clears, as short names ("5h", "7d", "7d fable"). */
+  clears: string[];
+  /** When the soonest one expires (epoch ms). */
+  expiresAt?: number;
+  /** Why none can be spent now, in omp's words. */
+  reason?: string;
+}
+
 export interface ProviderUsageReport {
   provider: string;
   accountLabel?: string;
@@ -24,6 +43,8 @@ export interface ProviderUsageReport {
   fiveHour?: ProviderUsageWindow;
   sevenDay?: ProviderUsageWindow;
   monthly?: ProviderUsageWindow;
+  /** On the account's first row only: they belong to the account, not to one of its limits. */
+  resets?: ProviderSavedResets;
 }
 
 export interface ProviderUsageSnapshot {

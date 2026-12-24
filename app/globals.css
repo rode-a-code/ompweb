@@ -5288,6 +5288,21 @@ html[data-touch-targets="accessible"] :is(.extension-choice, .extension-field) {
   background: var(--bg-hover);
 }
 
+/* Spends an account's saved limit reset (asks first). */
+.provider-usage-claim {
+  flex-shrink: 0;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 11px;
+  cursor: pointer;
+}
+.provider-usage-claim:hover:not(:disabled) { background: var(--bg-hover); }
+.provider-usage-claim:disabled { color: var(--text-dim); cursor: default; }
+@media (pointer: coarse) { .provider-usage-claim { min-height: 36px; } }
+
 /* A loaded session's row: opens the session, as its row in the session list does. */
 .host-resources-session {
   flex: 1;

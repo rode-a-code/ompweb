@@ -5,6 +5,7 @@ import { Check, ChevronRight, Gauge, RefreshCw } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { formatUsageReset, usageBucketLabel, usageTone, useProviderUsage } from "./AppShell-provider-usage";
 import type { ProviderUsageReport, ProviderUsageWindow } from "@/lib/provider-usage-types";
+import { SavedResetsBadge, SavedResetsRow } from "./ProviderSavedResets";
 import { SidebarIconButton } from "./SessionSidebar-chrome";
 import { Tooltip } from "./ui/primitives";
 
@@ -230,6 +231,7 @@ export function ProviderUsageBar() {
                 ? t("providerUsage.highest", { percent: worst.percent, window: worst.window })
                 : t("appShell.providerUsageNoData")}
         </span>
+        <SavedResetsBadge reports={reports} />
       </button>
         <button
           type="button"
@@ -327,6 +329,7 @@ export function ProviderUsageBar() {
               <span style={{ fontSize: 11, color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 }}>
                 {account}
               </span>
+              <SavedResetsBadge reports={[report]} />
               {report.noLimits ? (
                 <span title={t("appShell.providerUsageNoData")} aria-label={t("appShell.providerUsageNoData")} style={{ fontSize: 10, color: "var(--text-dim)", flexShrink: 0 }}>—</span>
               ) : (
@@ -348,6 +351,7 @@ export function ProviderUsageBar() {
                 })}
               </div>
             )}
+            {(expanded || report.noLimits) && <SavedResetsRow report={report} account={account} onClaimed={() => void refresh()} />}
           </div>
         );
       })}
