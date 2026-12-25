@@ -28,8 +28,7 @@ import type {
 } from "./types";
 import { normalizeToolCalls } from "./normalize";
 import { isRecord } from "./type-guards";
-import type { ActiveGoal } from "./web-mode-state";
-import { goalFromPrompt } from "./web-slash-commands";
+import { readSessionGoal, type SessionGoal } from "./web-mode-state";
 import { toolResultContentAsUrls } from "./media-cache";
 import { taskResultRetryFailure, taskResultStructuredOutput, taskResultUsageCost } from "./task-result-details";
 import type { TodoPhase } from "./pi-types";
@@ -642,8 +641,10 @@ function historyEntryMetadata(entry: SessionEntry): SessionEntry {
         toolName: message.toolName, isError: message.isError,
         details: isRecord(message.details) ? { phases: message.details.phases } : undefined,
       } : {}),
-      ...(goalObjective(message) ? { content: message.content } : {}),
     };
+  } else if (entry.type === "mode_change") {
+    compact.mode = entry.mode;
+    compact.data = isRecord(entry.data) ? { goal: entry.data.goal } : undefined;
   } else if (entry.type === "model_change") {
     Object.assign(compact, { model: entry.model, role: entry.role, provider: entry.provider, modelId: entry.modelId });
     if (entry.resolvedModelIsFallback === true) compact.resolvedModelIsFallback = true;
@@ -870,19 +871,13 @@ export function getTodoPhasesFromEntries(entries: SessionEntry[], leafId?: strin
   return [];
 }
 
-function goalObjective(message: Record<string, unknown>): string | null {
-  if (message.role !== "user") return null;
-  const { content } = message;
-  return goalFromPrompt(typeof content === "string" ? content : Array.isArray(content) ? textBlockText(content) : "");
-}
-
-/** The goal set last on a root→leaf path. */
-function goalFromPath(path: readonly SessionEntry[]): ActiveGoal | undefined {
+/** The goal still open at the end of a root→leaf path. Like omp's resume, the last mode change of any kind decides. */
+function goalFromPath(path: readonly SessionEntry[]): SessionGoal | undefined {
   for (let index = path.length - 1; index >= 0; index--) {
     const entry = path[index];
-    if (entry.type !== "message" || !isRecord(entry.message)) continue;
-    const objective = goalObjective(entry.message);
-    if (objective) return { objective, startedAt: parseEntryTimestamp(entry.timestamp) ?? 0, entryId: entry.id };
+    if (entry.type !== "mode_change") continue;
+    if (entry.mode !== "goal" && entry.mode !== "goal_paused") return undefined;
+    return readSessionGoal(entry.data?.goal, entry.mode === "goal") ?? undefined;
   }
   return undefined;
 }

@@ -42,8 +42,12 @@ import { getPresetForToolNames, getToolNamesForPreset, type ToolPreset } from "@
 import { getPreferredToolPreset, getSessionToolPreset, setPreferredToolPreset, setSessionToolPreset } from "@/lib/tool-preset-preference";
 import { toast } from "@/components/ui/toast";
 import { expandWebSlashCommand } from "@/lib/web-slash-commands";
+import { createGoal, dropGoal, GoalRefusedError, parseGoalCommand, pauseGoal, resumeGoal, type GoalControls, type GoalOperation, type GoalPort, type GoalRefusal } from "@/lib/web-goal";
+import { goalContinuationSettled, readGoalContinuation } from "@/lib/web-goal-settings";
+import { useSessionGoal } from "@/hooks/useSessionGoal";
+import { formatCompactNumber } from "@/lib/format";
 import { validateOutgoingPrompt } from "@/lib/image-attachments";
-import { createActiveGoal, type ActiveGoal, type ActivePlan } from "@/lib/web-mode-state";
+import { formatGoalElapsed, type ActivePlan } from "@/lib/web-mode-state";
 import type { HostToolDefinition, HostUriSchemeDefinition, RpcAvailableSlashCommand, ScheduledPromptInfo, SessionStatsInfo, SlowModeScope, TodoPhase, UsageLimitState } from "@/lib/pi-types";
 import { isRecord } from "@/lib/type-guards";
 import { subscribeSessionsChanged } from "@/lib/session-change-bus";
@@ -215,15 +219,20 @@ function terminalErrorAssistant(event: AgentEvent, error: string): ErrorAssistan
   return null;
 }
 
+/** How long omp gets to start a goal turn by itself before the objective is sent. */
+const GOAL_TURN_START_MS = 1_500;
+
+const GOAL_REFUSAL_KEYS: Record<GoalRefusal, string> = {
+  noActive: "agentSession.goalNoActive",
+  noPaused: "agentSession.goalNoPaused",
+  noGoal: "agentSession.goalNone",
+  budget: "agentSession.goalBudgetUsed",
+  busy: "agentSession.goalBusy",
+  shell: "agentSession.goalShellRunning",
+  loading: "chatInput.stillLoading",
+};
+
 // Only a new entry in the latest user turn can represent this run's error.
-const dismissedGoalKey = (sid: string) => `omp-web:goal-dismissed:${sid}`;
-
-/** The session's goal, unless it was hidden in this browser. */
-function visibleGoal(sid: string | null, goal: ActiveGoal | undefined): ActiveGoal | null {
-  if (!goal || !sid) return null;
-  try { return localStorage.getItem(dismissedGoalKey(sid)) === goal.entryId ? null : goal; } catch { return goal; }
-}
-
 function currentRunAssistant(context: SessionData["context"], previousEntryIds: readonly string[] | null): AgentMessage | null {
   if (!previousEntryIds) return null;
   const { messages, entryIds } = context;
@@ -684,7 +693,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [subagentEvents, setSubagentEvents] = useState<Record<string, SubagentActivityEvent[]>>({});
   const [subagentTranscriptVersions, setSubagentTranscriptVersions] = useState<Record<string, number>>({});
   const [todoPhases, setTodoPhases] = useState<TodoPhase[]>([]);
-  const [activeGoal, setActiveGoal] = useState<ActiveGoal | null>(null);
   const [activePlan, setActivePlan] = useState<ActivePlan | null>(null);
   const [advisorActiveAt, setAdvisorActiveAt] = useState(0);
   // Advisor is a per-chat toggle (composer Sparkles + /advisor command): each
@@ -705,6 +713,18 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const reportedCreationErrorsRef = useRef(new WeakSet<Error>());
   const eventStreamRetryMsRef = useRef<number>(EVENT_STREAM_RETRY_MIN_MS);
   const sessionIdRef = useRef<string | null>(session?.id ?? null);
+  const { view: goalView, goal: activeGoal, collapsed: goalCollapsed, update: updateGoal, setCollapsed: setGoalCollapsed } = useSessionGoal(sessionIdRef);
+  // The file's goal belongs to the newest branch: an older branch point would show a finished goal as lost.
+  const applyFileGoal = useCallback((goal: unknown) => {
+    if (!catchUpRef.current?.view().leafId) updateGoal((view) => view.applyFile(goal));
+  }, [updateGoal]);
+  const goalBusyRef = useRef(false);
+  const [goalBusy, setGoalBusy] = useState(false);
+  // Turns started while this chat listened; a goal action compares it to see whether omp began one.
+  const agentStartCountRef = useRef(0);
+  // The goal whose end is being confirmed: the question never carries over to a later goal.
+  const [confirmingDropId, setConfirmingDropId] = useState<string | null>(null);
+  const setConfirmingGoalDrop = useCallback((open: boolean) => setConfirmingDropId(open ? goalView.shown()?.id ?? null : null), [goalView]);
   const creationBodyRef = useRef<{ json: string; advisor: boolean } | null>(null);
   const createdOwnerRef = useRef<{ cwd: string; hostId?: string } | null>(null);
   const btw = useBtw(sessionIdRef);
@@ -899,9 +919,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setData((current) => current ? { ...current, context } : current);
         if (metadata) syncActionsRef.current?.metadata(context, metadata.version, metadata.hasLive);
         if (!agentRunningRef.current) setTodoPhases(context.todoPhases ?? []);
-        // A goal just sent stays up until its own message is in the history.
-        setActiveGoal((current) => current && !current.entryId && context.goal?.objective !== current.objective
-          ? current : visibleGoal(sessionIdRef.current, context.goal));
+        applyFileGoal(context.goal);
         // Hand a held reply over to its saved copy in the same render.
         dispatch({ type: "release", committed: context.messages });
         setActiveLeafId(leafId);
@@ -1025,21 +1043,17 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } satisfies SessionStatsInfo;
   }, [messages, sessionStatsOverride, contextUsage, data?.filePath, session?.id, session?.name]);
 
-  // The goal comes with the session's history. Leaving a session drops it; a
-  // new chat getting its id keeps the goal it was started with.
+  // Leaving a session drops its goal. A new chat getting its id keeps the goal
+  // it was started with, and so does an edit that moved the session to a new id
+  // and already loaded its goal.
   useEffect(() => {
     setActivePlan(null);
-    if (!session?.id) return;
-    return () => setActiveGoal(null);
-  }, [session?.id]);
-
-  /** Hides the goal bar in this browser; the agent keeps the goal message. */
-  const dismissGoal = useCallback(() => {
-    const sid = sessionIdRef.current;
-    if (!sid || !activeGoal?.entryId) return;
-    try { localStorage.setItem(dismissedGoalKey(sid), activeGoal.entryId); } catch { /* Storage blocked: hidden until the next load. */ }
-    setActiveGoal(null);
-  }, [activeGoal]);
+    const id = session?.id;
+    if (!id) return;
+    return () => {
+      if (sessionIdRef.current === id) updateGoal((view) => view.reset());
+    };
+  }, [session?.id, updateGoal]);
 
   // A plan request is in progress only for its current agent turn.
   useEffect(() => {
@@ -1256,12 +1270,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     const modeToken = confirmThinking ? ++thinkingModeSeqRef.current : undefined;
     const deadline = confirmation ? undefined : thinkingConfirmDeadline();
     const signal = confirmation?.signal ?? deadline?.signal;
+    const goalRead = goalView.beginRead();
     try {
       const [agentState, metadata] = await Promise.all([
         fetch(`/api/sessions/${encodeURIComponent(sid)}/state`, { signal }).then((res) => res.ok ? res.json() as Promise<{ running: boolean; state?: AgentStateResponse }> : null).catch(() => null),
         confirmThinking ? readSessionMetadata(sid, signal) : undefined,
       ]);
       if (!hookAliveRef.current || sessionIdRef.current !== sid || branchRevisionRef.current !== branch || (confirmation && !confirmation.isCurrent())) return;
+      if (agentState) updateGoal((view) => view.applyState(goalRead, agentState));
       const modelCurrent = token === authoritativeModelSeqRef.current;
       if (catchUp.view().leafId === null && modeToken === thinkingModeSeqRef.current) {
         const info = metadata?.info;
@@ -1298,7 +1314,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } finally {
       deadline?.cancel();
     }
-  }, [applyAuthoritativeModel, applyLiveThinking, beginAuthoritativeModelSync, catchUp]);
+  }, [applyAuthoritativeModel, applyLiveThinking, beginAuthoritativeModelSync, catchUp, goalView, updateGoal]);
 
   const confirmBranchLiveThinking = useCallback(async (sid: string, catchUpFirst = false) => {
     const branch = branchRevisionRef.current;
@@ -1343,6 +1359,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     const stateRequest = includeState ? {
       token: metadataVersion,
       queueRevision: ++queueSeqRef.current,
+      goalRead: goalView.beginRead(),
       response: fetch(`/api/sessions/${encodeURIComponent(sid)}/state`).then(async (stateRes) => {
         const agentState = await stateRes.json().catch(() => ({})) as { running: boolean; state?: AgentStateResponse; exited?: ExitedRpcSession; outbox?: OutboxEntry[]; outboxScope?: string; outboxSettledIds?: string[]; nativeSettledIds?: string[] };
         if (hookAliveRef.current && sessionIdRef.current === sid && contextRequestSeqRef.current === requestSeq
@@ -1427,6 +1444,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       void refreshSubagentHistory(sid);
       setError(null);
       syncActionsRef.current?.metadata(d.context, metadataVersion);
+      applyFileGoal(d.context.goal);
 
       messagesLoaded = true;
       if (showLoading) setLoading(false);
@@ -1435,9 +1453,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
 
       try {
-        const { token, queueRevision } = stateRequest;
+        const { token, queueRevision, goalRead } = stateRequest;
         const reply = await stateRequest.response;
         if (!reply) {
+          updateGoal((view) => view.applyUnreachable());
           if (showLoading) setLoading(false);
           return { context: d.context, agentState: null };
         }
@@ -1456,6 +1475,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           return null;
         }
 
+        updateGoal((view) => view.applyState(goalRead, agentState));
         const liveState = agentState.state;
         const modelApplied = applyAuthoritativeModel(toThinkingModelMeta(liveState?.model), token);
         if (liveState) {
@@ -1486,6 +1506,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         return { context: d.context, agentState };
       } catch (e) {
         console.error("Failed to load agent state:", e);
+        if (sessionIdRef.current === sid) updateGoal((view) => view.applyUnreachable());
         if (showLoading) setLoading(false);
         return { context: d.context, agentState: null };
       } finally {
@@ -1511,7 +1532,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // Ensure the flag is cleared even if the pre-state early-return path was taken
       if (showLoading && includeState && !messagesLoaded) initialHydrationPendingRef.current = false;
     }
-  }, [catchUp, refreshSubagentHistory, applyAuthoritativeModel, applyLiveThinking, beginAuthoritativeModelSync, applyQueueStateSnapshot]);
+  }, [catchUp, refreshSubagentHistory, applyAuthoritativeModel, applyLiveThinking, beginAuthoritativeModelSync, applyQueueStateSnapshot, goalView, updateGoal, applyFileGoal]);
 
   useEffect(() => {
     if (!paintingRef.current || cacheState !== "live") return;
@@ -1529,13 +1550,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     setData(view);
     setMessages(view.context.messages);
     setEntryIds(view.context.entryIds);
-    setActiveGoal(visibleGoal(sid, view.context.goal));
+    applyFileGoal(view.context.goal);
     setActiveLeafId(view.leafId);
     setCachedAt(cached.savedAt);
     setCacheState("cached");
     setLoading(false);
     markLoad("transcript-cached");
-  }, []);
+  }, [applyFileGoal]);
 
   // Every server answer the screen holds (a successful load, a history commit) is saved for the next open. Only the
   // tip view is: a branch or pre-compaction view is not what the next open shows first.
@@ -2618,6 +2639,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (token === null) return;
     try {
       const queueRevision = ++queueSeqRef.current;
+      const goalRead = goalView.beginRead();
       const res = await fetch(`/api/agent/${encodeURIComponent(sid)}`);
       if (!res.ok) return;
       const data = await res.json() as { running?: boolean; state?: AgentStateResponse };
@@ -2635,6 +2657,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       applyNativeCompacting(state?.isCompacting ?? false, compactionGen);
       // Also mid-run: this poll is the only todo-phase refresh while streaming.
       if (state?.todoPhases !== undefined) setTodoPhases(state.todoPhases ?? []);
+      updateGoal((view) => view.applyState(goalRead, data));
       // And the only reliable re-sync for a missed subagent lifecycle frame.
       void refreshSubagentRoster(sid);
       applyQueueStateSnapshot(queueRevision, state?.queuedMessages);
@@ -2666,7 +2689,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         void reconcileAgentState(sid);
       }
     }
-  }, [applyNativeCompacting, applyQueueStateSnapshot, finishPromptWithoutStream, refreshSubagentRoster]);
+  }, [applyNativeCompacting, applyQueueStateSnapshot, finishPromptWithoutStream, refreshSubagentRoster, goalView, updateGoal]);
 
   // Recovery net for missed SSE events: while a prompt or compaction runs, verify
   // against the server periodically and whenever the tab returns to the
@@ -2904,6 +2927,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         break;
       }
       case "agent_start":
+        agentStartCountRef.current += 1;
         if (!agentRunningRef.current) {
           // Outbox and external turns start here, not at Send: fence the previous turn's pending reads and remember
           // its saved entries so terminal recovery cannot reuse an older answer.
@@ -3021,8 +3045,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           void loadSession(endedSid, false, false, endedRunId);
           const endToken = beginAuthoritativeModelSync();
           const queueRevision = ++queueSeqRef.current;
+          const goalRead = goalView.beginRead();
           fetch(`/api/agent/${encodeURIComponent(endedSid)}`)
-            .then((r) => (r.ok ? r.json() as Promise<{ state?: AgentStateResponse }> : null))
+            .then((r) => (r.ok ? r.json() as Promise<{ running?: boolean; state?: AgentStateResponse }> : null))
             .then((d) => {
               // Stale terminal snapshot: the user switched sessions or started
               // the next run while this request was in flight — drop it.
@@ -3030,6 +3055,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
               // The queue does not depend on a model: an exited wrapper still
               // means nothing is queued.
               applyQueueStateSnapshot(queueRevision, d.state?.queuedMessages);
+              updateGoal((view) => view.applyState(goalRead, d));
               if (!d.state?.model) return;
               const applied = applyAuthoritativeModel(toThinkingModelMeta(d.state.model), endToken);
               if (!applied) return; // stale snapshot — drop everything derived from it
@@ -3379,6 +3405,20 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         });
         break;
       }
+      case "goal_updated": {
+        const completed = updateGoal((view) => view.applyEvent(event));
+        if (completed) {
+          addNotice({
+            type: "success",
+            message: translate("agentSession.goalComplete", {
+              objective: completed.objective,
+              time: formatGoalElapsed(completed.timeUsedSeconds * 1000),
+              tokens: formatCompactNumber(completed.tokensUsed),
+            }),
+          });
+        }
+        break;
+      }
       case "todo_reminder":
       case "todo_auto_clear":
         if (sessionIdRef.current) void reconcileAgentState(sessionIdRef.current);
@@ -3599,7 +3639,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         handleExtensionUiFrame(event as unknown as UiPresentationFrame);
         break;
     }
-  }, [addNotice, addUnconfirmedRunErrorNotice, catchUp, eventCoalescer, clearLiveToolResults, clearTerminalReconcileTimer, endExtensionDialog, finishPromptWithoutStream, handleExtensionUiFrame, handleHostToolCall, handleHostUriRequest, loadSession, reloadActiveSessionHistory, mergeSubagents, onAgentEnd, openExtensionDialog, receiveCorrelatedMessage, reconcileAgentState, refreshLiveModelState, refreshSubagentRoster, resetSubagentActivityState, applyAuthoritativeModel, applyThinking, applyLiveThinking, beginAuthoritativeModelSync, setCompacting, setLiveToolResult, surfaceQuotaOnStream, updateQueuedMessages, applyQueueStateSnapshot]);
+  }, [addNotice, addUnconfirmedRunErrorNotice, catchUp, eventCoalescer, clearLiveToolResults, clearTerminalReconcileTimer, endExtensionDialog, finishPromptWithoutStream, handleExtensionUiFrame, handleHostToolCall, handleHostUriRequest, loadSession, reloadActiveSessionHistory, mergeSubagents, onAgentEnd, openExtensionDialog, receiveCorrelatedMessage, reconcileAgentState, refreshLiveModelState, refreshSubagentRoster, resetSubagentActivityState, applyAuthoritativeModel, applyThinking, applyLiveThinking, beginAuthoritativeModelSync, setCompacting, setLiveToolResult, surfaceQuotaOnStream, updateQueuedMessages, applyQueueStateSnapshot, goalView, updateGoal]);
   handleAgentEventRef.current = handleAgentEvent;
   syncActionsRef.current = {
     metadata: (context, version, hasLive = liveModelMeta !== null || currentModelOverride !== null) => {
@@ -4704,6 +4744,117 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [ensureEventsConnected, ensureNewSession, promoteNewSession, sendBtw]);
 
+  /** Runs one goal action against this session's omp; a new chat creates its session first. */
+  const runGoal = useCallback(async (command: GoalOperation): Promise<BuiltinSlashCommandResult> => {
+    if (goalBusyRef.current || editInFlightRef.current) return { handled: true, retainInput: true };
+    // Setting or resuming a goal starts a turn: refuse before omp holds a goal that cannot get one.
+    const blocked: GoalRefusal | null = command.action !== "create" && command.action !== "resume" ? null
+      : initialHydrationPendingRef.current ? "loading"
+      : bashRunningRef.current && !agentRunningRef.current ? "shell" : null;
+    if (blocked) {
+      const message = translate(GOAL_REFUSAL_KEYS[blocked]);
+      addNotice({ type: "error", message });
+      return { handled: true, error: message };
+    }
+    goalBusyRef.current = true;
+    setGoalBusy(true);
+    const notSent = new Error("objective not sent");
+    let startsBefore = agentStartCountRef.current;
+    try {
+      // A just-flipped "Keep going" switch must have reached omp, or this starts two turns or none.
+      await goalContinuationSettled();
+      const sid = sessionIdRef.current ?? (command.action === "create" ? await ensureNewSession() : null);
+      if (!sid) {
+        const message = translate(command.action === "create" ? "agentSession.noActiveSession" : GOAL_REFUSAL_KEYS.noGoal);
+        addNotice({ type: "error", message });
+        return { handled: true, error: message };
+      }
+      // Goal events must reach this tab from the first command on.
+      if (hookAliveRef.current && eventSourceRef.current?.readyState !== EVENT_STREAM_OPEN) {
+        await sendAgentCommand(sid, { type: "get_state" });
+        await ensureEventsConnected(sid);
+      }
+      const port: GoalPort = {
+        send: async (goalCommand) => {
+          if (goalCommand.op === "create" || goalCommand.op === "resume") startsBefore = agentStartCountRef.current;
+          const read = goalView.beginRead();
+          const result = await sendAgentCommand<{ state?: unknown } | null>(sid, { type: "goal", ...goalCommand });
+          if (sessionIdRef.current !== sid) throw new Error(translate("agentSession.noActiveSession"));
+          return updateGoal((view) => view.applyAnswer(read, result?.state));
+        },
+        lost: () => {
+          const shown = goalView.shown();
+          return shown?.lost ? shown : null;
+        },
+        forget: (id) => updateGoal((view) => view.forget(id)),
+        assertSendable: async () => {
+          if (initialHydrationPendingRef.current) throw new GoalRefusedError("loading");
+          if (agentRunningRef.current) return;
+          if (bashRunningRef.current) throw new GoalRefusedError("shell");
+          // A shell command another tab or device started.
+          const state = await sendAgentCommand<AgentStateResponse>(sid, { type: "get_state" });
+          if (state?.isBashRunning && !state.isStreaming && !state.isPromptRunning) throw new GoalRefusedError("shell");
+        },
+        turnRunning: async () => {
+          if (agentRunningRef.current) return true;
+          const state = await sendAgentCommand<AgentStateResponse>(sid, { type: "get_state" });
+          return Boolean(state?.isStreaming || state?.isPromptRunning);
+        },
+        continuesByItself: async () => {
+          if (!remoteWorkspace) return readGoalContinuation().catch(() => false);
+          // Another machine's setting cannot be read here: see whether a turn starts, even one already over.
+          await delay(GOAL_TURN_START_MS);
+          return agentStartCountRef.current !== startsBefore || port.turnRunning();
+        },
+        sendObjective: async (objective) => {
+          const sent = await handleSend(objective, undefined, undefined, undefined, { promptOnly: true });
+          // A turn that started meanwhile carries the goal already.
+          if (sent.status !== "accepted" && !agentRunningRef.current) throw notSent;
+        },
+        abort: async () => { await sendAgentCommand(sid, { type: "abort" }); },
+      };
+      if (command.action === "create") {
+        await createGoal(port, command.objective);
+        // omp starting the turn itself sends no prompt that would list the new session.
+        if (hookAliveRef.current) promoteNewSession(1, command.objective);
+      } else if (command.action === "pause") {
+        await pauseGoal(port);
+      } else if (command.action === "resume") {
+        await resumeGoal(port);
+      } else {
+        await dropGoal(port);
+        addNotice({ type: "success", message: translate("agentSession.goalEnded") });
+      }
+      return { handled: true };
+    } catch (error) {
+      // Session creation reports its own failures, and so does handleSend except for these states.
+      if (error === notSent) {
+        if (bashRunningRef.current || initialHydrationPendingRef.current || editInFlightRef.current) {
+          addNotice({ type: "warning", message: translate("agentSession.goalNotSent") });
+        }
+        return { handled: true, retainInput: true };
+      }
+      if (error instanceof Error && reportedCreationErrorsRef.current.has(error)) return { handled: true, error: error.message };
+      const message = error instanceof GoalRefusedError ? translate(GOAL_REFUSAL_KEYS[error.reason]) : error instanceof Error ? error.message : String(error);
+      addNotice({ type: "error", message });
+      return { handled: true, error: message };
+    } finally {
+      goalBusyRef.current = false;
+      setGoalBusy(false);
+    }
+  }, [addNotice, ensureEventsConnected, ensureNewSession, goalView, handleSend, promoteNewSession, remoteWorkspace, updateGoal]);
+
+  const goalControls = useMemo<GoalControls>(() => ({
+    goal: activeGoal,
+    collapsed: goalCollapsed,
+    busy: goalBusy,
+    confirmingDrop: activeGoal !== null && confirmingDropId === activeGoal.id,
+    local: !remoteWorkspace,
+    setCollapsed: setGoalCollapsed,
+    setConfirmingDrop: setConfirmingGoalDrop,
+    run: (action) => { void runGoal({ action }); },
+  }), [activeGoal, goalCollapsed, goalBusy, confirmingDropId, remoteWorkspace, setGoalCollapsed, setConfirmingGoalDrop, runGoal]);
+
   const handleBuiltinSlashCommand = useCallback(async (text: string): Promise<BuiltinSlashCommandResult> => {
     if (editInFlightRef.current) return { handled: true, retainInput: true };
     if (!text.startsWith("/")) return { handled: false };
@@ -4802,8 +4953,29 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           return complete({ handled: true, message: translate("agentSession.copiedLastMessage") });
         }
 
+        case "goal": {
+          const command = parseGoalCommand(args);
+          if (command.action === "show" || command.action === "usage" || command.action === "budget") {
+            if (command.action === "budget") return complete({ handled: true, error: translate("agentSession.goalBudgetUnsupported") });
+            if (command.action === "show" && goalView.shown()) {
+              setGoalCollapsed(false);
+              return { handled: true };
+            }
+            return complete({
+              handled: true,
+              error: translate("agentSession.commandRequiresArgs", { command: "/goal", usage: translate("chatInput.cmdGoalArg") }),
+            });
+          }
+          // Ending a goal is confirmed first, as in the terminal.
+          if (command.action === "drop" && goalView.shown()) {
+            setConfirmingGoalDrop(true);
+            return { handled: true };
+          }
+          return await runGoal(command);
+        }
+
         default: {
-          // Web-native prompt commands (/goal, /plan, ...). omp's same-named
+          // Web-native prompt commands (/plan, /review, ...). omp's same-named
           // builtins are TUI-only and never execute over RPC, so the palette
           // shows these instead (CLIENT_BUILTIN_COMMAND_NAMES drops omp's
           // copies). handleSend runs the full prompt pipeline — optimistic
@@ -4831,7 +5003,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
             if (commandName === "plan") setActivePlan(null);
             return { handled: true, retainInput: true };
           }
-          if (commandName === "goal") setActiveGoal(createActiveGoal(args));
           return { handled: true };
         }
       }
@@ -4843,7 +5014,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         endLocalCompaction();
       }
     }
-  }, [addNotice, advisorEnabled, askBtw, beginLocalCompaction, endLocalCompaction, ensureNewSession, handleSend, isCompacting, loadModels, loadSession, loadSlashCommands, openBtwHistory, promoteNewSession, onSessionStatsPanelOpen]);
+  }, [addNotice, advisorEnabled, askBtw, beginLocalCompaction, endLocalCompaction, ensureNewSession, goalView, handleSend, isCompacting, loadModels, loadSession, loadSlashCommands, openBtwHistory, promoteNewSession, onSessionStatsPanelOpen, runGoal, setGoalCollapsed, setConfirmingGoalDrop]);
 
   // A steer or follow-up is held in the outbox like a prompt: its held bubble becomes omp's queue chip (queue_update)
   // or, delivered at once, the user message omp echoes. A slash command keeps its text; the server sends it as a
@@ -5395,7 +5566,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     notices: noticeState.visible, dismissNotice, extensionDialog, extensionCustomUi, extensionStatuses, extensionWidgets, respondToExtensionUi, sendExtensionCustomInput,
     advisorActive: advisorActiveAt > 0, advisorEnabled, handleAdvisorChange,
     subagents, subagentEvents, subagentTranscriptVersions, activeSubagentCount, currentTodoPhase, todoPhases,
-    activeGoal, activePlan, dismissGoal,
+    goalControls, activePlan,
     isNew,
     // Refs
     sessionIdRef, messagesEndRef, scrollContainerRef,

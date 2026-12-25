@@ -77,7 +77,7 @@ export const HISTORY_MUTATING_COMMANDS = new Set([
   "edit_message", "prompt", "steer", "follow_up", "followUp", "abort", "abort_and_prompt",
   "abort_and_restore_queue", "remove_queued_message", "promote_queued_message",
   "fork", "branch", "new_session", "switch_session", "compact", "abort_compaction",
-  "reload", "bash", "abort_bash", "handoff", "set_todos", "set_session_name",
+  "reload", "bash", "abort_bash", "handoff", "goal", "set_todos", "set_session_name",
   "set_model", "cycle_model", "set_thinking_level", "cycle_thinking_level",
   "set_fast_mode", "set_slow_mode", "set_auto_compaction", "set_auto_retry", "abort_retry",
 ]);

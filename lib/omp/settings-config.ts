@@ -31,6 +31,8 @@ export type NativeSettings = {
   autolearn?: { enabled?: boolean; autoContinue?: boolean; minToolCalls?: number };
   mnemopi?: { scoping?: "global" | "per-project" | "per-project-tagged"; autoRecall?: boolean; autoRetain?: boolean; noEmbeddings?: boolean };
   mcp?: { enableProjectConfig?: boolean; renderMarkdownResults?: boolean; notifications?: boolean; notificationDebounceMs?: number };
+  /** Modes in which omp starts the next goal turn by itself; `rpc` covers ompweb's sessions. */
+  goal?: { continuationModes?: string[] };
 };
 
 const THINKING_LEVELS = new Set(["auto", "minimal", "low", "medium", "high", "xhigh", "max"]);
@@ -107,6 +109,8 @@ export function readNativeSettings(): { path: string; settings: NativeSettings }
   const autolearn = isRecord(data.autolearn) ? data.autolearn : {};
   const mnemopi = isRecord(data.mnemopi) ? data.mnemopi : {};
   const mcp = isRecord(data.mcp) ? data.mcp : {};
+  const goal = isRecord(data.goal) ? data.goal : {};
+  const continuationModes = stringArray(goal.continuationModes ?? data["goal.continuationModes"]);
   const registryHasScopedEntries = [data.enabledModels, data.disabledProviders, data.modelProviderOrder]
     .some((value) => Array.isArray(value) && !value.every((item) => typeof item === "string"));
   return {
@@ -172,6 +176,7 @@ export function readNativeSettings(): { path: string; settings: NativeSettings }
         ...(typeof mcp.notifications === "boolean" ? { notifications: mcp.notifications } : {}),
         ...(typeof mcp.notificationDebounceMs === "number" && Number.isInteger(mcp.notificationDebounceMs) ? { notificationDebounceMs: mcp.notificationDebounceMs } : {}),
       } } : {}),
+      ...(continuationModes ? { goal: { continuationModes } } : {}),
     },
   };
 }
@@ -191,6 +196,7 @@ const SECTION_KEYS: Record<string, readonly string[]> = {
   autolearn: ["enabled", "autoContinue", "minToolCalls"],
   mnemopi: ["scoping", "autoRecall", "autoRetain", "noEmbeddings"],
   mcp: ["enableProjectConfig", "renderMarkdownResults", "notifications", "notificationDebounceMs"],
+  goal: ["continuationModes"],
 };
 
 function assertSectionKeys(section: string, value: unknown): void {
@@ -247,6 +253,7 @@ export function writeNativeSettings(settings: NativeSettings): void {
   assertOptionalRecord(settings.autolearn, "autolearn");
   assertOptionalRecord(settings.mnemopi, "mnemopi");
   assertOptionalRecord(settings.mcp, "mcp");
+  assertOptionalRecord(settings.goal, "goal");
   for (const [name, value] of Object.entries({
     hideThinkingBlock: settings.hideThinkingBlock,
     externalThinking: settings.externalThinking,
@@ -291,6 +298,10 @@ export function writeNativeSettings(settings: NativeSettings): void {
   for (const [key, values] of Object.entries({ enabledModels: settings.enabledModels, disabledProviders: settings.disabledProviders, modelProviderOrder: settings.modelProviderOrder })) {
     if (values !== undefined && (!Array.isArray(values) || values.some((value) => typeof value !== "string" || !value.trim()))) throw new Error(`${key} must contain non-empty strings`);
   }
+  const continuationModes = settings.goal?.continuationModes;
+  if (continuationModes !== undefined && (!Array.isArray(continuationModes) || continuationModes.some((value) => typeof value !== "string" || !value.trim()))) {
+    throw new Error("goal.continuationModes must contain non-empty strings");
+  }
   for (const section of Object.keys(SECTION_KEYS)) {
     assertSectionKeys(section, (settings as Record<string, unknown>)[section]);
   }
@@ -325,6 +336,7 @@ export function writeNativeSettings(settings: NativeSettings): void {
   for (const [key, value] of Object.entries(settings.autolearn ?? {})) doc.setIn(["autolearn", key], value);
   for (const [key, value] of Object.entries(settings.mnemopi ?? {})) doc.setIn(["mnemopi", key], value);
   for (const [key, value] of Object.entries(settings.mcp ?? {})) doc.setIn(["mcp", key], value);
+  for (const [key, value] of Object.entries(settings.goal ?? {})) doc.setIn(["goal", key], value);
   const temp = `${path}.tmp-${process.pid}-${Date.now()}`;
   writeFileSync(temp, doc.toString(), "utf8");
   renameSync(temp, path);

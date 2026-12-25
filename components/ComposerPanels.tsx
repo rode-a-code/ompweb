@@ -19,6 +19,7 @@ import { copyText } from "@/lib/clipboard";
 import { TodoList } from "./TodoList";
 import { SubagentStatusIcon } from "./SubagentStatusIcon";
 import { BtwPanel, type BtwPanelProps } from "./BtwPanel";
+import { GoalIconButton } from "./ChatInput-banners";
 
 // Panels unmount when their inputs are empty and remount when they fill
 const TODO_COLLAPSED_STORAGE_KEY = "omp-web:composer-todo-collapsed";
@@ -391,7 +392,7 @@ export function transcriptMinHeight(isMobile: boolean, requestAttached: boolean)
  * expanded. Rendered pinned above the chat input. At phone width finished
  * cards are dropped, both are dropped while the keyboard is up, and expanded
  * bodies are capped lower (see `composerCardVisibility`). */
-export function ComposerPanels({ todoPhases, subagents, onSelectSubagent, btw = null, defaultExpanded = false, liveStatus = null, onMinimize }: {
+export function ComposerPanels({ todoPhases, subagents, onSelectSubagent, btw = null, defaultExpanded = false, liveStatus = null, onMinimize, onShowGoal }: {
   todoPhases: TodoPhase[];
   subagents: SubagentInfo[];
   onSelectSubagent: (subagent: SubagentInfo) => void;
@@ -407,6 +408,8 @@ export function ComposerPanels({ todoPhases, subagents, onSelectSubagent, btw = 
   /** Hides the composer. The button sits beside the lowest card's header, so
    * it needs no row of its own; with no card the caller places it. */
   onMinimize?: () => void;
+  /** Set while the goal bar is collapsed: its icon sits left of the minimize button. */
+  onShowGoal?: () => void;
 }) {
   const { t } = useI18n();
   const [todoCollapsed, setTodoCollapsed] = useState(() => loadCollapsed(TODO_COLLAPSED_STORAGE_KEY, defaultExpanded));
@@ -417,6 +420,7 @@ export function ComposerPanels({ todoPhases, subagents, onSelectSubagent, btw = 
   const beside = (lowest: boolean, card: ReactNode) => (
     <div style={{ display: "flex", alignItems: "flex-start", gap: 4 }}>
       <div style={{ flex: 1, minWidth: 0 }}>{card}</div>
+      {lowest && onMinimize && onShowGoal && <GoalIconButton onClick={onShowGoal} style={{ width: 32, height: 34 }} />}
       {lowest && onMinimize && (
         <button
           type="button"

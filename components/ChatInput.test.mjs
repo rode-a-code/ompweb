@@ -194,7 +194,7 @@ test("renders goal, planning, and advisor indicators at the composer", () => {
       model: { provider: "test", modelId: "model" },
       modelList: [{ provider: "test", modelId: "model", id: "model", name: "Test model" }],
       modelNames: {},
-      activeGoal: { objective: "Ship the active goal bar", startedAt: 0 },
+      goalControls: { goal: { id: "g", objective: "Ship the active goal bar", status: "active", tokensUsed: 0, timeUsedSeconds: 0 }, collapsed: false, busy: false, confirmingDrop: false, local: true },
       activePlan: { objective: "Plan the implementation" },
       advisorEnabled: true,
       onAdvisorChange() {},

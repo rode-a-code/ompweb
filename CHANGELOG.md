@@ -6,6 +6,16 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ## [Unreleased]
 
+## [v0.9.0-rode.14] - 2026-12-25
+
+### Changed
+- **`/goal` is now omp's own goal mode**, as in the terminal: `/goal <objective>`, `/goal pause`, `/goal resume` and `/goal drop`. A bar above the composer shows the goal's state, time and tokens, pauses or ends it, and says when it is complete. A goal stays on the bar, paused, after omp restarts; Resume sets it again. Goals set the old way, as a message, no longer show a bar.
+- **Keep going until done**, a switch in the goal bar: omp starts the next turn by itself until the goal is complete or it stops making progress. It is off by default and is omp's global setting.
+- **The × on the goal bar** now folds it into a small icon beside the composer's minimize button, which brings it back.
+
+### Fixed
+- While a session is still loading, Send looks disabled and Enter says why. Before, both did nothing without a message.
+
 ## [v0.9.0-rode.13] - 2026-12-25
 
 ### Fixed

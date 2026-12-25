@@ -314,6 +314,9 @@ const PREDICT_WORD_TIMEOUT_MS = 125_000;
 // payload reaches omp — a client is free to POST any of them directly.
 const IMAGE_BEARING_COMMANDS = new Set(["prompt", "steer", "follow_up", "abort_and_prompt"]);
 
+/** The operations of omp's `goal` command. */
+const GOAL_OPS = new Set(["get", "create", "resume", "pause", "drop"]);
+
 // pi-web commands with no omp RPC equivalent. The UI tolerates these failing.
 const UNSUPPORTED_COMMANDS: Record<string, string> = {
   navigate_tree: "Branch navigation is not supported over the omp RPC protocol",
@@ -2487,6 +2490,8 @@ export class AgentSessionWrapper {
       usageLimit: state.usageLimit,
       scheduledPrompts: state.scheduledPrompts ?? [],
       todoPhases: state.todoPhases ?? [],
+      // Absent, not null, on an omp without goal mode: the chat then shows no goal at all.
+      ...(state.goal !== undefined ? { goal: state.goal } : {}),
       extensionStatuses: Array.from(this.extensionStatuses, ([key, text]) => ({ key, text })),
       extensionWidgets: Array.from(this.extensionWidgets.values()),
     };
@@ -3092,6 +3097,29 @@ export class AgentSessionWrapper {
         const enabled = command.enabled === true;
         const result = await this.proc.sendCommand<{ enabled?: boolean }>({ type: "set_slow_mode", enabled });
         return { enabled: result?.enabled ?? enabled };
+      }
+
+      case "goal": {
+        const { op, objective, token_budget: tokenBudget } = command;
+        if (typeof op !== "string" || !GOAL_OPS.has(op)) throw new Error("Unknown goal operation");
+        const create = op === "create";
+        const text = typeof objective === "string" ? objective.trim() : "";
+        if (create && !text) throw new Error("A goal needs an objective");
+        if (tokenBudget !== undefined && !(Number.isSafeInteger(tokenBudget) && (tokenBudget as number) > 0)) {
+          throw new Error("A goal's token budget must be a positive whole number");
+        }
+        try {
+          return await this.proc.sendCommand({
+            type: "goal",
+            op,
+            ...(create ? { objective: text, ...(tokenBudget !== undefined ? { token_budget: tokenBudget } : {}) } : {}),
+          });
+        } catch (error) {
+          if (error instanceof RpcCommandError && /unknown command/i.test(error.message)) {
+            throw new RpcCommandError(type, "This omp has no goal mode. Update omp to use /goal.", "unsupported");
+          }
+          throw error;
+        }
       }
 
       case "edit_message":

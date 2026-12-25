@@ -5,7 +5,8 @@ import { createPortal } from "react-dom";
 import { Brain, ChevronDown, ClipboardPaste, CornerDownRight, ListChecks, Loader2, Maximize2, Mic, Paperclip, Plus, RotateCw, Shrink, Snail, Sparkles, Terminal, Wrench, X, Zap } from "lucide-react";
 import { getSubmitDuringRunBehavior, isWordCompletionEnabled } from "@/lib/composer-prefs";
 import type { BuiltinSlashCommandResult, CompactResultInfo, PromptSendOptions, PromptSubmissionResult, QueuedMessages, SlashCommandInfo } from "@/hooks/useAgentSession";
-import type { ActiveGoal, ActivePlan } from "@/lib/web-mode-state";
+import type { ActivePlan } from "@/lib/web-mode-state";
+import type { GoalControls } from "@/lib/web-goal";
 import { toast } from "@/components/ui/toast";
 import { ConfirmDialog } from "@/components/ui/field";
 import { useDictation } from "@/hooks/useDictation";
@@ -185,6 +186,8 @@ interface Props {
   isStreaming: boolean;
   /** Refuse submission without treating a pending history edit as a model run. */
   submissionBlocked?: boolean;
+  /** Only a saved view of the session is on screen; sending waits for the server's answer. */
+  sessionLoading?: boolean;
   model?: { provider: string; modelId: string } | null;
   isAutoModelSelection?: boolean;
   modelNames?: Record<string, string>;
@@ -268,8 +271,7 @@ interface Props {
   draftIdentityMove?: { from: string; to: string; sourceDraft?: ChatDraft };
   /** Session working directory — enables the @ file autocomplete menu */
   cwd?: string | null;
-  activeGoal?: ActiveGoal | null;
-  onDismissGoal?: () => void;
+  goalControls?: GoalControls;
   activePlan?: ActivePlan | null;
   advisorEnabled?: boolean;
   /** Toggle the per-chat advisor (composer icon + /advisor command). */
@@ -382,6 +384,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   onAudioUnlock,
   outbox = false,
   submissionBlocked = false,
+  sessionLoading = false,
   advisorActive,
   advisorModel,
   onCompact,
@@ -397,8 +400,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   resolveUploadHost,
   draftIdentityMove,
   cwd,
-  activeGoal,
-  onDismissGoal,
+  goalControls,
   activePlan,
   advisorEnabled,
   onAdvisorChange,
@@ -575,6 +577,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const valueRef = useRef(value);
   // An outbox send waiting to be stored: a second Enter must not send the same text again.
   const holdingRef = useRef(false);
+  /** A `/goal` from this composer is still being set, which may first start omp. */
+  const [settingGoal, setSettingGoal] = useState(false);
   const composerAliveRef = useRef(true);
   useLayoutEffect(() => {
     composerAliveRef.current = true;
@@ -1287,6 +1291,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     if (submissionBlockedRef.current || holdingRef.current || !onBuiltinCommand) return false;
     const stored = clearOnceStored(overrideText ?? valueRef.current);
     holdingRef.current = true;
+    if (/^\/goal(\s|$)/.test(msg)) setSettingGoal(true);
     try {
       const result = await onBuiltinCommand(msg);
       if (!result.handled) return false;
@@ -1295,16 +1300,18 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     } finally {
       stored.release();
       holdingRef.current = false;
+      setSettingGoal(false);
     }
   }, [onBuiltinCommand, clearOnceStored]);
 
-  /** `/btw` asks a side question beside any run: never a prompt, never
-   * queued. Attachments cannot ride along, so refuse and keep the draft
-   * rather than drop them. False when `msg` is not `/btw`. */
-  const sendSideQuestion = useCallback((msg: string, overrideText?: string): boolean => {
-    if (!/^\/btw(\s|$)/.test(msg) || !onBuiltinCommand) return false;
+  /** `/btw` (a side question) and `/goal` (omp's goal mode) act beside any run:
+   * never a prompt, never queued. Attachments cannot ride along, so refuse and
+   * keep the draft rather than drop them. False when `msg` is neither. */
+  const sendBesideRun = useCallback((msg: string, overrideText?: string): boolean => {
+    const name = /^\/(btw|goal)(\s|$)/.exec(msg)?.[1];
+    if (!name || !onBuiltinCommand) return false;
     if (attachedImagesRef.current.length || attachedTextFilesRef.current.length || attachedUploadsRef.current.length) {
-      toast.error(t("btw.attachmentsUnsupported"));
+      toast.error(t(name === "btw" ? "btw.attachmentsUnsupported" : "chatInput.goalAttachmentsUnsupported"));
       return true;
     }
     runBuiltinCommand(msg, overrideText).catch(toastBtwError);
@@ -1319,7 +1326,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     const shellCommand = !promptOnlyRef.current && msg.startsWith("!") && !attachedImagesRef.current.length && !attachedTextFilesRef.current.length && !attachedUploadsRef.current.length;
     if (submissionBlockedRef.current || holdingRef.current) return;
     onAudioUnlock?.();
-    if (sendSideQuestion(msg, overrideText)) return;
+    if (sendBesideRun(msg, overrideText)) return;
     if (isStreaming && !shellCommand) return;
     if (rejectsPendingUploads()) return;
     const files = attachedTextFilesRef.current;
@@ -1368,7 +1375,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       if (key) recoverDraft(key, recovery);
       throw error;
     }
-  }, [value, isStreaming, onBuiltinCommand, onSend, outbox, clearInput, clearOnceStored, onAudioUnlock, rejectsOversizedPrompt, rejectsPendingUploads, runBuiltinCommand, sendSideQuestion]);
+  }, [value, isStreaming, onBuiltinCommand, onSend, outbox, clearInput, clearOnceStored, onAudioUnlock, rejectsOversizedPrompt, rejectsPendingUploads, runBuiltinCommand, sendBesideRun]);
   const {
     isRecording,
     isPaused,
@@ -1405,7 +1412,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         toast.success(t("chatInput.dictationSuccess"));
         return;
       }
-      if (after && sendSideQuestion(finalText.trim(), finalText)) {
+      if (after && sendBesideRun(finalText.trim(), finalText)) {
         return;
       } else if (after && onFollowUp) {
         sendQueued(after === "send" ? "followup" : after, finalText);
@@ -1824,7 +1831,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     const raw = overrideText ?? value;
     const msg = raw.trim();
     if (!msg && !attachedImagesRef.current.length && !attachedTextFilesRef.current.length && !attachedUploadsRef.current.length) return;
-    if (sendSideQuestion(msg, overrideText)) return;
+    if (sendBesideRun(msg, overrideText)) return;
     if (rejectsPendingUploads()) return;
     if (!promptOnlyRef.current && msg.startsWith("!") && !attachedImagesRef.current.length && !attachedTextFilesRef.current.length && !attachedUploadsRef.current.length) {
       void handleSend(overrideText);
@@ -1867,7 +1874,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         return;
       }
       // Web commands must be expanded even when queued: the raw slash text
-      // would otherwise reach omp as a literal message (its /goal //plan are
+      // would otherwise reach omp as a literal message (its /plan is
       // TUI-only). Action commands (compact/...) keep the raw text so omp's
       // own ACP handlers can run them.
       const expansion = expandWebSlashCommand(msg);
@@ -1888,7 +1895,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     const composedMessage = composeMessageWithTextAttachments(msg, files);
     if (rejectsOversizedPrompt(composedMessage, attachedImagesRef.current)) return;
     hold(composedMessage);
-  }, [value, handleSend, onSteer, onFollowUp, clearOnceStored, onAudioUnlock, t, advisorEnabled, rejectsOversizedPrompt, rejectsPendingUploads, sendSideQuestion]);
+  }, [value, handleSend, onSteer, onFollowUp, clearOnceStored, onAudioUnlock, t, advisorEnabled, rejectsOversizedPrompt, rejectsPendingUploads, sendBesideRun]);
   // A typed message or attachment during a run is a queued follow-up — and so
   // is a dictation in progress: the primary button must take the same state it
   // would have if the composer already held text. Keep Stop as the action
@@ -1909,6 +1916,10 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const primaryActionMode = primaryActionQueuesMessage && onSteer && getSubmitDuringRunBehavior() === "steer" ? "steer" : "followup";
   // `!cmd` runs at once even during a run (sendQueued hands it to handleSend), so the button must not offer to queue it.
   const primaryActionRunsShell = primaryActionQueuesMessage && bashMode;
+  // Send keeps its accent only while pressing it would do something.
+  const sendInert = submissionBlocked || settingGoal;
+  const sendReady = !sendInert && Boolean(isRecording || isPaused || isReviewing || isTranscribing || value.trim() || hasAttachments);
+  const sendInertTitle = settingGoal ? t("chatInput.goalSetting") : sessionLoading ? t("chatInput.stillLoading") : undefined;
 
   // ── Queued follow-up bar ────────────────────────────────────────────────
   // Texts are mirrored locally; mutations wait for native acknowledgement.
@@ -2177,6 +2188,15 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       // inserts a newline and the Send button submits.
       if (e.key === "Enter" && !e.shiftKey && !isMobile) {
         e.preventDefault();
+        // Say why Enter does nothing; the draft stays.
+        if (settingGoal) {
+          toast.info(t("chatInput.goalSetting"), undefined, { id: "composer-wait" });
+          return;
+        }
+        if (sessionLoading && (value.trim() || attachedImagesRef.current.length || attachedTextFilesRef.current.length || attachedUploadsRef.current.length)) {
+          toast.info(t("chatInput.stillLoading"), undefined, { id: "composer-wait" });
+          return;
+        }
         if (submissionBlockedRef.current) return;
         if (isStreaming && (onSteer || onFollowUp)) {
           // Submit-during-run behavior comes from Settings (Queue follow-up by
@@ -2189,7 +2209,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         }
       }
     },
-    [isMobile, isStreaming, onSteer, onFollowUp, onAbort, onMinimize, slashMenuOpen, slashQuery, filteredSlashCommands, slashActiveIndex, applySlashCommand, sendQueued, handleSend, getNextSlashIndex, atMenuOpen, atQuery, atMatches, atActiveIndex, applyAtCompletion, historyMenuOpen, inputHistory, historyActiveIndex, applyHistoryInput, value, toggleDictation, wordPrediction, setValue]
+    [isMobile, isStreaming, onSteer, onFollowUp, onAbort, onMinimize, slashMenuOpen, slashQuery, filteredSlashCommands, slashActiveIndex, applySlashCommand, sendQueued, handleSend, getNextSlashIndex, atMenuOpen, atQuery, atMatches, atActiveIndex, applyAtCompletion, historyMenuOpen, inputHistory, historyActiveIndex, applyHistoryInput, value, toggleDictation, wordPrediction, setValue, settingGoal, sessionLoading, t]
   );
 
 
@@ -2499,7 +2519,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       />
       <div style={{ maxWidth: CHAT_COLUMN_MAX_WIDTH, margin: "0 auto" }}>
         <ModelErrorBanner error={modelError} />
-        <ComposerModeStatus goal={activeGoal} plan={activePlan} onDismissGoal={onDismissGoal} />
+        <ComposerModeStatus goalControls={goalControls} plan={activePlan} />
         <ScheduledPromptBanner prompt={scheduledPrompt} onCancel={onCancelScheduledPrompt} onSendNow={submissionBlocked ? undefined : onSendScheduledPromptNow} />
         {/* Retry banner */}
         {retryInfo && (() => {
@@ -4155,21 +4175,24 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                   if (dictationCapturing) stopAndFinishDictation(primaryActionMode);
                   else sendQueued(primaryActionMode);
                 }}
-                disabled={submissionBlocked || isTranscribing}
-                title={primaryActionRunsShell ? t("chatInput.runShell") : t(primaryActionMode === "steer" ? "chatInput.steerNowTitle" : "chatInput.queueMessage")}
+                disabled={sendInert || isTranscribing}
+                aria-busy={settingGoal}
+                title={sendInertTitle ?? (primaryActionRunsShell ? t("chatInput.runShell") : t(primaryActionMode === "steer" ? "chatInput.steerNowTitle" : "chatInput.queueMessage"))}
                 style={{
                   display: "flex", alignItems: "center", gap: 6,
-                  background: "var(--accent-strong)",
+                  background: sendInert ? "var(--bg-panel)" : "var(--accent-strong)",
                   border: "none",
                   borderRadius: 8,
-                  color: "var(--on-accent)",
-                  cursor: "pointer",
+                  color: sendInert ? "var(--text-dim)" : "var(--on-accent)",
+                  cursor: settingGoal ? "wait" : sendInert ? "not-allowed" : "pointer",
                   fontSize: 12,
                   fontWeight: 600,
                   transition: "background var(--dur-fast) var(--ease-out-warm)",
                 }}
               >
-                {primaryActionRunsShell
+                {settingGoal
+                  ? <Loader2 size={13} strokeWidth={2} className="animate-spin" aria-hidden="true" />
+                  : primaryActionRunsShell
                   ? <Terminal size={13} strokeWidth={2} aria-hidden="true" />
                   : primaryActionMode === "steer"
                   ? <CornerDownRight size={13} strokeWidth={2} aria-hidden="true" />
@@ -4204,24 +4227,25 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 type="button"
                 className="composer-primary-action"
                 onClick={isRecording || isPaused || isReviewing ? () => stopAndFinishDictation("send") : () => void handleSend()}
-                disabled={submissionBlocked || isTranscribing || (!btwMode && uploadsBlockSend) || !(isRecording || isPaused || isReviewing || value.trim() || hasAttachments)}
-                title={!btwMode && uploadsBlockSend
+                disabled={sendInert || isTranscribing || (!btwMode && uploadsBlockSend) || !(isRecording || isPaused || isReviewing || value.trim() || hasAttachments)}
+                aria-busy={settingGoal}
+                title={sendInertTitle ?? (!btwMode && uploadsBlockSend
                   ? (failedUploadCount > 0 ? t("chatInput.uploadsFailedBlock", { count: failedUploadCount }) : t("chatInput.uploadsWaiting", { count: uploadingCount }))
-                  : isRecording || isPaused || isReviewing ? t("chatInput.sendDictation") : t("chatInput.send")}
+                  : isRecording || isPaused || isReviewing ? t("chatInput.sendDictation") : t("chatInput.send"))}
                 style={{
                   display: "flex", alignItems: "center", gap: 6,
-                  background: (isRecording || isPaused || isReviewing || isTranscribing || value.trim() || hasAttachments) ? "var(--accent-strong)" : "var(--bg-panel)",
+                  background: sendReady ? "var(--accent-strong)" : "var(--bg-panel)",
                   border: "none",
                   borderRadius: 8,
-                  color: (isRecording || isPaused || isReviewing || isTranscribing || value.trim() || hasAttachments) ? "var(--on-accent)" : "var(--text-dim)",
-                  cursor: submissionBlocked || (!btwMode && uploadsBlockSend) ? "not-allowed" : isTranscribing ? "wait" : (isRecording || isPaused || isReviewing || value.trim() || hasAttachments) ? "pointer" : "not-allowed",
+                  color: sendReady ? "var(--on-accent)" : "var(--text-dim)",
+                  cursor: settingGoal || isTranscribing ? "wait" : sendReady && !(!btwMode && uploadsBlockSend) ? "pointer" : "not-allowed",
                   fontSize: 12,
                   fontWeight: 600,
-                  boxShadow: (isRecording || isPaused || isReviewing || isTranscribing || value.trim() || hasAttachments) ? "var(--shadow-card)" : "none",
+                  boxShadow: sendReady ? "var(--shadow-card)" : "none",
                   transition: "background var(--dur-fast) var(--ease-out-warm), box-shadow var(--dur-fast) var(--ease-out-warm)",
                 }}
               >
-                {isTranscribing || (!btwMode && uploadingCount > 0) ? (
+                {settingGoal || isTranscribing || (!btwMode && uploadingCount > 0) ? (
                   <Loader2 size={12} strokeWidth={2} className="animate-spin" aria-hidden="true" />
                 ) : (
                   <svg width="12" height="12" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -4315,11 +4339,12 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             <button
               type="button"
               onClick={() => { setEditorFullscreen(false); void handleSend(); }}
-              disabled={submissionBlocked || !(value.trim() || hasAttachments)}
+              disabled={sendInert || !(value.trim() || hasAttachments)}
+              title={sendInertTitle}
               style={{
                 display: "flex", alignItems: "center", height: 32, padding: "0 14px",
-                background: "var(--accent-strong)", border: "none", borderRadius: 8,
-                color: "var(--on-accent)", cursor: "pointer", fontSize: 13, fontWeight: 600,
+                background: sendInert ? "var(--bg-panel)" : "var(--accent-strong)", border: "none", borderRadius: 8,
+                color: sendInert ? "var(--text-dim)" : "var(--on-accent)", cursor: sendInert ? "not-allowed" : "pointer", fontSize: 13, fontWeight: 600,
               }}
             >
               {t("chatInput.send")}

@@ -1,12 +1,14 @@
 /**
  * Web-native slash commands (prompt-composing).
  *
- * omp's own `/goal`, `/plan`, `/vibe`, ... are TUI-only builtins (`handleTui`);
+ * omp's own `/plan`, `/vibe`, ... are TUI-only builtins (`handleTui`);
  * the RPC prompt path (which omp-web uses) forwards them as literal user text
  * instead of executing them. These client-side commands fill that gap: the
  * palette advertises them and the client built-in dispatcher expands them into
  * effective prompts sent through the normal prompt pipeline, so the agent
- * actually receives a clear instruction rather than a stray "/goal ..." line.
+ * actually receives a clear instruction rather than a stray "/plan ..." line.
+ *
+ * `/goal` is not here: it drives omp's native goal mode (see lib/web-goal.ts).
  *
  * Pure definitions — no I/O. Prompt text is deliberately concise; the args are
  * user-supplied and embedded verbatim.
@@ -20,18 +22,6 @@ export interface WebSlashCommandDef {
   /** Commands without args refuse to run and surface usage instead. */
   requiresArgs: boolean;
   buildPrompt: (args: string) => string;
-}
-
-const GOAL_PROMPT_HEAD = "Work toward this goal for the rest of the session:\n\n";
-const GOAL_PROMPT_TAIL = "\n\nTreat it as the objective to prioritize when deciding what to do next.";
-const GOAL_PROMPT = (args: string) => `${GOAL_PROMPT_HEAD}${args}${GOAL_PROMPT_TAIL}`;
-
-/** The objective of a message `/goal` wrote, or null for any other message. The
- *  saved message is the only record of the goal, so old sessions depend on this wording. */
-export function goalFromPrompt(text: string): string | null {
-  if (!text.startsWith(GOAL_PROMPT_HEAD)) return null;
-  const end = text.lastIndexOf(GOAL_PROMPT_TAIL);
-  return end > GOAL_PROMPT_HEAD.length ? text.slice(GOAL_PROMPT_HEAD.length, end).trim() || null : null;
 }
 
 const PLAN_PROMPT = (args: string) =>
@@ -75,13 +65,6 @@ const LOOP_PROMPT = (args: string) => {
 };
 
 export const WEB_SLASH_COMMANDS: readonly WebSlashCommandDef[] = [
-  {
-    name: "goal",
-    descriptionKey: "chatInput.cmdGoal",
-    argumentHintKey: "chatInput.cmdGoalArg",
-    requiresArgs: true,
-    buildPrompt: GOAL_PROMPT,
-  },
   {
     name: "plan",
     descriptionKey: "chatInput.cmdPlan",
@@ -158,7 +141,7 @@ export type WebSlashCommandExpansion =
   | { kind: "not-web" };
 
 /**
- * Resolve a full command line (e.g. "/goal ship the export") into either the
+ * Resolve a full command line (e.g. "/plan ship the export") into either the
  * expanded prompt to send, a usage error for a required-arg command with no
  * args, or "not-web" for commands the client does not own. Single source of
  * truth for both the idle dispatcher and the streaming queue path, so a web

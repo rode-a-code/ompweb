@@ -1,16 +1,33 @@
-export interface ActiveGoal {
+import type { RpcGoal } from "./pi-types";
+
+/** A goal that is still open, with omp's own numbers: what the goal bar shows. */
+export interface SessionGoal {
+  id: string;
   objective: string;
-  startedAt: number;
-  /** Session entry that set the goal; absent until that message is saved. */
-  entryId?: string;
+  status: "active" | "paused" | "budget-limited";
+  tokenBudget?: number;
+  tokensUsed: number;
+  timeUsedSeconds: number;
 }
 
 export interface ActivePlan {
   objective: string;
 }
 
-export function createActiveGoal(objective: string, startedAt = Date.now()): ActiveGoal {
-  return { objective: objective.trim(), startedAt };
+/** omp's goal record plus whether goal mode is on; null once completed or dropped. */
+export function readSessionGoal(value: unknown, enabled: boolean): SessionGoal | null {
+  if (!value || typeof value !== "object") return null;
+  const goal = value as Partial<RpcGoal>;
+  if (typeof goal.id !== "string" || typeof goal.objective !== "string" || !goal.objective) return null;
+  if (goal.status !== "active" && goal.status !== "paused" && goal.status !== "budget-limited") return null;
+  return {
+    id: goal.id,
+    objective: goal.objective,
+    status: goal.status === "active" && !enabled ? "paused" : goal.status,
+    ...(typeof goal.tokenBudget === "number" ? { tokenBudget: goal.tokenBudget } : {}),
+    tokensUsed: Number(goal.tokensUsed) || 0,
+    timeUsedSeconds: Number(goal.timeUsedSeconds) || 0,
+  };
 }
 
 export function formatGoalElapsed(elapsedMs: number): string {

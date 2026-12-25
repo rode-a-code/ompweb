@@ -9643,3 +9643,106 @@ test("a model list request lost to a dropped connection shows no error and is as
   await settle();
   assert.deepEqual(view.latest.modelList.map((model) => model.id), ["m"]);
 });
+
+const goalRecord = (id, extra = {}) => ({ id, objective: id, status: "active", tokensUsed: 0, timeUsedSeconds: 0, ...extra });
+const goalCommands = () => world.calls.filter((call) => call.body?.type === "goal").map((call) => call.body.op);
+
+/** omp's goal mode on the agent route: it holds `goal` and answers each command with what it holds then. */
+function serveGoal(goal = null) {
+  let held = goal;
+  world.respond = (method, url, body) => {
+    if (url === "/api/omp-settings") return jsonResponse(200, { settings: {} });
+    if (method !== "POST" || body?.type !== "goal") return null;
+    if (body.op === "create") held = goalRecord("set", { objective: body.objective });
+    else if (body.op === "pause") held = { ...held, status: "paused" };
+    else if (body.op === "drop") held = null;
+    return jsonResponse(200, { success: true, data: { goal: held, state: held && { enabled: held.status === "active", goal: held } } });
+  };
+}
+
+test("/goal while a shell command runs is refused with a notice and never reaches omp", async () => {
+  resetWorld();
+  const sid = "goal-behind-shell";
+  primeSession(sid, [userMsg("u0", "q")]);
+  const w = await mountSession(sid);
+  serveGoal();
+  const bash = holdNext((method, url, body) => method === "POST" && url === `/api/agent/${sid}` && body?.type === "bash");
+  let shell;
+  await act(async () => { shell = w.latest.handleSend("!sleep 60"); await sleep(30); });
+  assert.equal(w.latest.bashRunning, true);
+  let result;
+  await act(async () => { result = await w.latest.handleBuiltinSlashCommand("/goal ship it"); });
+  assert.equal(result.error, translate("agentSession.goalShellRunning"), "a result with an error keeps the draft");
+  assert.deepEqual(w.latest.notices.map((notice) => notice.message), [translate("agentSession.goalShellRunning")]);
+  assert.deepEqual(goalCommands(), []);
+  await act(async () => { bash.release({ success: true, data: { output: "", exitCode: 0 } }); await shell; });
+  w.unmount();
+});
+
+test("a /goal whose new chat was left still sets the goal, without pulling the user back", async () => {
+  resetWorld();
+  serveGoal();
+  const spawn = holdNext((method, url) => method === "POST" && url === "/api/agent/new");
+  const promoted = [];
+  const w = await mountSession(null, undefined, { newSessionCwd: "/workspace", onSessionCreated: (session) => promoted.push(session.id) });
+  let goal;
+  await act(async () => {
+    goal = w.latest.handleBuiltinSlashCommand("/goal ship it");
+    await sleep(30);
+    w.unmount();
+  });
+  await act(async () => { spawn.release({ sessionId: "created" }); assert.deepEqual(await goal, { handled: true }); });
+  assert.ok(goalCommands().includes("create"));
+  assert.deepEqual(promoted, []);
+});
+
+test("a goal action right after the Keep going switch waits for omp to reload its config", async () => {
+  resetWorld();
+  const { writeGoalContinuation } = await import("@/lib/web-goal-settings");
+  const sid = "goal-after-switch";
+  primeSession(sid, [userMsg("u0", "q")]);
+  const w = await mountSession(sid);
+  serveGoal(goalRecord("g"));
+  let paused;
+  await act(async () => {
+    await writeGoalContinuation(true);
+    paused = w.latest.handleBuiltinSlashCommand("/goal pause");
+    await sleep(300);
+  });
+  assert.deepEqual(goalCommands(), [], "omp may not have the new setting yet");
+  await act(async () => { await sleep(1_100); lastEs()?.open(); });
+  await act(async () => { assert.deepEqual(await paused, { handled: true }); });
+  assert.deepEqual(goalCommands(), ["get", "pause"]);
+  w.unmount();
+});
+
+test("an older branch point shows no goal the newest one has already finished", async () => {
+  resetWorld();
+  const sid = "goal-old-branch";
+  primeSession(sid, [userMsg("u0", "q"), assistantMsg("a0", "done")]);
+  world.views.set(`${sid}:e0:false`, { leafId: "e0", messages: [userMsg("u0", "q")], entryIds: ["e0"], goal: goalRecord("finished") });
+  const w = await mountSession(sid);
+  await act(async () => { w.changeLeaf("e0"); await settle(); });
+  assert.deepEqual(w.latest.entryIds, ["e0"], "the older branch point is on screen");
+  assert.equal(w.latest.goalControls.goal, null);
+  w.unmount();
+});
+
+test("an Edit that moved the session keeps the goal already loaded for its new id", async () => {
+  resetWorld();
+  const sid = "goal-moving", target = `${sid}-owned`;
+  primeSession(sid, [userMsg("u0", "q")]);
+  primeSession(target, [userMsg("u0", "q")]);
+  world.agents.set(sid, { running: false, state: {} });
+  world.sessions.get(sid).goal = goalRecord("kept");
+  const view = ownRoot(renderHook(({ session }) => useAgentSession({ session, newSessionCwd: null }), { initialProps: { session: sessionInfo(sid) }, wrapper: TestRoot }));
+  await settle();
+  assert.equal(view.result.current.goalControls.goal?.id, "kept");
+  // As the edit does: the chat's identity moves first, then the session prop follows.
+  view.result.current.sessionIdRef.current = target;
+  holdNext((method, url) => method === "GET" && url.startsWith(`/api/sessions/${target}`));
+  holdNext((method, url) => method === "GET" && url.startsWith(`/api/sessions/${target}`));
+  await act(async () => { view.rerender({ session: sessionInfo(target) }); await sleep(30); });
+  assert.equal(view.result.current.goalControls.goal?.id, "kept");
+  view.unmount();
+});

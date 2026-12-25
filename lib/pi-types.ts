@@ -79,6 +79,26 @@ export interface ClientMessageStatus {
   unresolvedClientMessageIds: string[];
 }
 
+/** omp's goal record, as goal mode reports and persists it. */
+export interface RpcGoal {
+  id: string;
+  objective: string;
+  status: "active" | "paused" | "budget-limited" | "complete" | "dropped";
+  tokenBudget?: number;
+  tokensUsed: number;
+  timeUsedSeconds: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** omp's goal mode state: `get_state.goal`, the `goal` command's result and `goal_updated.state`. */
+export interface RpcGoalModeState {
+  enabled: boolean;
+  mode: "active" | "exiting";
+  reason?: "completed";
+  goal: RpcGoal;
+}
+
 /** Mirror of omp's RpcSessionState (the raw `get_state` payload). */
 export interface RpcSessionState {
   model?: OmpModel;
@@ -105,6 +125,8 @@ export interface RpcSessionState {
   /** Native RPC/session metadata can correlate accepted input without matching its text. */
   supportsClientMessageIds?: boolean;
   todoPhases: TodoPhase[];
+  /** Goal mode's state; absent on an omp without goal commands. */
+  goal?: RpcGoalModeState | null;
   systemPrompt?: string[];
   contextUsage?: { tokens: number; contextWindow: number; percent: number };
   fastMode?: boolean;
@@ -162,6 +184,8 @@ export interface WebSessionState {
   autoRetryEnabled?: boolean;
   tokensPerSecond?: number | null;
   todoPhases: TodoPhase[];
+  /** Goal mode's state; absent on an omp without goal commands. */
+  goal?: RpcGoalModeState | null;
   extensionStatuses: Array<{ key: string; text: string }>;
   extensionWidgets: Array<{ key: string; lines: string[]; placement: "aboveEditor" | "belowEditor" }>;
 }

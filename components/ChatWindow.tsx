@@ -12,6 +12,7 @@ import { renderTranscriptGroupRow, type RenderMessage } from "./ChatWindow-trans
 import { ChatLiveTail } from "./ChatWindow-live-tail";
 import { HeldMessageView, MessageView } from "./MessageView";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
+import { GoalIconButton } from "./ChatInput-banners";
 import { SelectionMenu, buildQuotedDraft } from "./SelectionMenu";
 import { ExtensionDialog } from "./ExtensionDialog";
 import { SubagentTranscript } from "./SubagentTranscript";
@@ -473,7 +474,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
     slashCommands, slashCommandsLoading, queuedMessages, advisorActive, advisorEnabled, handleAdvisorChange,
     notices, dismissNotice, extensionDialog, extensionCustomUi, extensionStatuses, extensionWidgets, respondToExtensionUi, sendExtensionCustomInput,
     isAutoModelSelection,
-    agentPhase, activeGoal, activePlan, dismissGoal,
+    agentPhase, goalControls, activePlan,
     liveToolResults,
     subagents, subagentEvents, subagentTranscriptVersions, activeSubagentCount, currentTodoPhase, todoPhases,
     isNew, hostStatus: frameHostStatus,
@@ -1076,6 +1077,8 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
   // bar stays so the status is never hidden.
   const composerCards = useComposerCardVisibility(todoPhases, subagents);
   const hasStatusHostRow = composerCards.todo || composerCards.subagents;
+  // A goal bar collapsed with its × comes back from the icon beside the composer chevron.
+  const showGoal = goalControls.goal && goalControls.collapsed ? () => goalControls.setCollapsed(false) : undefined;
   const chatInputElement = (
     <ChatInput
       draftIdentityMove={composerIdentityMove}
@@ -1090,6 +1093,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
       outbox={!isNew}
       isStreaming={sessionBusy}
       submissionBlocked={editingEntryId !== null || Boolean(selectedSubagentId) || cacheState !== "live"}
+      sessionLoading={cacheState !== "live"}
       model={displayModelValue}
       isAutoModelSelection={isAutoModelSelection}
       modelNames={modelNames}
@@ -1126,8 +1130,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
       thinkingLevelMap={currentThinkingLevelMap}
       modelNameOverride={liveModelMeta?.name ?? null}
       retryInfo={retryInfo}
-      activeGoal={activeGoal}
-      onDismissGoal={dismissGoal}
+      goalControls={goalControls}
       activePlan={activePlan}
       advisorEnabled={advisorEnabled}
       onAdvisorChange={handleAdvisorChange}
@@ -1485,6 +1488,8 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
         {!softKeyboardOpen && !hasStatusHostRow && (
           <div style={{ padding: `0 ${CHAT_COLUMN_PADDING}px`, flexShrink: 0 }}>
             <div style={{ maxWidth: CHAT_COLUMN_MAX_WIDTH, margin: "0 auto", display: "flex", justifyContent: "center" }}>
+              {/* The negative margin keeps the chevron centred, where the thumb expects it. */}
+              {showGoal && <GoalIconButton onClick={showGoal} style={{ width: 44, height: 24, marginLeft: -44, borderRadius: 4 }} />}
               <button
                 type="button"
                 onClick={handleMinimize}
@@ -1532,6 +1537,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
               btw={btwPanel}
               liveStatus={composerStatusText}
               onMinimize={softKeyboardOpen ? undefined : handleMinimize}
+              onShowGoal={showGoal}
             />
             <ExtensionWidgets widgets={belowEditorWidgets} />
           </div>

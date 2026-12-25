@@ -6,6 +6,8 @@ const { cleanup, fireEvent, render, screen, waitFor } = await import("@testing-l
 const { default: userEvent } = await import("@testing-library/user-event");
 
 const { ChatInput } = await import("./ChatInput.tsx");
+const { ToastProvider } = await import("@/components/ui/toast");
+const { translate } = await import("@/lib/i18n");
 const { clearDraft, getDraft, recoverDraft, setDraft } = await import("@/lib/draft-store");
 
 const KEY = "queue-attachments";
@@ -160,12 +162,12 @@ test("a queued web slash command is expanded and keeps the attachments", async (
   localStorage.setItem("omp-web:submit-during-run", "queue");
   const user = userEvent.setup();
   const calls = await renderRunningWithAttachments();
-  await user.type(screen.getByRole("textbox"), "/goal ship it");
+  await user.type(screen.getByRole("textbox"), "/plan ship it");
   await user.keyboard("{Enter}");
   await waitFor(() => assert.equal(calls.length, 1));
   delete window.HTMLElement.prototype.scrollIntoView;
   assert.equal(calls[0].name, "onFollowUp", "a slash command is held like any follow-up; the server sends it as a prompt");
-  assertQueuedWithAttachments(calls[0], expandWebSlashCommand("/goal ship it").prompt);
+  assertQueuedWithAttachments(calls[0], expandWebSlashCommand("/plan ship it").prompt);
 });
 
 test("a queued message stays in the composer until the outbox has it, and stays whole when refused", async () => {
@@ -1423,6 +1425,9 @@ test("a second Enter must not invoke a pending slash builtin twice; success clea
   await user.keyboard("{Enter}");
   await waitFor(() => assert.equal(builtinCalls.length, 1));
   assert.equal(textbox.value, "/goal ship it", "the builtin has not completed");
+  const send = screen.getByRole("button", { name: /^send$/i });
+  assert.equal(send.getAttribute("aria-busy"), "true", "the composer shows the goal is being set");
+  assert.equal(send.disabled, true);
   await user.keyboard("{Enter}");
   assert.deepEqual(builtinCalls, ["/goal ship it"], "repeated Enter must not execute the pending builtin again");
   await act(async () => { finish({ handled: true }); });
@@ -1487,3 +1492,21 @@ test("a rejected attachment prompt retains its files rather than becoming a shel
   assert.deepEqual(submissions[1][4], { promptOnly: true });
 });
 
+
+test("while only a saved view shows, Send looks inert and Enter says why, keeping the draft", async () => {
+  const sent = [];
+  const user = userEvent.setup();
+  render(React.createElement(ToastProvider, null, React.createElement(ChatInput, {
+    draftKey: KEY, isStreaming: false, submissionBlocked: true, sessionLoading: true,
+    onAbort() {}, onSend: async (message) => { sent.push(message); return { status: "accepted" }; },
+  })));
+  const textbox = screen.getByRole("textbox");
+  await user.type(textbox, "hold on");
+  const send = screen.getByRole("button", { name: /^send$/i });
+  assert.equal(send.disabled, true);
+  assert.equal(send.style.background, "var(--bg-panel)", "no accent on a button that does nothing");
+  await user.keyboard("{Enter}");
+  assert.ok(await screen.findByText(translate("chatInput.stillLoading")));
+  assert.equal(textbox.value, "hold on");
+  assert.deepEqual(sent, []);
+});

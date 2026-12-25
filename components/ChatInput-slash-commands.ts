@@ -15,7 +15,9 @@ export function isDormantSkillCommand(command: SlashCommandPaletteItem, dormantN
 }
 
 export const BUILTIN_SLASH_COMMAND_DEFS: { name: string; descriptionKey: string; argumentHintKey?: string }[] = [
-  // Web-native prompt-composing commands (goal/plan/... are TUI-only in omp and
+  // omp's native goal mode (lib/web-goal.ts).
+  { name: "goal", descriptionKey: "chatInput.cmdGoal", argumentHintKey: "chatInput.cmdGoalArg" },
+  // Web-native prompt-composing commands (plan/... are TUI-only in omp and
   // never execute over the RPC prompt path — see lib/web-slash-commands.ts).
   ...WEB_SLASH_COMMANDS.map((command) => ({
     name: command.name,

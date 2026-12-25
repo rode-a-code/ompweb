@@ -1,6 +1,6 @@
 // Types mirrored from oh-my-pi coding-agent session-entries (v3 format).
 import type { HtmlFormData, RpcAskDialogQuestion, TodoPhase } from "./pi-types";
-import type { ActiveGoal } from "./web-mode-state";
+import type { SessionGoal } from "./web-mode-state";
 import type { MessageOrigin, SessionOriginRef } from "./message-origin";
 
 // omp-web cannot import the Bun-only @oh-my-pi packages, so the on-disk
@@ -541,8 +541,8 @@ export interface SessionContext {
   model: { provider: string; modelId: string } | null;
   /** Latest persisted todo snapshot on the selected session branch. */
   todoPhases: TodoPhase[];
-  /** Goal set last on the selected branch; it outlives compaction. */
-  goal?: ActiveGoal;
+  /** The goal still open on the selected branch, from its last mode change; it outlives compaction. */
+  goal?: SessionGoal;
   /** Correlated native messages retained in the session's append history, including compacted entries. */
   persistedClientMessageIds?: string[];
   /** Explicit native withdrawals/consumption records; absence alone never resolves a handoff. */
