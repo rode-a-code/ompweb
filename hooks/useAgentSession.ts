@@ -43,7 +43,7 @@ import { getPreferredToolPreset, getSessionToolPreset, setPreferredToolPreset, s
 import { toast } from "@/components/ui/toast";
 import { expandWebSlashCommand } from "@/lib/web-slash-commands";
 import { validateOutgoingPrompt } from "@/lib/image-attachments";
-import { createActiveGoal, parseActiveGoal, type ActiveGoal, type ActivePlan } from "@/lib/web-mode-state";
+import { createActiveGoal, type ActiveGoal, type ActivePlan } from "@/lib/web-mode-state";
 import type { HostToolDefinition, HostUriSchemeDefinition, RpcAvailableSlashCommand, ScheduledPromptInfo, SessionStatsInfo, SlowModeScope, TodoPhase, UsageLimitState } from "@/lib/pi-types";
 import { isRecord } from "@/lib/type-guards";
 import { subscribeSessionsChanged } from "@/lib/session-change-bus";
@@ -216,6 +216,14 @@ function terminalErrorAssistant(event: AgentEvent, error: string): ErrorAssistan
 }
 
 // Only a new entry in the latest user turn can represent this run's error.
+const dismissedGoalKey = (sid: string) => `omp-web:goal-dismissed:${sid}`;
+
+/** The session's goal, unless it was hidden in this browser. */
+function visibleGoal(sid: string | null, goal: ActiveGoal | undefined): ActiveGoal | null {
+  if (!goal || !sid) return null;
+  try { return localStorage.getItem(dismissedGoalKey(sid)) === goal.entryId ? null : goal; } catch { return goal; }
+}
+
 function currentRunAssistant(context: SessionData["context"], previousEntryIds: readonly string[] | null): AgentMessage | null {
   if (!previousEntryIds) return null;
   const { messages, entryIds } = context;
@@ -891,6 +899,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setData((current) => current ? { ...current, context } : current);
         if (metadata) syncActionsRef.current?.metadata(context, metadata.version, metadata.hasLive);
         if (!agentRunningRef.current) setTodoPhases(context.todoPhases ?? []);
+        // A goal just sent stays up until its own message is in the history.
+        setActiveGoal((current) => current && !current.entryId && context.goal?.objective !== current.objective
+          ? current : visibleGoal(sessionIdRef.current, context.goal));
         // Hand a held reply over to its saved copy in the same render.
         dispatch({ type: "release", committed: context.messages });
         setActiveLeafId(leafId);
@@ -1014,17 +1025,21 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } satisfies SessionStatsInfo;
   }, [messages, sessionStatsOverride, contextUsage, data?.filePath, session?.id, session?.name]);
 
-  // Goal mode is web-hosted because omp's native /goal is TUI-only. Keep it
-  // scoped to its session so switching conversations never leaks objectives.
+  // The goal comes with the session's history. Leaving a session drops it; a
+  // new chat getting its id keeps the goal it was started with.
   useEffect(() => {
-    const sid = session?.id;
     setActivePlan(null);
-    if (!sid) {
-      setActiveGoal(null);
-      return;
-    }
-    setActiveGoal(parseActiveGoal(sessionStorage.getItem(`omp-web:goal:${sid}`)));
+    if (!session?.id) return;
+    return () => setActiveGoal(null);
   }, [session?.id]);
+
+  /** Hides the goal bar in this browser; the agent keeps the goal message. */
+  const dismissGoal = useCallback(() => {
+    const sid = sessionIdRef.current;
+    if (!sid || !activeGoal?.entryId) return;
+    try { localStorage.setItem(dismissedGoalKey(sid), activeGoal.entryId); } catch { /* Storage blocked: hidden until the next load. */ }
+    setActiveGoal(null);
+  }, [activeGoal]);
 
   // A plan request is in progress only for its current agent turn.
   useEffect(() => {
@@ -1514,6 +1529,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     setData(view);
     setMessages(view.context.messages);
     setEntryIds(view.context.entryIds);
+    setActiveGoal(visibleGoal(sid, view.context.goal));
     setActiveLeafId(view.leafId);
     setCachedAt(cached.savedAt);
     setCacheState("cached");
@@ -4815,12 +4831,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
             if (commandName === "plan") setActivePlan(null);
             return { handled: true, retainInput: true };
           }
-          if (commandName === "goal") {
-            const goal = createActiveGoal(args);
-            setActiveGoal(goal);
-            const activeSessionId = sessionIdRef.current;
-            if (activeSessionId) sessionStorage.setItem(`omp-web:goal:${activeSessionId}`, JSON.stringify(goal));
-          }
+          if (commandName === "goal") setActiveGoal(createActiveGoal(args));
           return { handled: true };
         }
       }
@@ -5384,7 +5395,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     notices: noticeState.visible, dismissNotice, extensionDialog, extensionCustomUi, extensionStatuses, extensionWidgets, respondToExtensionUi, sendExtensionCustomInput,
     advisorActive: advisorActiveAt > 0, advisorEnabled, handleAdvisorChange,
     subagents, subagentEvents, subagentTranscriptVersions, activeSubagentCount, currentTodoPhase, todoPhases,
-    activeGoal, activePlan,
+    activeGoal, activePlan, dismissGoal,
     isNew,
     // Refs
     sessionIdRef, messagesEndRef, scrollContainerRef,

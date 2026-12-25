@@ -1,6 +1,8 @@
 export interface ActiveGoal {
   objective: string;
   startedAt: number;
+  /** Session entry that set the goal; absent until that message is saved. */
+  entryId?: string;
 }
 
 export interface ActivePlan {
@@ -9,21 +11,6 @@ export interface ActivePlan {
 
 export function createActiveGoal(objective: string, startedAt = Date.now()): ActiveGoal {
   return { objective: objective.trim(), startedAt };
-}
-
-/** Parse sessionStorage safely: user data and old versions must never break chat. */
-export function parseActiveGoal(value: string | null): ActiveGoal | null {
-  if (!value) return null;
-  try {
-    const parsed: unknown = JSON.parse(value);
-    if (!parsed || typeof parsed !== "object") return null;
-    const { objective, startedAt } = parsed as Record<string, unknown>;
-    if (typeof objective !== "string" || !objective.trim()
-      || typeof startedAt !== "number" || !Number.isFinite(startedAt) || startedAt < 0) return null;
-    return { objective, startedAt };
-  } catch {
-    return null;
-  }
 }
 
 export function formatGoalElapsed(elapsedMs: number): string {

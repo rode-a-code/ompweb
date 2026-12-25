@@ -510,6 +510,7 @@
   "chatInput.goalActive": "目標が有効",
   "chatInput.expandGoal": "有効な目標を展開",
   "chatInput.collapseGoal": "有効な目標を折りたたむ",
+  "chatInput.hideGoal": "目標を非表示",
   "chatInput.cmdPlan": "ステップごとの計画を作成する",
   "chatInput.cmdPlanArg": "[タスク]",
   "chatInput.planningInProgress": "計画を作成中",

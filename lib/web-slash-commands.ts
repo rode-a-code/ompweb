@@ -22,8 +22,17 @@ export interface WebSlashCommandDef {
   buildPrompt: (args: string) => string;
 }
 
-const GOAL_PROMPT = (args: string) =>
-  `Work toward this goal for the rest of the session:\n\n${args}\n\nTreat it as the objective to prioritize when deciding what to do next.`;
+const GOAL_PROMPT_HEAD = "Work toward this goal for the rest of the session:\n\n";
+const GOAL_PROMPT_TAIL = "\n\nTreat it as the objective to prioritize when deciding what to do next.";
+const GOAL_PROMPT = (args: string) => `${GOAL_PROMPT_HEAD}${args}${GOAL_PROMPT_TAIL}`;
+
+/** The objective of a message `/goal` wrote, or null for any other message. The
+ *  saved message is the only record of the goal, so old sessions depend on this wording. */
+export function goalFromPrompt(text: string): string | null {
+  if (!text.startsWith(GOAL_PROMPT_HEAD)) return null;
+  const end = text.lastIndexOf(GOAL_PROMPT_TAIL);
+  return end > GOAL_PROMPT_HEAD.length ? text.slice(GOAL_PROMPT_HEAD.length, end).trim() || null : null;
+}
 
 const PLAN_PROMPT = (args: string) =>
   `Create a plan for this task before doing anything else:\n\n${args}\n\nThink it through step by step, list concrete steps, and state what you will verify when done.`;

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Clock, ListChecks, Target } from "lucide-react";
+import { Clock, ListChecks, Target, X } from "lucide-react";
 import type { ActiveGoal, ActivePlan } from "@/lib/web-mode-state";
 import { formatGoalElapsed } from "@/lib/web-mode-state";
 import type { ScheduledPromptInfo } from "@/lib/pi-types";
@@ -169,7 +169,7 @@ export function ModelErrorBanner({ error }: { error?: string | null }) {
   );
 }
 
-export function ComposerModeStatus({ goal, plan }: { goal?: ActiveGoal | null; plan?: ActivePlan | null }) {
+export function ComposerModeStatus({ goal, plan, onDismissGoal }: { goal?: ActiveGoal | null; plan?: ActivePlan | null; onDismissGoal?: () => void }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -186,6 +186,14 @@ export function ComposerModeStatus({ goal, plan }: { goal?: ActiveGoal | null; p
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 8 }}>
       {goal && (
+        <div
+          style={{
+            display: "flex", alignItems: "stretch",
+            border: "1px solid color-mix(in srgb, var(--accent) 32%, var(--border))",
+            borderRadius: "var(--radius-control)",
+            background: "color-mix(in srgb, var(--accent) 7%, var(--bg-panel))",
+          }}
+        >
         <button
           type="button"
           aria-expanded={expanded}
@@ -193,12 +201,9 @@ export function ComposerModeStatus({ goal, plan }: { goal?: ActiveGoal | null; p
           title={expanded ? t("chatInput.collapseGoal") : t("chatInput.expandGoal")}
           style={{
             display: "flex", alignItems: expanded ? "flex-start" : "center", gap: 8,
-            width: "100%", padding: "6px 9px",
-            border: "1px solid color-mix(in srgb, var(--accent) 32%, var(--border))",
-            borderRadius: "var(--radius-control)",
-            background: "color-mix(in srgb, var(--accent) 7%, var(--bg-panel))",
+            flex: 1, minWidth: 0, padding: "6px 9px",
+            border: "none", background: "none",
             color: "var(--text)", cursor: "pointer", textAlign: "left",
-            transition: "background var(--dur-fast) var(--ease-out-warm), border-color var(--dur-fast) var(--ease-out-warm)",
           }}
         >
           <Target size={14} strokeWidth={2} style={{ flexShrink: 0, marginTop: expanded ? 1 : 0, color: "var(--accent)" }} aria-hidden="true" />
@@ -209,6 +214,18 @@ export function ComposerModeStatus({ goal, plan }: { goal?: ActiveGoal | null; p
             {goal.objective}
           </span>
         </button>
+        {goal.entryId && onDismissGoal && (
+          <button
+            type="button"
+            onClick={onDismissGoal}
+            aria-label={t("chatInput.hideGoal")}
+            title={t("chatInput.hideGoal")}
+            style={{ display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, width: 36, border: "none", background: "none", color: "var(--text-dim)", cursor: "pointer" }}
+          >
+            <X size={14} strokeWidth={2} aria-hidden="true" />
+          </button>
+        )}
+        </div>
       )}
       {plan && (
         <div role="status" aria-live="polite" style={{ display: "flex", alignItems: "center", gap: 7, padding: "5px 9px", border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "var(--bg-panel)", color: "var(--text-muted)", fontSize: 12 }}>

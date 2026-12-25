@@ -526,6 +526,7 @@
   "chatInput.goalActive": "Cíl je aktivní",
   "chatInput.expandGoal": "Rozbalit aktivní cíl",
   "chatInput.collapseGoal": "Sbalit aktivní cíl",
+  "chatInput.hideGoal": "Skrýt cíl",
   "chatInput.cmdPlan": "Vytvořit plán krok za krokem",
   "chatInput.cmdPlanArg": "[úloha]",
   "chatInput.planningInProgress": "Probíhá plánování",

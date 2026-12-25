@@ -6,6 +6,11 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ## [Unreleased]
 
+## [v0.9.0-rode.13] - 2026-12-25
+
+### Fixed
+- **The goal bar no longer disappears.** A goal set with `/goal` was remembered only by the browser tab it was set in. It now comes from the session itself, so it shows on every device and after closing the tab, also for goals set earlier. The × hides it in that browser.
+
 ## [v0.9.0-rode.12] - 2026-12-25
 
 ### Added
@@ -13,7 +18,7 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 - **Hide tabs when the sidebar is open**, off by default, in Settings → Interface & Behavior ([#629](https://github.com/ompweb-dev/ompweb/pull/629)).
 
 ### Fixed
-- **Phones:** long "Completed N steps" lines wrap instead of being cut off, and wide code and tables scroll by themselves ([#627](https://github.com/ompweb-dev/ompweb/pull/627)).
+- **Phones:** the chat itself can no longer be dragged sideways, and long "Completed N steps" lines have a little more line spacing ([#627](https://github.com/ompweb-dev/ompweb/pull/627)).
 
 ## [v0.9.0-rode.11] - 2026-12-25
 

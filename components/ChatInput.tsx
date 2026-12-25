@@ -269,6 +269,7 @@ interface Props {
   /** Session working directory — enables the @ file autocomplete menu */
   cwd?: string | null;
   activeGoal?: ActiveGoal | null;
+  onDismissGoal?: () => void;
   activePlan?: ActivePlan | null;
   advisorEnabled?: boolean;
   /** Toggle the per-chat advisor (composer icon + /advisor command). */
@@ -397,6 +398,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   draftIdentityMove,
   cwd,
   activeGoal,
+  onDismissGoal,
   activePlan,
   advisorEnabled,
   onAdvisorChange,
@@ -2497,7 +2499,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       />
       <div style={{ maxWidth: CHAT_COLUMN_MAX_WIDTH, margin: "0 auto" }}>
         <ModelErrorBanner error={modelError} />
-        <ComposerModeStatus goal={activeGoal} plan={activePlan} />
+        <ComposerModeStatus goal={activeGoal} plan={activePlan} onDismissGoal={onDismissGoal} />
         <ScheduledPromptBanner prompt={scheduledPrompt} onCancel={onCancelScheduledPrompt} onSendNow={submissionBlocked ? undefined : onSendScheduledPromptNow} />
         {/* Retry banner */}
         {retryInfo && (() => {

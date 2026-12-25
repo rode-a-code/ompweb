@@ -531,6 +531,7 @@
   "chatInput.goalActive": "Goal active",
   "chatInput.expandGoal": "Expand active goal",
   "chatInput.collapseGoal": "Collapse active goal",
+  "chatInput.hideGoal": "Hide goal",
   "chatInput.cmdPlan": "Create a step-by-step plan",
   "chatInput.cmdPlanArg": "[task]",
   "chatInput.planningInProgress": "Planning in progress",

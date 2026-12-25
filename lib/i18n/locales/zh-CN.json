@@ -510,6 +510,7 @@
   "chatInput.goalActive": "目标进行中",
   "chatInput.expandGoal": "展开当前目标",
   "chatInput.collapseGoal": "收起当前目标",
+  "chatInput.hideGoal": "隐藏目标",
   "chatInput.cmdPlan": "制定分步计划",
   "chatInput.cmdPlanArg": "[任务]",
   "chatInput.planningInProgress": "正在制定计划",

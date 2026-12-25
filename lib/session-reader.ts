@@ -28,6 +28,8 @@ import type {
 } from "./types";
 import { normalizeToolCalls } from "./normalize";
 import { isRecord } from "./type-guards";
+import type { ActiveGoal } from "./web-mode-state";
+import { goalFromPrompt } from "./web-slash-commands";
 import { toolResultContentAsUrls } from "./media-cache";
 import { taskResultRetryFailure, taskResultStructuredOutput, taskResultUsageCost } from "./task-result-details";
 import type { TodoPhase } from "./pi-types";
@@ -640,6 +642,7 @@ function historyEntryMetadata(entry: SessionEntry): SessionEntry {
         toolName: message.toolName, isError: message.isError,
         details: isRecord(message.details) ? { phases: message.details.phases } : undefined,
       } : {}),
+      ...(goalObjective(message) ? { content: message.content } : {}),
     };
   } else if (entry.type === "model_change") {
     Object.assign(compact, { model: entry.model, role: entry.role, provider: entry.provider, modelId: entry.modelId });
@@ -867,6 +870,23 @@ export function getTodoPhasesFromEntries(entries: SessionEntry[], leafId?: strin
   return [];
 }
 
+function goalObjective(message: Record<string, unknown>): string | null {
+  if (message.role !== "user") return null;
+  const { content } = message;
+  return goalFromPrompt(typeof content === "string" ? content : Array.isArray(content) ? textBlockText(content) : "");
+}
+
+/** The goal set last on a root→leaf path. */
+function goalFromPath(path: readonly SessionEntry[]): ActiveGoal | undefined {
+  for (let index = path.length - 1; index >= 0; index--) {
+    const entry = path[index];
+    if (entry.type !== "message" || !isRecord(entry.message)) continue;
+    const objective = goalObjective(entry.message);
+    if (objective) return { objective, startedAt: parseEntryTimestamp(entry.timestamp) ?? 0, entryId: entry.id };
+  }
+  return undefined;
+}
+
 const SUPERSEDED_COMPACTION_SUMMARY = "[Superseded compaction summary elided after a newer compaction]";
 
 /**
@@ -1081,9 +1101,11 @@ function selectSessionContext(
       ? { provider: defaultModel.slice(0, separator), modelId: defaultModel.slice(separator + 1) }
       : { provider: "", modelId: defaultModel };
   }
+  const goal = goalFromPath(path);
   return {
     selected, compactionId: compaction?.id ?? null, ...thinkingMetadata(observedThinkingLevel, configuredThinkingLevel),
     model, todoPhases: getTodoPhasesFromEntries(entries, leafId),
+    ...(goal ? { goal } : {}),
     ...(persistedClientMessageIds.size ? { persistedClientMessageIds: [...persistedClientMessageIds] } : {}),
     entryClientIds,
     ...(resolvedClientMessageIds.size ? { resolvedClientMessageIds: [...resolvedClientMessageIds] } : {}),
