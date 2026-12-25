@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { Check, ChevronRight, Gauge, RefreshCw } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { formatUsageReset, usageBucketLabel, usageTone, useProviderUsage } from "./AppShell-provider-usage";
+import { formatUsageReset, usageBucketLabel, usageResetDate, usageTone, useProviderUsage } from "./AppShell-provider-usage";
 import type { ProviderUsageReport, ProviderUsageWindow } from "@/lib/provider-usage-types";
 import { SavedResetsBadge, SavedResetsRows } from "./ProviderSavedResets";
 import { SidebarIconButton } from "./SessionSidebar-chrome";
@@ -93,8 +93,10 @@ function DetailMeter({ short, window, t }: {
   window: ProviderUsageWindow;
   t: (key: string, vars?: Record<string, string | number>) => string;
 }) {
+  const { locale } = useI18n();
   const pct = Math.round(window.percent);
   const tone = usageTone(pct);
+  const resetDate = usageResetDate(window.resetsAt, locale);
   const rawReset = window.resetMinutes ?? window.resetHours;
   const reset = rawReset !== undefined
     ? formatUsageReset(rawReset, window.resetMinutes !== undefined ? "minutes" : "hours")
@@ -111,6 +113,7 @@ function DetailMeter({ short, window, t }: {
       {reset && (
         <span style={{ fontSize: 9, color: "var(--text-dim)", whiteSpace: "nowrap", flexShrink: 0 }}>
           {t("providerUsage.resets", { value: reset })}
+          {resetDate && ` · ${resetDate}`}
         </span>
       )}
     </span>

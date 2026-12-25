@@ -4,6 +4,8 @@ export interface ProviderUsageWindow {
   percent: number;
   resetMinutes?: number;
   resetHours?: number;
+  /** When it resets (epoch ms), for the windows counted in hours. */
+  resetsAt?: number;
 }
 
 /** Limit resets the provider granted an account to spend when it likes (Claude, Codex, omp pass, GLM). */

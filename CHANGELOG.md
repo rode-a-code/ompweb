@@ -6,6 +6,11 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ## [Unreleased]
 
+## [v0.9.0-rode.11] - 2026-12-25
+
+### Changed
+- **Reset timers** in Provider Usage show days and the date from 24 hours on, such as "9d 9h · Jan 3" instead of "225h".
+
 ## [v0.9.0-rode.10] - 2026-12-24
 
 ### Added

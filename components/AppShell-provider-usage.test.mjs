@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 const { act, cleanup, renderHook } = await import("@testing-library/react/pure.js");
 
-const { useProviderUsage, usageBucketLabel } = await import("./AppShell-provider-usage.ts");
+const { formatUsageReset, useProviderUsage, usageBucketLabel, usageResetDate } = await import("./AppShell-provider-usage.ts");
 
 test("usageBucketLabel distinguishes Anthropic tiers and Antigravity buckets (#284)", () => {
   assert.equal(usageBucketLabel({ provider: "anthropic", tier: "fable" }), "Fable");
@@ -14,6 +14,15 @@ test("usageBucketLabel distinguishes Anthropic tiers and Antigravity buckets (#2
   // Other providers' tiers are quota tiers, not bucket names.
   assert.equal(usageBucketLabel({ provider: "openai-codex", tier: "pro" }), undefined);
 });
+
+test("time left turns to days from 24 hours on, with the date beside it", () => {
+  assert.deepEqual([45, 224, 1439, 1440, 14_173].map((minutes) => formatUsageReset(minutes, "minutes")), ["45m", "3h 44m", "23h 59m", "1d", "9d 20h"]);
+  const now = new Date(2026, 11, 25, 12).getTime();
+  assert.equal(usageResetDate(new Date(2027, 0, 3, 16).getTime(), "en", now), "Jan 3");
+  assert.equal(usageResetDate(now + 23 * 3_600_000, "en", now), null);
+  assert.equal(usageResetDate(undefined, "en", now), null);
+});
+
 const snapshot = (percent) => ({ reports: [{ provider: "provider", fiveHour: { percent } }] });
 
 test("manual refresh gets fresh limits on older browsers while automatic polling stays silent", async () => {

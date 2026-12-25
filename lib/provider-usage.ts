@@ -61,7 +61,7 @@ function usageWindow(
   }
   return {
     percent: fraction * 100,
-    ...(resetAt !== undefined ? { resetHours: Math.max(0, Math.round((resetAt - now) / 3_600_000)) } : {}),
+    ...(resetAt !== undefined ? { resetHours: Math.max(0, Math.round((resetAt - now) / 3_600_000)), resetsAt: resetAt } : {}),
   };
 }
 

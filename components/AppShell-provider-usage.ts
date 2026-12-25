@@ -1,10 +1,13 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import type { ProviderUsageReport, ProviderUsageSnapshot } from "@/lib/provider-usage-types";
 
+const DAY_MS = 24 * 60 * 60_000;
+
 export function formatUsageReset(value: number, unit: "minutes" | "hours"): string {
   if (unit === "minutes") {
     if (value < 60) return `${value}m`;
     const hours = Math.floor(value / 60);
+    if (hours >= 24) return formatUsageReset(hours, "hours");
     const minutes = value % 60;
     return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
   }
@@ -12,6 +15,12 @@ export function formatUsageReset(value: number, unit: "minutes" | "hours"): stri
   const days = Math.floor(value / 24);
   const hours = value % 24;
   return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+}
+
+/** The day of a reset or expiry ("Jan 3"), or null within 24 hours, where the time left says enough. */
+export function usageResetDate(atMs: number | undefined, locale: string, now = Date.now()): string | null {
+  if (atMs === undefined || atMs - now < DAY_MS) return null;
+  return new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" }).format(atMs);
 }
 
 /**

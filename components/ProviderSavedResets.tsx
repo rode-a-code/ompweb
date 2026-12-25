@@ -2,7 +2,7 @@ import { useState } from "react";
 import { RotateCcw } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import type { ProviderSavedResets as SavedResets, ProviderUsageReport } from "@/lib/provider-usage-types";
-import { formatProviderUsageReport, formatUsageReset } from "./AppShell-provider-usage";
+import { formatProviderUsageReport, formatUsageReset, usageResetDate } from "./AppShell-provider-usage";
 import { ConfirmDialog } from "./ui/field";
 import { toast } from "./ui/toast";
 
@@ -36,11 +36,14 @@ export function SavedResetsRows(props: RowProps) {
 /** One kind of saved reset, with the button that spends one. A claim cannot be undone, so it asks first, showing how full
  * the limits are. */
 function SavedResetsRow({ resets, report, account, onClaimed }: RowProps & { resets: SavedResets }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const expiry = resets.expiresAt === undefined ? null
-    : t("providerUsage.savedResetExpires", { value: formatUsageReset(Math.max(0, Math.floor((resets.expiresAt - Date.now()) / 60_000)), "minutes") });
+    : [
+      t("providerUsage.savedResetExpires", { value: formatUsageReset(Math.max(0, Math.floor((resets.expiresAt - Date.now()) / 60_000)), "minutes") }),
+      usageResetDate(resets.expiresAt, locale),
+    ].filter(Boolean).join(" · ");
   const claim = async () => {
     setBusy(true);
     try {
