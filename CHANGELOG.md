@@ -6,6 +6,15 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ## [Unreleased]
 
+## [v0.9.0-rode.12] - 2026-12-25
+
+### Added
+- **Host resources** can be hidden from the sidebar, in Settings → Interface & Behavior ([#629](https://github.com/ompweb-dev/ompweb/pull/629)).
+- **Hide tabs when the sidebar is open**, off by default, in Settings → Interface & Behavior ([#629](https://github.com/ompweb-dev/ompweb/pull/629)).
+
+### Fixed
+- **Phones:** long "Completed N steps" lines wrap instead of being cut off, and wide code and tables scroll by themselves ([#627](https://github.com/ompweb-dev/ompweb/pull/627)).
+
 ## [v0.9.0-rode.11] - 2026-12-25
 
 ### Changed
