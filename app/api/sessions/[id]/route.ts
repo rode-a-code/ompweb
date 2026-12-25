@@ -10,6 +10,7 @@ import { forgetSessionReplacementMappings } from "@/lib/message-outbox";
 import { removeSessionWatches } from "@/lib/github/watch-store";
 import { RpcCommandError, RpcCommandTimeoutError } from "@/lib/omp/rpc-process";
 import { forgetSessionPins, placeSessionPin, SessionPinLimitError, setSessionPinned } from "@/lib/session-pin-registry";
+import { forgetSessionWorkerMarks, setSessionWorkerMarked } from "@/lib/session-worker-registry";
 
 /** Session-level failures a client retries instead of treating the request as
  *  applied: omp is busy, restarting or was reset, and the session keeps going.
@@ -157,28 +158,34 @@ export async function GET(
   }
 }
 
-// PATCH /api/sessions/[id]  body: { name?: string, pinned?: boolean, pinBefore?: string | null } (name or pinned)
+// PATCH /api/sessions/[id]  body: { name?: string, pinned?: boolean, pinBefore?: string | null, worker?: boolean } (name, pinned or worker)
 // pinBefore (with pinned: true only) places the pin just before that pinned
-// session, or last when null, moving it if it is already pinned.
+// session, or last when null, moving it if it is already pinned. worker marks
+// the session as one an orchestrator started (true) or as not one (false), so
+// the sidebar folds it or lists it whatever its first message looks like.
 export async function PATCH(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
   try {
-    const body = await parseJsonWithinLimit<{ name?: unknown; pinned?: unknown; pinBefore?: unknown }>(req, 64 * 1024);
+    const body = await parseJsonWithinLimit<{ name?: unknown; pinned?: unknown; pinBefore?: unknown; worker?: unknown }>(req, 64 * 1024);
     const pinned = body.pinned;
     if (pinned !== undefined && typeof pinned !== "boolean") {
       return Response.json({ error: "pinned must be a boolean", code: "invalid_session_pinned" }, { status: 400 });
+    }
+    const worker = body.worker;
+    if (worker !== undefined && typeof worker !== "boolean") {
+      return Response.json({ error: "worker must be a boolean", code: "invalid_session_worker" }, { status: 400 });
     }
     const rawPinBefore = body.pinBefore;
     const pinBefore = rawPinBefore === null || typeof rawPinBefore === "string" ? rawPinBefore : undefined;
     if (rawPinBefore !== undefined && (pinned !== true || pinBefore === undefined || pinBefore === "" || (pinBefore?.length ?? 0) > 256)) {
       return Response.json({ error: "pinBefore must be a session id or null, sent with pinned: true", code: "invalid_session_pin_before" }, { status: 400 });
     }
-    // name is optional only in a pin-only request.
+    // name is optional only in a pin- or worker-only request.
     const name = typeof body.name === "string" ? body.name.trim() : "";
-    if (body.name !== undefined || pinned === undefined) {
+    if (body.name !== undefined || (pinned === undefined && worker === undefined)) {
       if (!name) return Response.json({ error: "name is required", code: "session_name_required" }, { status: 400 });
     }
     if (pinned !== undefined) {
@@ -194,8 +201,9 @@ export async function PATCH(
       } else {
         setSessionPinned(id, false);
       }
-      if (!name) return Response.json({ ok: true, pinned });
     }
+    if (worker !== undefined) setSessionWorkerMarked(id, worker ? "worker" : "not-worker");
+    if (!name) return Response.json({ ok: true, ...(pinned !== undefined ? { pinned } : {}), ...(worker !== undefined ? { worker } : {}) });
     // A running omp process owns its session file; route the rename through it
     // so the in-memory title cannot clobber ours on the next flush. This runs
     // before the path check because omp does not create the session file until
@@ -278,6 +286,7 @@ export async function DELETE(
       console.warn(`[omp-web] GitHub watches of ${id} were not removed: ${error instanceof Error ? error.message : String(error)}`);
     }
     forgetSessionPins([id]);
+    forgetSessionWorkerMarks([id]);
     return Response.json({ ok: true, ...result.value });
   } catch (error) {
     return sessionsErrorResponse(error);

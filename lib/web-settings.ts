@@ -43,6 +43,8 @@ export interface WebServerSettings {
   uploadRetentionDays: number | null;
   /** Install a newer omp on every host as soon as one is published (lib/hosts/omp-auto-update.ts). */
   ompAutoUpdate: boolean;
+  /** Spend a saved limit reset by itself when it would expire unused (lib/expiring-resets.ts). */
+  autoUseExpiringResets: boolean;
 }
 
 const DEFAULTS: WebServerSettings = {
@@ -56,6 +58,7 @@ const DEFAULTS: WebServerSettings = {
   browserTransport: "ws",
   uploadRetentionDays: DEFAULT_UPLOAD_RETENTION_DAYS,
   ompAutoUpdate: false,
+  autoUseExpiringResets: false,
 };
 
 /** What every hello and `transport` frame tells the browser. */
@@ -112,6 +115,7 @@ function normalizeSettings(raw: Record<string, unknown>): WebServerSettings {
     browserTransport: BROWSER_TRANSPORTS.find((transport) => transport === raw.browserTransport) ?? "ws",
     uploadRetentionDays: isUploadRetentionDays(raw.uploadRetentionDays) ? raw.uploadRetentionDays : DEFAULT_UPLOAD_RETENTION_DAYS,
     ompAutoUpdate: raw.ompAutoUpdate === true,
+    autoUseExpiringResets: raw.autoUseExpiringResets === true,
   };
 }
 
@@ -169,6 +173,11 @@ export function readAgentMessagesUnaskedFromDisk(): boolean {
 
 export function readGithubWritesUnaskedFromDisk(): boolean {
   return freshSettingsRecord()?.githubWritesUnasked === true;
+}
+
+/** Two ompweb servers may share the setting: each reads the switch from disk before it spends a reset by itself. */
+export function readAutoUseExpiringResetsFromDisk(): boolean {
+  return freshSettingsRecord()?.autoUseExpiringResets === true;
 }
 
 export function readGithubActionsPermissionFromDisk(operation: GithubActionsOperation): GithubActionsPermission {

@@ -9,6 +9,7 @@ import { collectToolResults, isGroupAnchor, planTranscriptRows, type TranscriptR
 import { isReplyBlock } from "@/lib/message-display";
 import { resolveForkTargets } from "@/lib/chat-fork";
 import { renderTranscriptGroupRow, type RenderMessage } from "./ChatWindow-transcript-group-row";
+import { useAttachmentOverlay } from "./ChatWindow-attachment-overlay";
 import { ChatLiveTail } from "./ChatWindow-live-tail";
 import { HeldMessageView, MessageView } from "./MessageView";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
@@ -332,6 +333,8 @@ const CommittedTranscript = memo(function CommittedTranscript({
         editDisabled={historyMutationPending}
         showTimestamp={showTimestamp}
         prevTimestamp={idx > 0 ? (messages[idx - 1] as AgentMessage & { timestamp?: number }).timestamp : undefined}
+        hideModelLabel={options.hideModelLabel}
+        revealActions={options.revealActions}
         sessionId={sessionId}
         toolCallsDefaultCollapsed={toolCallsDefaultCollapsed}
         expandThinkingByDefault={expandThinkingByDefault}
@@ -1079,6 +1082,12 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
   const hasStatusHostRow = composerCards.todo || composerCards.subagents;
   // A goal bar collapsed with its × comes back from the icon beside the composer chevron.
   const showGoal = goalControls.goal && goalControls.collapsed ? () => goalControls.setCollapsed(false) : undefined;
+  // An open ask is answered in its own panel; its composer (and the chips that belong to it) stays hidden.
+  const askCoversComposer = askOpen && composerRevealedFor !== dialogId;
+  // The composer's attachment chips lie over the transcript's bottom edge while the composer shows; the transcript
+  // keeps room for them (the spacer above its end sentinel, and the jump-to-bottom button moves up as well). A
+  // hidden composer hands out no layer, so its chips neither stay over the transcript nor reserve room there.
+  const attachmentOverlay = useAttachmentOverlay(scrollContainerRef, !composerMinimized && !askCoversComposer);
   const chatInputElement = (
     <ChatInput
       draftIdentityMove={composerIdentityMove}
@@ -1160,6 +1169,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
       onMinimize={isEmptyNew ? undefined : handleMinimize}
       statusText={hasStatusHostRow ? null : composerStatusText}
       onOpenProviders={onOpenProviders}
+      attachmentLayer={attachmentOverlay.layer}
     />
   );
 
@@ -1323,7 +1333,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
       {/* clip, not just hidden: scrollIntoView (scroll to bottom, search jumps) also
           scrolls a hidden-overflow box, which shifted the transcript up and left a blank
           band above the composer. The class stays as the fallback where clip is unknown. */}
-      <div className="relative flex flex-1 overflow-hidden" style={{ minHeight: transcriptMinHeight(isMobile, Boolean(extensionDialog)), overflow: "clip" }}>
+      <div className="relative flex flex-1 overflow-hidden" style={{ minHeight: transcriptMinHeight(isMobile, Boolean(extensionDialog), attachmentOverlay.height), overflow: "clip" }}>
         <div
           style={{
             position: "absolute",
@@ -1331,8 +1341,9 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
             left: 0,
             right: 0,
             zIndex: 40,
-            // Scrolls inside the clipped area, so a focused dismiss button below a short chat area stays reachable.
-            maxHeight: "calc(100% - 12px)",
+            // Scrolls inside the clipped area, so a focused dismiss button below a short chat area stays reachable,
+            // and stops above the attachment chips over the box's bottom edge.
+            maxHeight: `calc(100% - ${12 + attachmentOverlay.height}px)`,
             overflowY: "auto",
             padding: `0 ${CHAT_COLUMN_PADDING}px`,
             pointerEvents: "none",
@@ -1345,7 +1356,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
         {/* Hide the Firefox scrollbar on desktop only: ChatMinimap provides the
             position indicator there, but on mobile there is no minimap and
             users need the scrollbar (Chrome's overlay scrollbar still shows). */}
-        <div ref={scrollContainerRef} data-selection-scope="chat" tabIndex={-1} role="log" aria-live={streamState.isStreaming ? "off" : "polite"} aria-busy={streamState.isStreaming || undefined} aria-relevant="additions text" aria-label={t("chatWindow.conversation")} className={`flex-1 overflow-y-auto pt-6` + (isMobile ? "" : " scrollbar-none [&::-webkit-scrollbar]:hidden")} style={{ minHeight: 0 }}>
+        <div ref={scrollContainerRef} data-selection-scope="chat" tabIndex={-1} role="log" aria-live={streamState.isStreaming ? "off" : "polite"} aria-busy={streamState.isStreaming || undefined} aria-relevant="additions text" aria-label={t("chatWindow.conversation")} className={`flex-1 overflow-y-auto pt-6` + (isMobile ? "" : " scrollbar-none [&::-webkit-scrollbar]:hidden")} style={{ minHeight: 0, scrollPaddingBottom: attachmentOverlay.height }}>
           <div style={{ padding: `0 ${CHAT_COLUMN_PADDING}px` }}>
             <div style={{ maxWidth: isMobile ? CHAT_COLUMN_MAX_WIDTH : CHAT_COLUMN_MAX_WIDTH_DESKTOP, margin: "0 auto" }}>
               <ExtensionStatusBar statuses={extensionStatuses} />
@@ -1434,6 +1445,8 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
               <HeldMessageView key={held.id} held={held} hostLabel={hostLabel} onDelete={deleteHeldMessage} onRetry={retryHeldMessage} onReveal={followHeldMessages} />
             ))}
 
+            {/* Room for the attachment chips over the transcript's bottom edge: the last line ends above them. */}
+            <div data-attachment-room style={{ height: attachmentOverlay.height }} />
             <div ref={messagesEndRef} />
             </div>
           </div>
@@ -1445,7 +1458,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
             title={t("chatWindow.scrollToBottom")}
             aria-label={t("chatWindow.scrollToBottom")}
             className="chat-scroll-bottom ui-focus-ring"
-            style={{ position: "absolute", right: isMobile ? 16 : 48, bottom: 16, zIndex: 35, display: "flex", alignItems: "center", justifyContent: "center", width: 36, height: 36, padding: 0, border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "var(--bg-panel)", color: "var(--text-muted)", cursor: "pointer", boxShadow: "var(--shadow-pop)" }}
+            style={{ position: "absolute", right: isMobile ? 16 : 48, bottom: 16 + attachmentOverlay.height, zIndex: 35, display: "flex", alignItems: "center", justifyContent: "center", width: 36, height: 36, padding: 0, border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "var(--bg-panel)", color: "var(--text-muted)", cursor: "pointer", boxShadow: "var(--shadow-pop)" }}
           >
             <ArrowDown size={15} strokeWidth={1.8} aria-hidden="true" />
           </button>
@@ -1459,6 +1472,13 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
             />
           </div>
         )}
+        {/* The composer's attachment chips (ChatInput portals them into the inner column) lie over the transcript's
+            bottom edge instead of cutting it with a band of their own. The strip takes no pointer, so the transcript
+            between the chips stays readable, clickable and scrollable; each chip takes its own. Whatever sits between
+            the transcript and the input (Tasks / Subagents cards, an attached question, the goal bar) stays clear. */}
+        <div style={{ position: "absolute", left: 0, right: 0, bottom: 0, zIndex: 36, padding: `0 ${CHAT_COLUMN_PADDING}px`, pointerEvents: "none" }}>
+          <div ref={attachmentOverlay.setLayer} data-attachment-layer style={{ maxWidth: isMobile ? CHAT_COLUMN_MAX_WIDTH : CHAT_COLUMN_MAX_WIDTH_DESKTOP, margin: "0 auto", display: "flow-root" }} />
+        </div>
       </div>
 
       <SelectionMenu transcriptRef={scrollContainerRef} onAddToChat={handleAddSelectionToChat} />
@@ -1545,7 +1565,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
         {/* An open ask is answered (or cancelled) in its panel; hiding the
             composer leaves no doubt where to type. Kept mounted so the
             draft, attachments and a recording survive. */}
-        <div ref={hiddenComposerRef} style={{ display: askOpen && composerRevealedFor !== dialogId ? "none" : "contents" }}>{chatInputElement}</div>
+        <div ref={hiddenComposerRef} style={{ display: askCoversComposer ? "none" : "contents" }}>{chatInputElement}</div>
       </div>
       </>
       )}

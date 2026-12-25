@@ -5,6 +5,7 @@ import { HostOpError } from "@/lib/hosts/link-protocol";
 import { assertLocalListKnown, listSessionsAllHosts } from "@/lib/hosts/session-index";
 import { getRunningRpcSessions } from "@/lib/rpc-manager";
 import { loadSessionPins } from "@/lib/session-pin-registry";
+import { loadSessionWorkerMarks } from "@/lib/session-worker-registry";
 
 // The session list mixes on-disk sessions with the live runningSessionIds set,
 // which changes on every agent turn, so it must never be cached by proxies or
@@ -35,12 +36,23 @@ export async function GET(req: Request) {
       }), timing);
     }
 
-    // Pins are read fresh (a tiny file) so a pin made on another device shows on
-    // the next poll. Pins whose session is gone (deleted or archived elsewhere)
-    // are left out; live sessions not yet flushed to disk keep theirs.
+    // Pins and worker marks are read fresh (a tiny file each) so one made on
+    // another device shows on the next poll. Pins whose session is gone
+    // (deleted or archived elsewhere) are left out, and so are marks: live
+    // sessions not yet flushed to disk keep theirs.
     const listedIds = new Set([...sessions.map((s) => s.id), ...runningSessionIds]);
-    const pinnedSessionIds = timing.time("pins", () => loadSessionPins().filter((id) => listedIds.has(id)));
-    const body = { sessions, runningSessionIds, runningSessions, pinnedSessionIds };
+    const [pinnedSessionIds, workerMarks] = timing.time("pins", () => [
+      loadSessionPins().filter((id) => listedIds.has(id)),
+      loadSessionWorkerMarks(),
+    ] as const);
+    const body = {
+      sessions,
+      runningSessionIds,
+      runningSessions,
+      pinnedSessionIds,
+      workerSessionIds: workerMarks.workers.filter((id) => listedIds.has(id)),
+      notWorkerSessionIds: workerMarks.notWorkers.filter((id) => listedIds.has(id)),
+    };
     // Gzip and identity carry the same JSON but not the same bytes.
     const { bodyJson, etag } = timing.time("serialise", () => {
       const json = JSON.stringify(body);

@@ -248,6 +248,9 @@ interface Props {
   sessionStats?: SessionStatsInfo | null;
   /** Mobile top-bar mount point for the session information control. */
   sessionInfoContainer?: HTMLDivElement | null;
+  /** Mount point for the attachment chips over the transcript's bottom edge (ChatWindow), so they cut no band
+   *  between transcript and composer. Absent: the chips render here, above the input. */
+  attachmentLayer?: HTMLElement | null;
   /** Model capacity shown in the context ring popover. */
   modelCapacity?: { contextWindow?: number; maxTokens?: number } | null;
   /** Generation speed shown in the context ring popover. */
@@ -373,6 +376,13 @@ function menuDropStyle(placement: MenuPlacement, maxHeight: number | null): Reac
   };
 }
 
+/** A chip of the attachment strip. Where the strip lies over the transcript (ChatWindow's layer) the strip takes no
+ *  pointer, so the gaps between the chips reach the transcript; the chip takes its own. `contents`: the chip stays
+ *  the flex item of its row. */
+function AttachmentChip({ children }: { children: React.ReactNode }) {
+  return <div style={{ display: "contents", pointerEvents: "auto" }}>{children}</div>;
+}
+
 export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatInput({
   onSend, onPredictWord, onPredictWordFeedback, onAbort, onSteer, onFollowUp, isStreaming, model, isAutoModelSelection, modelNames, modelList, modelError, modelsLoading, onModelChange, fastModeEnabled, fastModeActive, usageLimit, fastModeSupported, onFastModeChange, slowModeSupported, slowModeEnabled, slowModeScope, onSlowModeChange,
   onAbortCompaction, isCompacting, compactResult,
@@ -391,6 +401,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   contextUsage,
   sessionStats,
   sessionInfoContainer,
+  attachmentLayer = null,
   modelCapacity,
   generationSpeed,
   onRemoveQueuedMessage,
@@ -2469,6 +2480,102 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     ? <><span className="sr-only">{label}</span>{visible !== undefined && <span aria-hidden="true">{visible}</span>}</>
     : label);
 
+  const attachmentChips = (
+    <>
+      {attachedImages.length + imageUploads.length > 0 && (
+        <div style={{ display: "flex", gap: 6, marginBottom: 6, flexWrap: "wrap" }}>
+          {attachedImages.map((img, i) => (
+            <AttachmentChip key={i}>
+              <ImageChip
+                previewUrl={img.previewUrl}
+                upload={null}
+                canSwitch
+                onSwitch={() => switchImageToFile(img)}
+                onRemove={() => removeImage(i)}
+              />
+            </AttachmentChip>
+          ))}
+          {imageUploads.map((upload) => (
+            <AttachmentChip key={upload.id}>
+              <ImageChip
+                previewUrl={upload.previewUrl}
+                upload={upload}
+                canSwitch={upload.file !== null && fitsInline(upload.size)}
+                onSwitch={() => void switchUploadToInline(upload)}
+                onRemove={() => removeUpload(upload.id)}
+                onRetry={() => retryUpload(upload.id)}
+              />
+            </AttachmentChip>
+          ))}
+        </div>
+      )}
+      {attachedTextFiles.length + fileUploads.length > 0 && (
+        <div style={{ display: "flex", gap: 6, marginBottom: 6, flexWrap: "wrap" }}>
+          {attachedTextFiles.map((file, i) => (
+            <AttachmentChip key={i}>
+              <div
+                style={{
+                  display: "flex", alignItems: "center", gap: 7,
+                  maxWidth: 260, height: 30,
+                  padding: "0 6px 0 9px",
+                  border: "1px solid var(--border)",
+                  borderRadius: 6,
+                  background: "var(--bg-panel)",
+                  fontSize: 12,
+                  color: "var(--text)",
+                }}
+              >
+                <span style={{ flexShrink: 0, display: "flex", color: "var(--text-muted)" }}>
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />
+                    <polyline points="14 2 14 8 20 8" />
+                  </svg>
+                </span>
+                <span
+                  title={file.name}
+                  style={{
+                    minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+                    fontFamily: "var(--font-mono)", fontSize: 11.5,
+                  }}
+                >
+                  {file.name}
+                </span>
+                <span style={{ flexShrink: 0, fontSize: 10, color: "var(--text-dim)" }}>
+                  {file.size < 1024 ? `${file.size} B` : `${Math.round(file.size / 1024)} KB`}
+                </span>
+                <button
+                  className="attachment-remove-button"
+                  onClick={() => removeTextFile(i)}
+                  title={t("chatInput.removeFile")}
+                  aria-label={t("chatInput.removeFile")}
+                  style={{
+                    flexShrink: 0, width: 18, height: 18,
+                    borderRadius: "50%",
+                    display: "flex", alignItems: "center", justifyContent: "center",
+                    background: "transparent", border: "none",
+                    cursor: "pointer", padding: 0, color: "var(--text-muted)",
+                    transition: "color var(--dur-fast) var(--ease-out-warm), background var(--dur-fast) var(--ease-out-warm)",
+                  }}
+                  onMouseEnter={(e) => { e.currentTarget.style.color = "var(--text)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.color = "var(--text-muted)"; e.currentTarget.style.background = "transparent"; }}
+                >
+                  <svg width="9" height="9" viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+                    <line x1="1" y1="1" x2="7" y2="7" /><line x1="7" y1="1" x2="1" y2="7" />
+                  </svg>
+                </button>
+              </div>
+            </AttachmentChip>
+          ))}
+          {fileUploads.map((upload) => (
+            <AttachmentChip key={upload.id}>
+              <UploadChip upload={upload} onRemove={() => removeUpload(upload.id)} onRetry={() => retryUpload(upload.id)} />
+            </AttachmentChip>
+          ))}
+        </div>
+      )}
+    </>
+  );
+
   return (
     <div
       ref={composerGroupRef}
@@ -2589,7 +2696,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             {compactResultText}
           </div>
         )}
-        {/* Attachment notices and previews */}
+        {/* Attachment notices */}
         {attachError && (
           <div role="alert" style={{
             marginBottom: 8, padding: "5px 10px",
@@ -2608,92 +2715,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             {attachNotice}
           </div>
         )}
-        {(attachedImages.length > 0 || imageUploads.length > 0) && (
-          <div style={{ display: "flex", gap: 6, marginBottom: 6, flexWrap: "wrap" }}>
-            {attachedImages.map((img, i) => (
-              <ImageChip
-                key={i}
-                previewUrl={img.previewUrl}
-                upload={null}
-                canSwitch
-                onSwitch={() => switchImageToFile(img)}
-                onRemove={() => removeImage(i)}
-              />
-            ))}
-            {imageUploads.map((upload) => (
-              <ImageChip
-                key={upload.id}
-                previewUrl={upload.previewUrl}
-                upload={upload}
-                canSwitch={upload.file !== null && fitsInline(upload.size)}
-                onSwitch={() => void switchUploadToInline(upload)}
-                onRemove={() => removeUpload(upload.id)}
-                onRetry={() => retryUpload(upload.id)}
-              />
-            ))}
-          </div>
-        )}
-        {(attachedTextFiles.length > 0 || fileUploads.length > 0) && (
-          <div style={{ display: "flex", gap: 6, marginBottom: 6, flexWrap: "wrap" }}>
-            {attachedTextFiles.map((file, i) => (
-              <div
-                key={i}
-                style={{
-                  display: "flex", alignItems: "center", gap: 7,
-                  maxWidth: 260, height: 30,
-                  padding: "0 6px 0 9px",
-                  border: "1px solid var(--border)",
-                  borderRadius: 6,
-                  background: "var(--bg-panel)",
-                  fontSize: 12,
-                  color: "var(--text)",
-                }}
-              >
-                <span style={{ flexShrink: 0, display: "flex", color: "var(--text-muted)" }}>
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />
-                    <polyline points="14 2 14 8 20 8" />
-                  </svg>
-                </span>
-                <span
-                  title={file.name}
-                  style={{
-                    minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-                    fontFamily: "var(--font-mono)", fontSize: 11.5,
-                  }}
-                >
-                  {file.name}
-                </span>
-                <span style={{ flexShrink: 0, fontSize: 10, color: "var(--text-dim)" }}>
-                  {file.size < 1024 ? `${file.size} B` : `${Math.round(file.size / 1024)} KB`}
-                </span>
-                <button
-                  className="attachment-remove-button"
-                  onClick={() => removeTextFile(i)}
-                  title={t("chatInput.removeFile")}
-                  aria-label={t("chatInput.removeFile")}
-                  style={{
-                    flexShrink: 0, width: 18, height: 18,
-                    borderRadius: "50%",
-                    display: "flex", alignItems: "center", justifyContent: "center",
-                    background: "transparent", border: "none",
-                    cursor: "pointer", padding: 0, color: "var(--text-muted)",
-                    transition: "color var(--dur-fast) var(--ease-out-warm), background var(--dur-fast) var(--ease-out-warm)",
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.color = "var(--text)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.color = "var(--text-muted)"; e.currentTarget.style.background = "transparent"; }}
-                >
-                  <svg width="9" height="9" viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-                    <line x1="1" y1="1" x2="7" y2="7" /><line x1="7" y1="1" x2="1" y2="7" />
-                  </svg>
-                </button>
-              </div>
-            ))}
-            {fileUploads.map((upload) => (
-              <UploadChip key={upload.id} upload={upload} onRemove={() => removeUpload(upload.id)} onRetry={() => retryUpload(upload.id)} />
-            ))}
-          </div>
-        )}
+        {/* Attachment previews: over the transcript's bottom edge while ChatWindow lends a layer for them, else
+            here above the input. */}
+        {attachmentLayer ? createPortal(attachmentChips, attachmentLayer) : attachmentChips}
 
         {/* Main input */}
         <div style={{ position: "relative" }}>

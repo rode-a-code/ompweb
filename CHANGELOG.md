@@ -4,7 +4,18 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ---
 
-## [Unreleased]
+## [v0.9.0-rode.15] - 2026-12-25
+
+### Added
+- **Use saved resets before they expire**, off by default, in Settings → System. A saved limit reset with 2 to 10 minutes left is used by itself, on every account, whether or not the limits are in use. You are told which account used one and what it cleared, or when one could not be used in time; the telling can be turned off under Notifications.
+- **Workers row** in the sidebar: sessions another agent started with a work order fold into one closed "Workers" row, in both the Sessions and the Workspaces view. The row's menu can mark any session as a worker, or not. Workers waiting for your answer stay in the normal list.
+
+### Changed
+- **Attached images and files** float over the end of the chat on a see-through strip, and the chat scrolls far enough that its last lines clear them.
+- **"Completed N steps" lines** show their own time and tokens, with one total for the whole turn below. In a turn of several comments, the model name shows only when it changes, and the comments before the last show their Copy and Fork buttons when pointed at or tapped.
+
+### Fixed
+- **Phones:** the Tasks and Subagents cards above the composer no longer grow wider than the screen when a status line is long, and no longer scroll sideways.
 
 ## [v0.9.0-rode.14] - 2026-12-25
 

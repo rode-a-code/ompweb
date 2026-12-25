@@ -5,7 +5,7 @@ import React from "react";
 const { act, cleanup, fireEvent, render, waitFor } = await import("@testing-library/react/pure.js");
 import { renderToStaticMarkup } from "react-dom/server";
 
-const { HeldMessageView, MessageView, SafeMarkdownBody, TaskResultPanel, isInterruptedMessage, areMessageViewPropsEqual, haveSameRelevantToolResults } = await import("./MessageView.tsx");
+const { HeldMessageView, MessageView, SafeMarkdownBody, TaskResultPanel, isInterruptedMessage, areMessageViewPropsEqual, haveSameRelevantToolResults, isControlTap } = await import("./MessageView.tsx");
 const { CodeBlock } = await import("./MermaidBlock.tsx");
 const { buildSessionContext } = await import("../lib/session-reader.ts");
 const { collectToolResults, planTranscriptRows } = await import("../lib/chat-transcript-plan.ts");
@@ -929,6 +929,231 @@ test("the model label hides on activity-only rows but stays on a row that also c
   // Unfolded thinking rides in the reply's segment; the reply keeps its attribution.
   assert.equal(labelShown(html([{ type: "thinking", thinking: "plan" }, { type: "text", text: "Answer" }])), true);
   assert.equal(labelShown(html([{ type: "text", text: "Answer" }])), true);
+});
+
+test("an earlier reply of a turn can drop a repeated model label and defer its action bar without losing either", () => {
+  const html = (props) => renderToStaticMarkup(React.createElement(MessageView, {
+    message: { role: "assistant", provider: "t", model: "label-model", content: [{ type: "text", text: "Answer" }] },
+    modelNames: { "t:label-model": "Label Model" },
+    ...props,
+  }));
+  const labelShown = (markup) => /display:flex[^>]*><span>Label Model<\/span>/.test(markup);
+  assert.equal(labelShown(html({ hideModelLabel: true })), false);
+  assert.equal(labelShown(html({})), true);
+  // A reply that is not its turn's last marks its bar as waiting (globals.css shows it on hover, keyboard focus
+  // or a tap); the bar and every action in it stay in the markup.
+  const waiting = html({ revealActions: true, entryId: "e1", forkEntryId: "u1", onFork: () => {} });
+  assert.match(waiting, /data-actions="demand"/);
+  assert.match(waiting, /class="message-assistant-footer"/);
+  assert.match(waiting, /aria-label="Copy message"/);
+  assert.match(waiting, /aria-label="Fork a new session from this point"/);
+  assert.doesNotMatch(html({}), /data-actions=/);
+});
+
+test("a tap opens a waiting action bar where there is no hover; a press on the bar leaves it, a mouse click opens nothing", async (t) => {
+  let coarse = true;
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = (query) => ({ matches: coarse && query === "(hover: none), (pointer: coarse)", media: query, addEventListener() {}, removeEventListener() {} });
+  t.after(() => {
+    if (originalMatchMedia) window.matchMedia = originalMatchMedia;
+    else delete window.matchMedia;
+  });
+  const view = render(React.createElement(MessageView, {
+    message: { role: "assistant", provider: "t", model: "m", content: [{ type: "text", text: "Tap here" }] },
+    revealActions: true,
+  }));
+  const reply = view.container.querySelector(".chat-message");
+  assert.equal(reply.dataset.actions, "demand");
+  await act(async () => { fireEvent.click(view.getByText("Tap here")); });
+  assert.equal(reply.dataset.actions, "open");
+  await act(async () => { fireEvent.click(reply.querySelector(".message-assistant-footer")); });
+  assert.equal(reply.dataset.actions, "open", "a press inside the bar must not close it under the finger");
+  await act(async () => { fireEvent.click(view.getByText("Tap here")); });
+  assert.equal(reply.dataset.actions, "demand", "a second tap folds it away again");
+  coarse = false;
+  await act(async () => { fireEvent.click(view.getByText("Tap here")); });
+  assert.equal(reply.dataset.actions, "demand", "with a hover, resting the pointer shows the bar; a click changes nothing");
+});
+
+/** Stubs the touch-only media the waiting action bar checks; a touch has no hover to reveal it on. */
+function stubTouchOnly(t) {
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = (query) => ({ matches: query === "(hover: none), (pointer: coarse)", media: query, addEventListener() {}, removeEventListener() {} });
+  t.after(() => {
+    if (originalMatchMedia) window.matchMedia = originalMatchMedia;
+    else delete window.matchMedia;
+  });
+}
+
+test("a tap on a control inside a waiting reply never toggles its action bar", async (t) => {
+  stubTouchOnly(t);
+  const text = [
+    "Read [the docs](docs/guide.md) or run this:",
+    "",
+    "<details><summary>More detail</summary>Hidden body</details>",
+    "",
+    "- [x] Done",
+    "",
+    "```js",
+    "const answer = 42;",
+    "```",
+  ].join("\n");
+  const view = render(React.createElement(MessageView, {
+    message: {
+      role: "assistant",
+      provider: "t",
+      model: "m",
+      content: [{ type: "text", text }, { type: "toolCall", toolCallId: "c1", toolName: "read", input: { path: "src/app.ts" } }],
+    },
+    cwd: "/work",
+    onOpenFile() {},
+    revealActions: true,
+  }));
+  const reply = view.container.querySelector(".chat-message");
+  const controls = [
+    ["link", () => view.getByRole("link", { name: "the docs" })],
+    ["summary", () => view.container.querySelector("summary")],
+    ["checkbox", () => view.container.querySelector("input[type='checkbox']")],
+    ["code copy button", () => view.container.querySelector(".markdown-code-action")],
+    ["tool row toggle", () => view.container.querySelector(".activity-row-trigger")],
+    ["file link row", () => view.container.querySelector(".activity-file-link")],
+  ];
+  for (const [name, find] of controls) {
+    const control = find();
+    assert.ok(control, `${name} renders`);
+    let seen = 0;
+    const count = () => { seen += 1; };
+    reply.addEventListener("click", count);
+    await act(async () => { fireEvent.click(control); });
+    reply.removeEventListener("click", count);
+    assert.equal(seen, 1, `the tap on the ${name} reaches the comment`);
+    assert.equal(reply.dataset.actions, "demand", `a tap on the ${name} leaves the bar alone`);
+  }
+  // The reply's own text still toggles it.
+  await act(async () => { fireEvent.click(view.getByText(/run this/)); });
+  assert.equal(reply.dataset.actions, "open");
+});
+
+test("a tap that dismisses a text selection, or ends one it made, leaves a waiting action bar alone", async (t) => {
+  stubTouchOnly(t);
+  const view = render(React.createElement(MessageView, {
+    message: { role: "assistant", provider: "t", model: "m", content: [{ type: "text", text: "Keep this line in mind." }] },
+    revealActions: true,
+  }));
+  const reply = view.container.querySelector(".chat-message");
+  const line = view.getByText("Keep this line in mind.");
+  const selection = window.getSelection();
+  const selectLine = () => {
+    selection.removeAllRanges();
+    const range = document.createRange();
+    range.selectNodeContents(line);
+    selection.addRange(range);
+  };
+  // A tap dismisses the selection it started on: the browser clears it as the tap lands, before `click`.
+  selectLine();
+  assert.equal(selection.isCollapsed, false);
+  fireEvent.pointerDown(reply);
+  selection.removeAllRanges();
+  await act(async () => { fireEvent.click(reply); });
+  assert.equal(reply.dataset.actions, "demand", "the tap dismissed a selection");
+  // A drag that selects text and ends in a click on the same line.
+  fireEvent.pointerDown(reply);
+  selectLine();
+  await act(async () => { fireEvent.click(reply); });
+  assert.equal(reply.dataset.actions, "demand", "the tap ended a selection it made");
+  // A plain tap opens the bar.
+  selection.removeAllRanges();
+  fireEvent.pointerDown(reply);
+  await act(async () => { fireEvent.click(reply); });
+  assert.equal(reply.dataset.actions, "open");
+});
+
+test("opening or closing an action bar keeps a reader at the bottom of the transcript pinned and one scrolled up in place", async (t) => {
+  stubTouchOnly(t);
+  const scroller = document.body.appendChild(document.createElement("div"));
+  t.after(() => scroller.remove());
+  scroller.setAttribute("data-selection-scope", "chat");
+  const view = render(React.createElement(MessageView, {
+    message: { role: "assistant", provider: "t", model: "m", content: [{ type: "text", text: "Toggle me." }] },
+    revealActions: true,
+  }), { container: scroller });
+  const reply = view.container.querySelector(".chat-message");
+  // jsdom lays nothing out: the transcript is 600 px tall, plus the 31 px the bar takes while shown.
+  Object.defineProperties(scroller, {
+    scrollTop: { value: 100, writable: true, configurable: true },
+    clientHeight: { value: 500, configurable: true },
+    scrollHeight: { get: () => 600 + (reply.dataset.actions === "open" ? 31 : 0), configurable: true },
+  });
+  const tap = async () => act(async () => { fireEvent.click(reply); });
+
+  // At the bottom (100 + 500 >= 600 - 24): the bar opens 31 px below the line being read, the reader follows.
+  await tap();
+  assert.equal(reply.dataset.actions, "open");
+  assert.equal(scroller.scrollTop, 631, "pinned at the new bottom");
+  await tap();
+  assert.equal(reply.dataset.actions, "demand");
+  assert.equal(scroller.scrollTop, 600, "and at the bottom it closes back to");
+
+  // Within the 24 px that still count as the bottom.
+  scroller.scrollTop = 80;
+  await tap();
+  assert.equal(scroller.scrollTop, 631);
+
+  // A reader scrolled up is not moved either way.
+  scroller.scrollTop = 40;
+  await tap();
+  assert.equal(reply.dataset.actions, "demand");
+  assert.equal(scroller.scrollTop, 40);
+  await tap();
+  assert.equal(reply.dataset.actions, "open");
+  assert.equal(scroller.scrollTop, 40);
+  view.unmount();
+});
+
+test("a tap is a control tap for links, form fields, disclosures, widget roles and focusable rows, and for nothing else", () => {
+  const message = document.createElement("div");
+  const make = (tag, attrs = {}) => {
+    const node = document.createElement(tag);
+    for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
+    return node;
+  };
+  const wrapped = (child) => {
+    const paragraph = make("p");
+    paragraph.append(child);
+    message.append(paragraph);
+    return child;
+  };
+  const button = make("button");
+  const buttonIcon = make("span");
+  button.append(buttonIcon);
+  message.append(button);
+  assert.equal(isControlTap(buttonIcon, message), true, "an icon inside a button");
+  const controls = [
+    ["link", make("a", { href: "#" })],
+    ["input", make("input")],
+    ["select", make("select")],
+    ["textarea", make("textarea")],
+    ["label", make("label")],
+    ["summary", make("summary")],
+    ["details", make("details")],
+    ["role=button", make("div", { role: "button" })],
+    ["role=link", make("div", { role: "link" })],
+    ["role=checkbox", make("span", { role: "checkbox" })],
+    ["role=slider", make("div", { role: "slider" })],
+    ["focusable row", make("div", { tabindex: "0" })],
+    ["action bar", make("div", { class: "message-assistant-footer" })],
+  ];
+  for (const [name, control] of controls) {
+    wrapped(control);
+    assert.equal(isControlTap(control, message), true, name);
+  }
+  const text = document.createTextNode("plain words");
+  message.append(text);
+  assert.equal(isControlTap(text, message), false, "a tap on the text itself");
+  assert.equal(isControlTap(message, message), false, "the comment's own box");
+  const group = wrapped(make("div", { role: "group" }));
+  group.append(document.createTextNode("grouped"));
+  assert.equal(isControlTap(group, message), false, "a non-control role");
 });
 
 test("an expanded thinking block collapses and re-expands by hand", async () => {

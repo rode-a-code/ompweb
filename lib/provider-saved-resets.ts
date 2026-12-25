@@ -24,6 +24,7 @@ export function savedResets(provider: string, raw: unknown, credentialId: unknow
   const expiries = credits.filter((credit) => credit.remainingCount !== 0 && credit.status !== "redeemed")
     .map((credit) => Date.parse(text(credit.expiresAt) ?? "")).filter((at) => at > now);
   const title = text(next?.title);
+  const nextExpiresAt = Date.parse(text(next?.expiresAt) ?? "");
   const reason = text(raw.unavailableReason) ?? text(raw.reason);
   return {
     available,
@@ -33,6 +34,7 @@ export function savedResets(provider: string, raw: unknown, credentialId: unknow
     ...(title ? { title } : {}),
     clears: Array.isArray(next?.clears) ? next.clears.flatMap((id) => limitName(id) ?? []) : [],
     ...(expiries.length > 0 ? { expiresAt: Math.min(...expiries) } : {}),
+    ...(Number.isFinite(nextExpiresAt) ? { nextExpiresAt } : {}),
     ...(claimable === 0 && reason ? { reason } : {}),
   };
 }

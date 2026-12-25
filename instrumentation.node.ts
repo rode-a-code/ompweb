@@ -81,6 +81,15 @@ export async function register(): Promise<void> {
     console.warn(`[omp-web] omp auto update not started: ${error instanceof Error ? error.message : String(error)}`);
   }
 
+  // "Use saved resets before they expire": a saved limit reset with ten minutes or less left is spent by itself, with no
+  // browser or omp session open (lib/expiring-resets.ts). Does nothing while the setting is off.
+  try {
+    const { startExpiringResets } = await import("@/lib/expiring-resets");
+    startExpiringResets();
+  } catch (error) {
+    console.warn(`[omp-web] expiring resets not started: ${error instanceof Error ? error.message : String(error)}`);
+  }
+
   // Each host daemon deletes sent uploads after the configured number of days: tell it the setting whenever it links.
   try {
     const { startUploadRetentionSync } = await import("@/lib/hosts/upload-retention-sync");
@@ -124,12 +133,18 @@ export async function register(): Promise<void> {
     console.warn(`[omp-web] github watcher not started: ${error instanceof Error ? error.message : String(error)}`);
   }
 
-  // A conversation omp moves to a new session id keeps its pin (lib/session-pin-registry.ts).
+  // A conversation omp moves to a new session id keeps its pin and its worker mark
+  // (lib/session-pin-registry.ts, lib/session-worker-registry.ts).
   try {
-    const [{ onSessionMove }, { moveSessionPin }] = await Promise.all([import("@/lib/rpc-manager"), import("@/lib/session-pin-registry")]);
+    const [{ onSessionMove }, { moveSessionPin }, { moveSessionWorkerMark }] = await Promise.all([
+      import("@/lib/rpc-manager"),
+      import("@/lib/session-pin-registry"),
+      import("@/lib/session-worker-registry"),
+    ]);
     onSessionMove(moveSessionPin);
+    onSessionMove(moveSessionWorkerMark);
   } catch (error) {
-    console.warn(`[omp-web] session pins do not follow moves: ${error instanceof Error ? error.message : String(error)}`);
+    console.warn(`[omp-web] session pins and worker marks do not follow moves: ${error instanceof Error ? error.message : String(error)}`);
   }
 
   // Crash/stall journal: a long-running server that dies or wedges while the

@@ -3,6 +3,7 @@ import { HostOpError } from "@/lib/hosts/link-protocol";
 import { invalidateHostSessionList } from "@/lib/hosts/session-index";
 import { clearExitedRpcSession, getRpcSession } from "@/lib/rpc-manager";
 import { forgetSessionPins } from "@/lib/session-pin-registry";
+import { forgetSessionWorkerMarks } from "@/lib/session-worker-registry";
 
 /** POST /api/sessions/[id]/archive — stop the live child, then archive the
  * native OMP JSONL and its sibling artifacts using OMP's gc layout. */
@@ -37,8 +38,9 @@ export async function POST(
     if (!result.ok) return opErrorResponse(result);
     invalidateHostSessionList(resolved.host.id);
     clearExitedRpcSession(id);
-    // Restoring from the archive brings the session back unpinned.
+    // Restoring from the archive brings the session back unpinned and unmarked.
     forgetSessionPins([id]);
+    forgetSessionWorkerMarks([id]);
     return Response.json({ ok: true, archived: true, archivedPath: result.value.archivedPath });
   } catch (error) {
     if (error instanceof HostOpError) return apiErrorResponse(error);

@@ -5,7 +5,7 @@ import { isRecord } from "./type-guards";
  * browser (in-app toasts, in-page system notifications, settings).
  */
 
-export const NOTIFICATION_TYPES = ["completed", "input", "error", "modelSwitch"] as const;
+export const NOTIFICATION_TYPES = ["completed", "input", "error", "modelSwitch", "resetUsed"] as const;
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
 
 /** One question of an `ask` dialog, reduced to what a notification can answer. */
@@ -51,6 +51,20 @@ export interface NotificationEvent {
   requestId?: string;
   /** `input` only: the dialog waiting for an answer, when it fits a push payload. */
   dialog?: NotificationDialog;
+  /** `resetUsed` only: the saved limit reset ompweb spent by itself because it was about to expire (lib/expiring-resets.ts). */
+  reset?: NotificationReset;
+}
+
+/** A saved limit reset ompweb spent by itself, or could not spend in time. It belongs to no session: `sessionId` is empty. */
+export interface NotificationReset {
+  provider: string;
+  /** The account as the usage panel labels it: its email, else "Account" with its number. */
+  accountLabel?: string;
+  accountIndex?: number;
+  /** The limits the reset cleared, as short names ("5h", "7d"). */
+  clears?: string[];
+  /** Why it could not be used before it expired; absent when it was. */
+  reason?: string;
 }
 
 /** One entry of the persisted notification history; `id` is the replace-tag `<sessionId>:<type>`. */
@@ -72,7 +86,7 @@ export interface NotificationPrefs {
 
 export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
   enabled: false,
-  types: { completed: true, input: true, error: true, modelSwitch: false },
+  types: { completed: true, input: true, error: true, modelSwitch: false, resetUsed: true },
   whenActive: "toast",
   locale: "en",
 };
@@ -136,6 +150,7 @@ export function renderNotification(event: NotificationEvent, t: Translate): Rend
   const dialogDetail = event.type === "input" ? dialogBody(event.dialog) : undefined;
   const detail = dialogDetail || (event.detail ? clip(event.detail) : "");
   let body: string;
+  let title = (event.sessionName && clip(event.sessionName, MAX_TITLE)) || t("notifications.untitledSession");
   switch (event.type) {
     case "completed":
       body = t("notifications.completedBody");
@@ -158,9 +173,23 @@ export function renderNotification(event: NotificationEvent, t: Translate): Rend
     case "test":
       body = t("notifications.testBody");
       break;
+    case "resetUsed": {
+      const reset = event.reset!;
+      const account = { provider: reset.provider, account: reset.accountLabel ?? t("appShell.account", { number: reset.accountIndex ?? 1 }) };
+      if (reset.reason) {
+        title = t("notifications.resetFailedTitle");
+        body = t("notifications.resetFailedBody", { ...account, reason: clip(reset.reason) });
+      } else {
+        title = t("notifications.resetUsedTitle");
+        body = reset.clears?.length
+          ? t("notifications.resetUsedBody", { ...account, clears: reset.clears.join(", ") })
+          : t("notifications.resetUsedBodyNoClears", account);
+      }
+      break;
+    }
   }
   return {
-    title: (event.sessionName && clip(event.sessionName, MAX_TITLE)) || t("notifications.untitledSession"),
+    title,
     body,
     url: event.sessionId ? `/?session=${encodeURIComponent(event.sessionId)}` : "/",
     tag: `${event.sessionId}:${event.type}`,

@@ -4,6 +4,7 @@ import { syncInterruptibleSessions } from "@/lib/rpc-manager";
 import { parseAgentEnvText, sanitizeAgentEnvValues, type AgentEnvParseResult } from "@/lib/omp/agent-env";
 import { pushUploadRetention } from "@/lib/hosts/upload-retention-sync";
 import { updateOmpOnHosts } from "@/lib/hosts/omp-auto-update";
+import { checkExpiringResets } from "@/lib/expiring-resets";
 import { browserTransportState, loadWebServerSettings, readWebServerSettingsFromDisk, saveWebServerSettings, type GithubActionsOperation, type GithubActionsPermission, type WebServerSettings } from "@/lib/web-settings";
 import { isRecord } from "@/lib/type-guards";
 import { isUploadRetentionDays } from "@/lib/upload-limits";
@@ -119,6 +120,13 @@ export async function PUT(req: Request) {
     patch.ompAutoUpdate = payload.ompAutoUpdate;
   }
 
+  if (payload.autoUseExpiringResets !== undefined) {
+    if (typeof payload.autoUseExpiringResets !== "boolean") {
+      return Response.json({ error: "autoUseExpiringResets must be a boolean", code: "invalid_settings" }, { status: 400 });
+    }
+    patch.autoUseExpiringResets = payload.autoUseExpiringResets;
+  }
+
   if (payload.agentEnv !== undefined) {
     // Either raw KEY=VALUE text (what the settings textarea holds) or a record.
     let parsed: AgentEnvParseResult;
@@ -154,5 +162,7 @@ export async function PUT(req: Request) {
   if (settings.uploadRetentionDays !== previousRetention) pushUploadRetention(settings.uploadRetentionDays);
   // Turned on: do not make the user wait for the next timed check.
   if (patch.ompAutoUpdate) void updateOmpOnHosts();
+  // Turned on: a reset about to expire is not left to the next timed look.
+  if (patch.autoUseExpiringResets) void checkExpiringResets();
   return Response.json({ ...settings, agentEnv: sanitizeAgentEnvValues(settings.agentEnv).values });
 }

@@ -4,7 +4,7 @@ import { createContext, memo, use, useCallback, useId, useMemo, useRef, useState
 import type { AgentMessage, ExitedRpcSession, ManagedProject, ProjectLaunchConfig, SessionInfo } from "@/lib/types";
 import type { SubagentInfo } from "@/lib/subagent-types";
 import { formatExitedSessionNotice, useI18n } from "@/lib/i18n";
-import { ChevronDown, ChevronRight, Clock, Folder, GitBranch, MessageCircleQuestion, MoreHorizontal, Pencil, Pin, Plus } from "lucide-react";
+import { Bot, ChevronDown, ChevronRight, Clock, Folder, GitBranch, MessageCircleQuestion, MoreHorizontal, Pencil, Pin, Plus } from "lucide-react";
 import { formatResetClock } from "./ChatInput-banners";
 import { Tooltip } from "./ui/primitives";
 import { ConfirmDialog } from "./ui/field";
@@ -179,6 +179,14 @@ interface ProjectRowProps {
   parentSessionIds: Set<string>;
   /** Session rows can be dragged to the Pinned group; off while a filter is active. */
   sessionDragEnabled?: boolean;
+  /** Worker sessions of this project, folded into a Workers row under its own sessions. */
+  workers: SessionInfo[];
+  /** The Workers rows are open (remembered per browser, or while the open session is a worker). */
+  workersOpen: boolean;
+  onToggleWorkersOpen: () => void;
+  /** Ids of the worker sessions; each row's menu offers to mark it otherwise. */
+  workerIds: Set<string>;
+  onToggleWorker: (session: SessionInfo, worker: boolean) => void;
 }
 
 /** One project in the sidebar: a card row matching the session items' visual
@@ -219,6 +227,11 @@ function ProjectRow({
   onToggleSessionPin,
   parentSessionIds,
   sessionDragEnabled = false,
+  workers,
+  workersOpen,
+  onToggleWorkersOpen,
+  workerIds,
+  onToggleWorker,
 }: ProjectRowProps) {
   const { t } = useI18n();
   // The title is invisible to keyboards and screen readers: say the reason in text too.
@@ -526,7 +539,7 @@ function ProjectRow({
 
       {isExpanded && (
         <div className="sidebar-project-sessions" style={{ margin: "2px 0 0" }}>
-          {visibleRoots.length === 0 ? (
+          {visibleRoots.length === 0 && workers.length === 0 ? (
             <div style={{ padding: "6px 12px 8px 34px", color: "var(--text-dim)", fontSize: 11 }}>
               {t("projects.emptyProject")}
             </div>
@@ -551,6 +564,8 @@ function ProjectRow({
                   onToggleSessionPin={onToggleSessionPin}
                   parentSessionIds={parentSessionIds}
                   sessionDragEnabled={sessionDragEnabled}
+                  workerIds={workerIds}
+                  onToggleWorker={onToggleWorker}
                   depth={0}
                 />
               ))}
@@ -584,6 +599,29 @@ function ProjectRow({
                     : t("projects.showMoreSessions", { count: hiddenCount })}
                 </button>
               )}
+              {workers.length > 0 && (
+                <WorkersGroup
+                  nested
+                  sessions={workers}
+                  open={workersOpen}
+                  onToggleOpen={onToggleWorkersOpen}
+                  selectedSessionId={selectedSessionId}
+                  runningSessionIds={runningSessionIds}
+                  awaitingInputIds={awaitingInputIds}
+                  unreadSessionIds={unreadSessionIds}
+                  exitedSessions={exitedSessions}
+                  relativeTimeNow={relativeTimeNow}
+                  onSelectSession={onSelectSession}
+                  onRenamed={onRenamed}
+                  onSessionDeleted={onSessionDeleted}
+                  pinnedSessionIds={pinnedSessionIds}
+                  onToggleSessionPin={onToggleSessionPin}
+                  parentSessionIds={parentSessionIds}
+                  workerIds={workerIds}
+                  onToggleWorker={onToggleWorker}
+                  sessionDragEnabled={sessionDragEnabled}
+                />
+              )}
             </>
           )}
         </div>
@@ -616,6 +654,9 @@ interface PinnedSessionsGroupProps {
   onDropSession: (draggedId: string, target: { id: string; side: PinDropSide } | null) => void;
   /** With more than one host, the host each pinned session lives on (by session id): the group mixes hosts, so a row names its own. */
   hostNodes?: ReadonlyMap<string, HostNodeLabel>;
+  /** Ids of the worker sessions; each row's menu offers to mark it otherwise. */
+  workerIds: Set<string>;
+  onToggleWorker: (session: SessionInfo, worker: boolean) => void;
 }
 
 /** The Pinned group above the workspaces: pinned sessions from any workspace,
@@ -640,6 +681,8 @@ function PinnedSessionsGroup({
   parentSessionIds,
   onDropSession,
   hostNodes,
+  workerIds,
+  onToggleWorker,
 }: PinnedSessionsGroupProps) {
   const { t } = useI18n();
   const [hovered, setHovered] = useState(false);
@@ -729,6 +772,8 @@ function PinnedSessionsGroup({
               sessionDragEnabled
               onDropSessionOnto={handleDropOnto}
               onMovePinnedSession={handleMove}
+              workerIds={workerIds}
+              onToggleWorker={onToggleWorker}
               hostNode={hostNodes?.get(node.session.id)}
               depth={0}
             />
@@ -769,6 +814,107 @@ function RecentSessionsList({ sessions, parentSessionIds, hostNodes, ...rows }: 
           <ChevronDown size={11} strokeWidth={1.8} aria-hidden="true" />
           {t("projects.showMoreSessions", { count: Math.min(hidden, RECENT_SESSIONS_PAGE) })}
         </button>
+      )}
+    </section>
+  );
+}
+
+/** The Workers row: sessions an orchestrator started, in the order given,
+ *  paged like the Sessions view once opened. `nested` sits the row inside a
+ *  workspace's session rows, indented like its show-more button. Closed, the
+ *  header alone carries their state: the workspace activity mark (a live dot
+ *  while one runs, a notice when one exited, a dot when one finished unopened)
+ *  and the count. */
+function WorkersGroup({ sessions, open, onToggleOpen, nested = false, hostNodes, ...rows }: Omit<PinnedSessionsGroupProps, "collapsed" | "onToggleCollapsed" | "onDropSession"> & {
+  open: boolean;
+  onToggleOpen: () => void;
+  nested?: boolean;
+  /** Its rows can be dragged to the Pinned group; off while a filter is active. */
+  sessionDragEnabled: boolean;
+}) {
+  const { t } = useI18n();
+  const { runningSessionIds, unreadSessionIds, exitedSessions } = rows;
+  const [hovered, setHovered] = useState(false);
+  const [limit, setLimit] = useState(RECENT_SESSIONS_PAGE);
+  const nodes = useMemo(() => sessions.slice(0, limit).map((session): SessionTreeNode => ({ session, children: [] })), [sessions, limit]);
+  const hidden = sessions.length - nodes.length;
+  // What the closed row shows of its sessions, like a workspace's activity mark.
+  let running = 0;
+  let unread = 0;
+  let exited = 0;
+  for (const session of sessions) {
+    if (runningSessionIds.has(session.id)) running += 1;
+    if (unreadSessionIds.has(session.id)) unread += 1;
+    if (exitedSessions.has(session.id)) exited += 1;
+  }
+  const activity = running + unread + exited > 0 ? { running, unread, exited } : null;
+  const label = t("sessionSidebar.workers");
+  return (
+    <section className={nested ? undefined : "sidebar-project sidebar-workers"} aria-label={label} style={nested ? { marginTop: 2 } : { marginBottom: 12 }}>
+      <div
+        className="sidebar-project-header"
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+        style={{ display: "flex", alignItems: "center", minHeight: 30, borderRadius: "var(--radius-control)", background: hovered ? "var(--bg-hover)" : "transparent", transition: SIDEBAR_BUTTON_TRANSITION }}
+      >
+        <button
+          type="button"
+          onClick={onToggleOpen}
+          aria-expanded={open}
+          aria-label={open ? t("projects.collapseProject", { name: label }) : t("projects.expandProject", { name: label })}
+          title={t("sessionSidebar.workersTitle")}
+          style={{ flex: 1, minWidth: 0, alignSelf: "stretch", display: "flex", alignItems: "center", gap: 7, padding: nested ? "0 6px 0 34px" : "0 6px 0 10px", border: "none", background: "none", color: hovered ? "var(--text)" : "var(--text-muted)", cursor: "pointer", textAlign: "left" }}
+        >
+          <Bot size={14} strokeWidth={1.9} style={{ flexShrink: 0, color: "var(--text-dim)" }} aria-hidden="true" />
+          <span style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 5 }}>
+            <span style={{ flexShrink: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontFamily: "var(--font-mono)", fontSize: nested ? 11 : 12, fontWeight: 600, letterSpacing: "-0.01em", lineHeight: 1.25 }}>
+              {label}
+            </span>
+            <span style={{ flexShrink: 0, color: "var(--text-dim)", fontSize: 10.5, fontVariantNumeric: "tabular-nums" }}>({sessions.length})</span>
+          </span>
+          {activity && (
+            <span
+              aria-label={t("projects.activity", activity)}
+              title={t("projects.activity", activity)}
+              className="sidebar-project-activity"
+              data-running={activity.running > 0 ? "true" : "false"}
+              role="status"
+              aria-live="polite"
+              style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: SIDEBAR_STATUS_SLOT, height: SIDEBAR_STATUS_SLOT, flexShrink: 0, lineHeight: 0 }}
+            >
+              {activity.exited > 0 ? (
+                <ExitedSessionIndicator title={t("projects.exited", { count: activity.exited })} size={11} />
+              ) : (
+                <span
+                  aria-hidden="true"
+                  className="sidebar-project-activity-dot"
+                  style={{ width: 7, height: 7, borderRadius: "50%", background: "var(--accent)" }}
+                />
+              )}
+            </span>
+          )}
+          <ChevronRight size={13} strokeWidth={1.8} style={{ flexShrink: 0, color: "var(--text-dim)", transform: open ? "rotate(90deg)" : "none", transition: "transform var(--dur-fast) var(--ease-out-warm)" }} aria-hidden="true" />
+        </button>
+      </div>
+      {open && (
+        <div style={{ margin: "2px 0 0" }}>
+          {nodes.map((node) => (
+            <SessionTreeItem
+              key={node.session.id}
+              node={node}
+              {...rows}
+              hasForksElsewhere={rows.parentSessionIds.has(node.session.id)}
+              hostNode={hostNodes?.get(node.session.id)}
+              depth={0}
+            />
+          ))}
+          {hidden > 0 && (
+            <button type="button" className="sidebar-show-more ui-focus-ring" onClick={() => setLimit((shown) => shown + RECENT_SESSIONS_PAGE)}>
+              <ChevronDown size={11} strokeWidth={1.8} aria-hidden="true" />
+              {t("projects.showMoreSessions", { count: Math.min(hidden, RECENT_SESSIONS_PAGE) })}
+            </button>
+          )}
+        </div>
       )}
     </section>
   );
@@ -821,6 +967,8 @@ const SessionTreeItem = memo(function SessionTreeItem({
   onDropSessionOnto,
   onMovePinnedSession,
   hostNode,
+  workerIds,
+  onToggleWorker,
   depth,
 }: {
   node: SessionTreeNode;
@@ -837,6 +985,9 @@ const SessionTreeItem = memo(function SessionTreeItem({
   onOpenSearchMatch?: (session: SessionInfo, target: SearchMatchTarget) => void;
   pinnedSessionIds: Set<string>;
   onToggleSessionPin: (session: SessionInfo, pinned: boolean) => void;
+  /** Ids of the sessions shown as workers; the row's menu offers to mark it otherwise. */
+  workerIds?: Set<string>;
+  onToggleWorker?: (session: SessionInfo, worker: boolean) => void;
   /** The session has forks that are listed in its workspace, not under this row. */
   hasForksElsewhere?: boolean;
   /** Ids of sessions that have forks anywhere; a fork moved to Pinned still blocks archive. */
@@ -866,6 +1017,7 @@ const SessionTreeItem = memo(function SessionTreeItem({
   const isUnread = unreadSessionIds.has(sessionId);
   const exited = exitedSessions.get(sessionId);
   const isPinned = pinnedSessionIds.has(sessionId);
+  const isWorker = workerIds?.has(sessionId) ?? false;
   const archiveBlocked = hasChildren || hasForksElsewhere || (parentSessionIds?.has(sessionId) ?? false);
 
   // Stable callbacks: depend only on primitives / stable parent callbacks so
@@ -888,6 +1040,9 @@ const SessionTreeItem = memo(function SessionTreeItem({
   const handleTogglePin = useCallback((pinned: boolean) => {
     onToggleSessionPin(node.session, pinned);
   }, [onToggleSessionPin, node.session]);
+  const handleToggleWorker = useCallback((worker: boolean) => {
+    onToggleWorker?.(node.session, worker);
+  }, [onToggleWorker, node.session]);
   const handleSessionDrop = useCallback((draggedId: string, side: PinDropSide) => {
     onDropSessionOnto?.(draggedId, sessionId, side);
   }, [onDropSessionOnto, sessionId]);
@@ -929,6 +1084,8 @@ const SessionTreeItem = memo(function SessionTreeItem({
           onToggleMatches={searchQuery && onOpenSearchMatch ? handleToggleMatches : undefined}
           pinned={isPinned}
           onTogglePin={handleTogglePin}
+          worker={isWorker}
+          onToggleWorker={onToggleWorker ? handleToggleWorker : undefined}
           dragEnabled={sessionDragEnabled}
           onSessionDrop={onDropSessionOnto ? handleSessionDrop : undefined}
           onMovePin={onMovePinnedSession ? handleMovePin : undefined}
@@ -960,6 +1117,8 @@ const SessionTreeItem = memo(function SessionTreeItem({
               onToggleSessionPin={onToggleSessionPin}
               parentSessionIds={parentSessionIds}
               sessionDragEnabled={sessionDragEnabled}
+              workerIds={workerIds}
+              onToggleWorker={onToggleWorker}
               depth={depth + 1}
             />
           ))}
@@ -996,6 +1155,11 @@ const SessionTreeItem = memo(function SessionTreeItem({
     const id = prev.node.session.id;
     if (prev.pinnedSessionIds.has(id) !== next.pinnedSessionIds.has(id)) return false;
   }
+  if (prev.workerIds !== next.workerIds) {
+    if (prev.node.children.length > 0) return false;
+    const id = prev.node.session.id;
+    if ((prev.workerIds?.has(id) ?? false) !== (next.workerIds?.has(id) ?? false)) return false;
+  }
   if (prev.parentSessionIds !== next.parentSessionIds) {
     // Descendants read the set too, so any change matters when this node has forks below.
     if (prev.node.children.length > 0) return false;
@@ -1010,6 +1174,7 @@ const SessionTreeItem = memo(function SessionTreeItem({
     || prev.searchQuery !== next.searchQuery
     || prev.onOpenSearchMatch !== next.onOpenSearchMatch
     || prev.onToggleSessionPin !== next.onToggleSessionPin
+    || prev.onToggleWorker !== next.onToggleWorker
     || prev.hasForksElsewhere !== next.hasForksElsewhere
     || prev.sessionDragEnabled !== next.sessionDragEnabled
     || prev.onDropSessionOnto !== next.onDropSessionOnto
@@ -1036,6 +1201,8 @@ const SessionItem = memo(function SessionItem({
   onToggleMatches,
   pinned = false,
   onTogglePin,
+  worker = false,
+  onToggleWorker,
   archiveBlocked = false,
   dragEnabled = false,
   onSessionDrop,
@@ -1061,6 +1228,9 @@ const SessionItem = memo(function SessionItem({
   onToggleMatches?: () => void;
   pinned?: boolean;
   onTogglePin?: (pinned: boolean) => void;
+  /** The session shows as a worker (an orchestrator started it), so the menu offers to mark it not one. */
+  worker?: boolean;
+  onToggleWorker?: (worker: boolean) => void;
   /** Archive needs a leaf session; the server refuses parents of forks. */
   archiveBlocked?: boolean;
   /** The row can be dragged (its id is the payload, SESSION_DRAG_TYPE). */
@@ -1364,6 +1534,7 @@ const SessionItem = memo(function SessionItem({
                       <button type="button" role="menuitem" className="sidebar-menu-item" onClick={(event) => { event.stopPropagation(); setActionMenuOpen(false); onMovePin(1); }} style={{ display: "block", width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text-muted)", cursor: "pointer", textAlign: "left", fontSize: 11 }}>{t("projects.moveDown")}</button>
                     </>
                   )}
+                  {onToggleWorker && <button type="button" role="menuitem" data-menu-shortcut="w" aria-keyshortcuts="W" className="sidebar-menu-item" onClick={(event) => { event.stopPropagation(); setActionMenuOpen(false); onToggleWorker(!worker); }} style={{ display: "block", width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text-muted)", cursor: "pointer", textAlign: "left", fontSize: 11 }}><span>{worker ? t("sessionSidebar.notAWorker") : t("sessionSidebar.markAsWorker")}</span><kbd style={{ float: "right", marginLeft: 16, color: "var(--text-dim)", fontFamily: "inherit" }}>W</kbd></button>}
  <button type="button" role="menuitem" data-menu-shortcut="a" aria-keyshortcuts="A" className="sidebar-menu-item" onClick={(event) => { event.stopPropagation(); setActionMenuOpen(false); void handleArchive(); }} disabled={archiveBlocked} title={archiveTitle} style={{ display: "block", width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: archiveBlocked ? "var(--text-dim)" : "var(--text-muted)", cursor: archiveBlocked ? "not-allowed" : "pointer", textAlign: "left", fontSize: 11, opacity: archiveBlocked ? 0.55 : 1 }}><span>{t("sessionSidebar.archive")}</span><kbd style={{ float: "right", marginLeft: 16, color: "var(--text-dim)", fontFamily: "inherit" }}>A</kbd></button>
                   <button type="button" role="menuitem" data-menu-shortcut="r" aria-keyshortcuts="R" className="sidebar-menu-item" onClick={(event) => { startRename(event); setActionMenuOpen(false); }} style={{ display: "block", width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text-muted)", cursor: "pointer", textAlign: "left", fontSize: 11 }}><span>{t("sessionSidebar.rename")}</span><kbd style={{ float: "right", marginLeft: 16, color: "var(--text-dim)", fontFamily: "inherit" }}>R</kbd></button>
                   <button type="button" role="menuitem" data-menu-shortcut="c" aria-keyshortcuts="C" className="sidebar-menu-item" onClick={(event) => { event.stopPropagation(); setActionMenuOpen(false); void handleCopyTranscript(); }} disabled={copyingTranscript} style={{ display: "block", width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text-muted)", cursor: copyingTranscript ? "default" : "pointer", textAlign: "left", fontSize: 11, opacity: copyingTranscript ? 0.55 : 1 }}><span>{t("sessionSidebar.copyTranscript")}</span><kbd style={{ float: "right", marginLeft: 16, color: "var(--text-dim)", fontFamily: "inherit" }}>C</kbd></button>
@@ -1396,5 +1567,6 @@ export {
   RecentSessionsList,
   SessionItem,
   SessionTreeItem,
+  WorkersGroup,
   type ProjectRowProps,
 };

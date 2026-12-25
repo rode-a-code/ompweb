@@ -6,10 +6,20 @@ import type { AgentMessage, AssistantContentBlock, AssistantMessage } from "@/li
 import { useI18n } from "@/lib/i18n";
 import type { ActivityPiece, TranscriptRow } from "@/lib/chat-transcript-plan";
 import { formatTokens } from "@/lib/subagent-format";
-import { formatTurnDuration, summarizeTurnStats, type TurnStats } from "@/lib/turn-stats";
+import { formatTurnDuration, summarizeTurnFolds, type TurnStats } from "@/lib/turn-stats";
 
 /** Renders one committed message, optionally as a partial/overridden view under its own key prefix. */
-export type RenderMessage = (idx: number, options?: { attachRef?: boolean; keyPrefix?: string; messageOverride?: AgentMessage; showTimestamp?: boolean; sourceBlockIndices?: number[] }) => ReactNode;
+export type RenderMessage = (idx: number, options?: {
+  attachRef?: boolean;
+  keyPrefix?: string;
+  messageOverride?: AgentMessage;
+  showTimestamp?: boolean;
+  sourceBlockIndices?: number[];
+  /** An earlier reply of the same turn already named this model. */
+  hideModelLabel?: boolean;
+  /** Not the turn's last reply: its action bar waits for hover, focus or a tap. */
+  revealActions?: boolean;
+}) => ReactNode;
 
 /** A planned user turn: the user message plus its text and activity segments. */
 export type TranscriptGroupRow = Extract<TranscriptRow, { kind: "group" }>;
@@ -34,6 +44,22 @@ function withAssistantBlocks(
   return next;
 }
 
+/** Duration and token totals for a summary line. Either part is omitted when its data is unavailable (#392): a
+ *  missing timestamp or missing usage never renders as zero. */
+function turnStatsParts(stats: TurnStats | null | undefined, t: (key: string, vars?: Record<string, string | number>) => string): string[] {
+  const parts: string[] = [];
+  const duration = formatTurnDuration(stats?.durationMs ?? null);
+  if (duration) parts.push(duration);
+  if (stats && stats.inputTokens !== null) {
+    parts.push(t("chatWindow.turnTokens", {
+      input: formatTokens(stats.inputTokens) ?? "0",
+      output: formatTokens(stats.outputTokens ?? 0) ?? "0",
+      cached: formatTokens(stats.cacheReadTokens ?? 0) ?? "0",
+    }));
+  }
+  return parts;
+}
+
 function ProcessDetailsGroup({ messageCount, toolCallCount, turnStats, children }: { messageCount: number; toolCallCount: number; turnStats?: TurnStats | null; children: () => ReactNode }) {
   const { t, tn } = useI18n();
   const [expanded, setExpanded] = useState(false);
@@ -41,18 +67,7 @@ function ProcessDetailsGroup({ messageCount, toolCallCount, turnStats, children 
   // calls"); the final reply stays expanded above it. Live turns stay flat.
   const parts = [tn("chatWindow.completedSteps", messageCount)];
   if (toolCallCount > 0) parts.push(tn("chatWindow.toolCallCount", toolCallCount));
-  // First slice of #392: the turn's duration and token totals ride on the
-  // same summary line. Either part is omitted when its data is unavailable,
-  // so a missing timestamp or missing usage never renders as zero.
-  const duration = formatTurnDuration(turnStats?.durationMs ?? null);
-  if (duration) parts.push(duration);
-  if (turnStats && turnStats.inputTokens !== null) {
-    parts.push(t("chatWindow.turnTokens", {
-      input: formatTokens(turnStats.inputTokens) ?? "0",
-      output: formatTokens(turnStats.outputTokens ?? 0) ?? "0",
-      cached: formatTokens(turnStats.cacheReadTokens ?? 0) ?? "0",
-    }));
-  }
+  parts.push(...turnStatsParts(turnStats, t));
 
   return (
     <div style={{ marginBottom: 4 }}>
@@ -92,6 +107,14 @@ function ProcessDetailsGroup({ messageCount, toolCallCount, turnStats, children 
   );
 }
 
+/** The whole turn's duration and tokens, once, under the folds that each show their own part. */
+function WholeTurnStats({ stats }: { stats: TurnStats }) {
+  const { t } = useI18n();
+  const parts = turnStatsParts(stats, t);
+  if (parts.length === 0) return null;
+  return <div className="turn-whole-stats">{t("chatWindow.wholeTurn")}: {parts.join(" · ")}</div>;
+}
+
 /** Render a folded activity run exactly as it streamed: one entry per piece, never merged across messages. */
 export function renderActivityPieces(messages: AgentMessage[], pieces: ActivityPiece[], renderMessage: RenderMessage): ReactNode[] {
   return pieces.map((piece, pieceIdx) => {
@@ -122,10 +145,15 @@ export function renderTranscriptGroupRow(row: TranscriptGroupRow, { messages, re
   }
 
   rendered.push(renderMessage(userIdx));
-  // Per-turn duration/token totals for the Process details summary (#392,
-  // first slice): one aggregate for the whole turn, shown on each of its
-  // folded rows.
-  const turnStats = summarizeTurnStats(messages, userIdx, endIdx);
+  // Duration and token totals (#392). One fold carries the turn whole; with several, each row shows its own part
+  // and the turn's total follows them once.
+  const stats = summarizeTurnFolds(messages, userIdx, endIdx, segments);
+  const perFold = stats.folds.length > 1;
+  // The replies between the folds read as one answer: the model is named again only where it changes, and only
+  // the last reply keeps its action bar on show.
+  const lastText = segments.findLastIndex((segment) => segment.kind === "text");
+  let previousModel: AssistantMessage | undefined;
+  let foldIdx = 0;
   // A message split across segments keeps its navigation ref on the first one.
   const attached = new Set<number>();
   segments.forEach((segment, segmentIdx) => {
@@ -133,6 +161,8 @@ export function renderTranscriptGroupRow(row: TranscriptGroupRow, { messages, re
       const msg = messages[segment.index] as AssistantMessage;
       const override = withAssistantBlocks(msg, segment.blocks, { omitUsage: !segment.last });
       if (!segment.last) override.errorMessage = undefined;
+      const sameModel = previousModel !== undefined && previousModel.provider === msg.provider && previousModel.model === msg.model;
+      previousModel = msg;
       rendered.push(renderMessage(segment.index, {
         attachRef: !attached.has(segment.index),
         keyPrefix: `text-${segmentIdx}`,
@@ -140,6 +170,8 @@ export function renderTranscriptGroupRow(row: TranscriptGroupRow, { messages, re
         ...(segment.last ? {} : { showTimestamp: false }),
         // Thinking can ride in a text segment; deferred text loads by source index.
         sourceBlockIndices: segment.blocks.map((block) => msg.content.indexOf(block)),
+        hideModelLabel: sameModel,
+        revealActions: segmentIdx !== lastText,
       }));
       attached.add(segment.index);
       return;
@@ -149,16 +181,19 @@ export function renderTranscriptGroupRow(row: TranscriptGroupRow, { messages, re
       .map((piece) => visibleRefIndexByMessage.get(piece.index))
       .find((value): value is number => typeof value === "number");
     for (const piece of segment.pieces) attached.add(piece.index);
+    const foldStats = perFold ? stats.folds[foldIdx] : stats.whole;
+    foldIdx += 1;
     rendered.push(
       <div
         key={`activity-${userIdx}-${segmentIdx}`}
         ref={refIdx === undefined ? undefined : (el) => { messageRefs.current[refIdx] = el; }}
       >
-        <ProcessDetailsGroup messageCount={segment.stepCount} toolCallCount={segment.toolCallCount} turnStats={turnStats}>
+        <ProcessDetailsGroup messageCount={segment.stepCount} toolCallCount={segment.toolCallCount} turnStats={foldStats}>
           {() => renderActivityPieces(messages, segment.pieces, renderMessage)}
         </ProcessDetailsGroup>
       </div>,
     );
   });
+  if (perFold) rendered.push(<WholeTurnStats key={`whole-${userIdx}`} stats={stats.whole} />);
   return rendered;
 }

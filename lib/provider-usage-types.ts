@@ -23,6 +23,8 @@ export interface ProviderSavedResets {
   clears: string[];
   /** When the soonest one expires (epoch ms). */
   expiresAt?: number;
+  /** When the reset spent next expires (epoch ms); absent when the provider names no date for it. */
+  nextExpiresAt?: number;
   /** Why none can be spent now, in omp's words. */
   reason?: string;
 }

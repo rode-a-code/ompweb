@@ -228,6 +228,7 @@ const SETTING_INDEX: SettingIndexEntry[] = [
   { id: "github-actions-cancel", tab: "system", sectionKey: "settingsConfig.systemUpdates", labelKey: "settingsConfig.githubActionsCancel", descKey: "settingsConfig.githubActionsCancelDesc", fallbackSection: "System", fallbackLabel: "Cancel workflow runs", fallbackDesc: "Choose whether agents may cancel running GitHub Actions workflows." },
   { id: "github-actions-rerun", tab: "system", sectionKey: "settingsConfig.systemUpdates", labelKey: "settingsConfig.githubActionsRerun", descKey: "settingsConfig.githubActionsRerunDesc", fallbackSection: "System", fallbackLabel: "Rerun workflow runs", fallbackDesc: "Choose whether agents may rerun GitHub Actions workflow runs." },
   { id: "omp-auto-update", tab: "system", sectionKey: "settingsConfig.systemUpdates", labelKey: "settingsConfig.ompAutoUpdate", descKey: "settingsConfig.ompAutoUpdateDesc", fallbackSection: "System", fallbackLabel: "Update omp automatically", fallbackDesc: "Install a newer ompweb omp build on every host as soon as one is published. Running sessions keep theirs; new sessions use the new one. Your terminal's omp is not touched." },
+  { id: "auto-use-expiring-resets", tab: "system", sectionKey: "settingsConfig.systemUpdates", labelKey: "settingsConfig.autoUseExpiringResets", descKey: "settingsConfig.autoUseExpiringResetsDesc", fallbackSection: "System", fallbackLabel: "Use saved resets before they expire", fallbackDesc: "A saved limit reset with 2 to 10 minutes left is used automatically instead of expiring, on every account." },
   { id: "upload-retention", tab: "system", sectionKey: "settingsConfig.systemUpdates", labelKey: "settingsConfig.uploadRetention", descKey: "settingsConfig.uploadRetentionDesc", fallbackSection: "System", fallbackLabel: "Delete sent uploads after", fallbackDesc: "Files attached As file are deleted from each session's local://uploads folder on every host, archived sessions included, once they are this old. Never keeps them for ever." },
   { id: "agent-env", tab: "system", sectionKey: "settingsConfig.systemUpdates", labelKey: "settingsConfig.agentEnv", descKey: "settingsConfig.agentEnvDesc", fallbackSection: "System", fallbackLabel: "Agent environment variables", fallbackDesc: "Extra environment variables passed to the omp process, one KEY=VALUE per line. Applied to sessions started after saving.", scope: "UI" },
   { id: "windows-service-autostart", tab: "system", sectionKey: "settingsConfig.windowsServiceTitle", labelKey: "settingsConfig.windowsServiceAutostart", descKey: "settingsConfig.windowsServiceAutostartDesc", fallbackSection: "Windows Background Service & System Tray", fallbackLabel: "Start with Windows", fallbackDesc: "Launch background service quietly in system tray when logging into Windows.", scope: "UI" },
@@ -238,6 +239,7 @@ const SETTING_INDEX: SettingIndexEntry[] = [
   { id: "notifications-input", tab: "notifications", sectionKey: "notifications.title", labelKey: "notifications.typeInput", descKey: "notifications.typeInputDesc", fallbackSection: "Notifications", fallbackLabel: "Waiting for input", fallbackDesc: "The agent asks a question or needs an approval.", scope: "UI" },
   { id: "notifications-error", tab: "notifications", sectionKey: "notifications.title", labelKey: "notifications.typeError", descKey: "notifications.typeErrorDesc", fallbackSection: "Notifications", fallbackLabel: "Run failed", fallbackDesc: "A run stops with an error after retries and fallbacks, or the omp process exits.", scope: "UI" },
   { id: "notifications-modelSwitch", tab: "notifications", sectionKey: "notifications.title", labelKey: "notifications.typeModelSwitch", descKey: "notifications.typeModelSwitchDesc", fallbackSection: "Notifications", fallbackLabel: "Model switched automatically", fallbackDesc: "omp switches models on its own: a fallback after a refusal, rate limit, or usage limit, or a prewalk / plan hand-off.", scope: "UI" },
+  { id: "notifications-resetUsed", tab: "notifications", sectionKey: "notifications.title", labelKey: "notifications.typeResetUsed", descKey: "notifications.typeResetUsedDesc", fallbackSection: "Notifications", fallbackLabel: "Saved reset used", fallbackDesc: "A saved limit reset was used by itself before it expired, or could not be used in time.", scope: "UI" },
   { id: "notifications-when-active", tab: "notifications", sectionKey: "notifications.title", labelKey: "notifications.whenActive", descKey: "notifications.whenActiveDesc", fallbackSection: "Notifications", fallbackLabel: "When I'm using omp-web in another tab", fallbackDesc: "Nothing is shown for the session you are viewing.", scope: "UI" },
 ];
 
@@ -383,7 +385,7 @@ function AgentToolsSetting() {
   );
 }
 
-function UnaskedSetting({ name, searchId }: { name: "agentMessagesUnasked" | "githubWritesUnasked" | "ompAutoUpdate"; searchId: string }) {
+function UnaskedSetting({ name, searchId }: { name: "agentMessagesUnasked" | "githubWritesUnasked" | "ompAutoUpdate" | "autoUseExpiringResets"; searchId: string }) {
   const { t } = useI18n();
   // null until loaded, and after a failed load: showing "off" there could hide writes the server allows.
   const [enabled, setEnabled] = useState<boolean | null>(null);
@@ -834,6 +836,7 @@ const NOTIFICATION_TYPE_LABELS: Record<NotificationType, { label: string; desc: 
   input: { label: "notifications.typeInput", desc: "notifications.typeInputDesc" },
   error: { label: "notifications.typeError", desc: "notifications.typeErrorDesc" },
   modelSwitch: { label: "notifications.typeModelSwitch", desc: "notifications.typeModelSwitchDesc" },
+  resetUsed: { label: "notifications.typeResetUsed", desc: "notifications.typeResetUsedDesc" },
 };
 
 const NOTIFICATION_STATUS_KEYS: Record<Exclude<NotificationSupport, "push" | "no-push">, string> = {
@@ -2202,6 +2205,8 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
                 <UploadRetentionSetting />
 
                 <UnaskedSetting name="ompAutoUpdate" searchId="omp-auto-update" />
+
+                <UnaskedSetting name="autoUseExpiringResets" searchId="auto-use-expiring-resets" />
 
                 <AgentEnvSetting cluster={cluster} />
 

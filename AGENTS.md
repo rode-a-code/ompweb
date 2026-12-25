@@ -115,11 +115,11 @@ app/
   client.tsx          browser entry: renders `LoginForm` on `/login`, else `AppShell` (a path check, no router)
   boot.ts             runs first in client.tsx: installs the sidebar history bridge before AppShell registers popstate listeners
 app/api/
-  sessions/route.ts               GET  list all sessions (+ pinnedSessionIds)
+  sessions/route.ts               GET  list all sessions (+ pinnedSessionIds, workerSessionIds, notWorkerSessionIds)
   sessions/search/route.ts        GET ?q= — NDJSON { scores } batches (titles + transcripts); closing the request stops the scan
   sessions/[id]/route.ts          GET/PATCH/DELETE session; GET ?meta=1 answers the navigation shape (tree + leaf, no transcript), ?includeState=alive the split liveness shape (`running` = a turn in flight, `alive` = the child exists; every other `includeState` value keeps the historical `running` = live-wrapper meaning)
   sessions/[id]/context/route.ts  GET ?leafId= — context for a specific leaf; answers a strong ETag for the exact bytes and 304 on a matching If-None-Match
-  sessions/[id]/route.ts          GET/PATCH ({ name } rename, { pinned, pinBefore? } pin/move)/DELETE session
+  sessions/[id]/route.ts          GET/PATCH ({ name } rename, { pinned, pinBefore? } pin/move, { worker } mark as worker or not one)/DELETE session
   sessions/[id]/context/route.ts  GET ?leafId= — context for a specific leaf
   sessions/[id]/matches/route.ts  GET ?q=&limit= — best `limit` search hits in the active conversation (best match, then newest); Load more asks for a longer prefix
   sessions/[id]/export/route.ts   GET exported HTML for a session
@@ -132,7 +132,7 @@ app/api/
   transport-metrics/route.ts      GET { now } (the SSE clock probe) | POST { samples } → <agent dir>/omp-web/transport-metrics.jsonl
   hosts/resources/route.ts        GET each host's latest `resources` report (`hostResources` in hub.ts; null when older than 60 s, offline, or a daemon that predates it)
   hosts/sessions/route.ts         GET each host's loaded omp sessions with their process tree's memory, the daemon's own and the other omp processes of the host (`hostsLoadedSessions` in hub.ts; a row says `unsupported` for a daemon from before the ops, `offline`, `timeout` or `failed`), plus `serverMemoryBytes`
-  provider-usage/reset/route.ts   POST { provider, credentialId, creditId? } spend one saved limit reset (omp usage reset; for GLM, z.ai's own API in lib/zai-resets.ts) once a live listing still offers that one; 409 `reset_unavailable`/`reset_changed`/`reset_refused`, 502 `reset_unconfirmed` when the outcome is unknown
+  provider-usage/reset/route.ts   POST { provider, credentialId, creditId? } spend one saved limit reset (omp usage reset; for GLM, z.ai's own API in lib/zai-resets.ts) once a live listing still offers that one; 409 `reset_unavailable`/`reset_changed`/`reset_gone`/`reset_refused`, 409 `reset_in_progress` while another attempt on that use is under way (lib/provider-resets.ts), 502 `reset_unconfirmed` when the outcome is unknown
   hosts/sessions/unload/route.ts  POST { hostId, ch } stop an idle session's omp once it exited (its next prompt starts it again); 409 `session_busy` while it runs, holds an edit lease or an answer is pending, 409 `session_adopted` for a terminal's, 501 for a daemon from before the op
   hosts/route.ts                  GET hosts (this machine first) | POST { label } → token once + login command | PATCH { id, label?, allowAgentStart?, shareCredentials? } (`local`: label only, empty resets to "This machine"; `shareCredentials` on `local` is 400) | DELETE ?id= revoke (registry first, then close the link); 503 if hosts.json is unreadable
   hosts/link/route.ts             GET WebSocket upgrade (the `ompweb host` daemon; bearer checked before the upgrade, skipped by the `proxy.ts` gate) | POST 426 for pre-WebSocket daemons
@@ -156,7 +156,7 @@ app/api/
   models-config/route.ts          GET/PUT — read/write ~/.omp/agent/models.yml
   models-config/test/route.ts     POST test a configured model/provider
   omp-settings/route.ts           GET/PUT native config.yml settings (allow-listed)
-  web-settings/route.ts           GET/PUT omp-web's own server settings (auto-resume, agent tools, agent env, browser transport; a transport change is pushed to every open browser)
+  web-settings/route.ts           GET/PUT omp-web's own server settings (auto-resume, agent tools, agent env, browser transport, using saved resets before they expire; a transport change is pushed to every open browser, and turning the resets on looks for one at once)
   mcp/route.ts                    GET/POST/PUT/DELETE project MCP servers; `GET ?sessionId=&attach=1` reads a running session's live MCP status and never starts one (a cluster session on another member)
   plugins/route.ts                GET/POST plugin management (shells out to `omp plugin`); without `cwd`, the user level only (omp runs in the agent directory; a `project` scope POST without `cwd` is 400 `cwd_required`)
   projects/route.ts               GET registered+discovered projects | POST add | DELETE hide
@@ -213,6 +213,8 @@ lib/
     watcher.ts         60 s poller: pending row, then a `prompt` outbox add, then the cursor on acceptance
     tools.ts           the five tools (`GITHUB_TOOL_NAMES`, `GITHUB_REPLAY_SAFE_TOOLS`), run after agent-tools' enabled and rate checks
   provider-accounts.ts distinct omp accounts per provider from `omp usage` reports (Models → provider detail)
+  provider-resets.ts    spending one saved limit reset: the live listing, the time window an automatic attempt checks right before the spend, and omp's failing exit, a refusal only when it is one of omp's own "nothing was spent" messages (anything else is `reset_unconfirmed`). One record per use in `<agent dir>/omp-web/reset-claims/`, taken exclusively: two ompweb servers on one agent dir, or the user's click and the automatic timer, never spend one use twice nor a second credit racing it; a credit with several uses is tried again only once the listing counts fewer
+  expiring-resets.ts   "Use saved resets before they expire" (web setting `autoUseExpiringResets`, off by default): a server timer that looks every minute, reads the usage every 5 min and spends the reset spent next while it has 2 to 10 minutes left (for Codex, which names none, the one that expires first; credits expiring together count as its uses); tries again each minute until it is used or expired, and tells through the `resetUsed` notification
   agent-client.ts      agent commands from the tab: POST /api/agent/[id], or the worker's browser link in the `ws` transport; records each command's `action` sample
   agent-command.ts     `runAgentCommand`: the one command path behind POST /api/agent/[id] and a browser link's `cmd`
   app-worker.ts        browser: the one service-worker registration (`ensureAppWorker`, also used by notification-client.ts), waiting-update state and `applyAppUpdate`, the `beforeinstallprompt` install offer
@@ -254,6 +256,8 @@ lib/
   session-match-listing.ts   server: lists a session's search hits counted per rendered text node (remark parse)
   session-pins.ts      pure pinned-session helpers: parse, pin/unpin, failed-toggle restore, Pinned-group partition (client + tests)
   session-pin-registry.ts  on-disk pinned sessions (~/.omp/agent/omp-web/session-pins.json)
+  session-workers.ts    pure worker-session helpers: the first-message detector, mark parse/set/unset, Workers-row grouping (client + tests)
+  session-worker-registry.ts  on-disk worker marks (~/.omp/agent/omp-web/session-workers.json)
   session-cache.ts     browser: IndexedDB copy of the session list, the workspaces and the newest tip view of recent transcripts (`ompweb-session-cache`; paints a screen before the server answers; cached workspaces only paint: they never prune expansion keys or fix the auto-selected project; Settings toggle `ompweb.sessionCache.enabled`)
   load-timing.ts       shared load-timing schema (enums and numbers only, never a free string) and the `Server-Timing` helper
   load-timing-client.ts  browser: `startSessionLoad()` opens a session record, `markLoad()` marks plus resource timings fill it and the app-load record; a session record ends at `transcript-painted` (after React's commit, not when the data arrives); each is POSTed to `/api/load-timings` a second after it ends
@@ -1112,6 +1116,27 @@ wait for that commit:
   (`omp-web:never-fold-activity`, planner option `neverFold`) plans every turn
   as standalone message rows, so the render window still counts messages and a
   long turn never mounts at once; it overrides "Hide tool activity while working".
+- **Process details rows of a finished turn each show their own duration and
+  token totals** (`summarizeTurnFolds`, `lib/turn-stats.ts`: from the previous
+  timestamped message of the turn to the last message the fold owns; a message
+  split over several segments counts once, and reply text alone belongs to no
+  fold). A turn with several folds adds one "Whole turn: …" line at its end; a
+  single fold carries the turn whole. Between folds, a reply whose model an
+  earlier reply of the turn already named shows no model label (`hideModelLabel`)
+  and keeps its Copy / Read / Fork bar for hover, keyboard focus or a tap
+  (`revealActions`, `.message-assistant-footer` in `app/globals.css`); only the
+  turn's last reply shows it for good. A running turn stays flat, as before.
+- **Attached images and files lie over the transcript, not between it and the
+  composer**: `ChatInput` renders its chips into the layer `ChatWindow` lends
+  (`attachmentLayer`, `useAttachmentOverlay` in
+  `components/ChatWindow-attachment-overlay.tsx`), a transparent strip over the
+  transcript's bottom edge that takes no pointer (the gaps reach the
+  transcript, each chip its own). The transcript keeps room for the strip
+  (`transcriptMinHeight` plus a spacer above the end sentinel), the
+  jump-to-bottom button moves up with it, and a reader at the bottom stays
+  there while it appears, changes or goes. Whatever sits between the transcript
+  and the input (Tasks / Subagents cards, an attached question, the goal bar)
+  is never covered: the strip never leaves the transcript box.
 - `tool_execution_update` is coalesced per tool call at display rate in
   `lib/message-update-coalescer.ts` (chatty commands emit ~10-100+ frames/s),
   like `message_update` (which carries omp deltas, see "Streaming message
@@ -1832,6 +1857,31 @@ during the wait.
   write then refetches the list without `If-None-Match`, so the server's pins
   win if another device changed the same pin meanwhile.
 
+### Worker sessions (`lib/session-workers.ts`, `lib/session-worker-registry.ts`)
+- Worker sessions (own top-level omp sessions that an orchestrator such as Orca
+  starts for each subagent) leave the sidebar's lists and sit in one collapsed
+  **Workers (N)** row: in the Sessions view after Pinned, in the Workspaces view
+  under each workspace's own sessions (open state in `localStorage`
+  `omp-web:workers-open`). The row opens itself while the open session is a worker
+  and steps aside under a search or the running filter, so workers are then
+  listed like any session. Pinned workers stay in Pinned; a worker waiting for
+  input stays listed. A running, waiting or unread worker marks the closed row
+  (running: `data-running`, like a workspace header; otherwise the unread dot).
+- A session is a worker when its mark says so, otherwise when its first message
+  looks like an orchestrator's order (`looksLikeWorkerOrder`: Orca's dispatch
+  prompt, or an instruction that opens like a hand-written order and carries an
+  order file under `tmp/orca/`, a report the coordinator reads back, or work
+  another agent wrote). The detector sees only the capped `firstMessage` of the
+  list and runs in the browser, so a server from before the marks (no
+  `workerSessionIds`) folds them too.
+- Marks live in `~/.omp/agent/omp-web/session-workers.json`
+  (`{ version: 1, workers, notWorkers }`, written like the pin file) and travel
+  with `GET /api/sessions` as `workerSessionIds` / `notWorkerSessionIds` (marks
+  of listed sessions only). `PATCH /api/sessions/[id] { worker: true | false }`
+  sets the mark (the session need not exist); `DELETE` and archive drop the
+  marks of the session. The row menu offers Mark as worker (W) / Not a worker,
+  optimistic like a pin write (`writeSessionWorkerMark`).
+
 ### Clone a repository as a new workspace (`/api/projects/clone`)
 - The Add-workspace `DirectoryPicker` takes an optional Git URL; "Clone here"
   clones into `<selected dir>/<repo name>`, then registers that directory
@@ -2237,6 +2287,11 @@ during the wait.
   tab's notification client id), opened by `useNotifications` in `AppShell`,
   so a tab stays reachable on every view, Settings included. A tab on
   Settings is visible, so it also counts as active.
+- `resetUsed` is the one type that belongs to no session: ompweb spent a
+  saved limit reset by itself because it was about to expire, or could not
+  (lib/expiring-resets.ts). `sessionId` is empty (history id `:resetUsed`,
+  it opens nothing) and the text comes from `event.reset`, rendered in the
+  viewer's language like every other notification.
 - Prefs and push subscriptions are per device, in `localStorage` and mirrored to
   the SQLite notification store in omp-web's data dir
   (`lib/notification-store.ts`, server-only; mode 0600 because it also holds
@@ -2263,7 +2318,7 @@ during the wait.
 - **Install and update flow.** The first worker that caches (no `ompweb-shell-*` cache exists: a fresh profile or an upgrade from the old push-only worker) calls `skipWaiting()` at install. A later version waits; `lib/app-worker.ts` offers it as the "A new version is ready" toast (`components/AppWorker.tsx`), and the user's **Reload** click sends `SKIP_WAITING`, then reloads once on `controllerchange`. `activate` only claims clients. Earlier versions' caches are deleted once the new version has stored its own shell (`storeShell`), so an update that activates offline still has a shell. There is exactly one registration path (`ensureAppWorker`; `lib/notification-client.ts` and `lib/event-stream.ts` go through it). `/sw.js` stays exempt from the password gate (`proxy.ts`) and `/api/manifest` stays gated.
 - **Session cache.** `lib/session-cache.ts` keeps only the session list (rows and pins, **never running state**) and, per `<hostId>:<sessionId>`, the tip view `useAgentSession` already holds: 12 sessions / 32 MiB LRU (the LRU index is updated in the same IndexedDB transaction as the entry), 4 MiB per entry. Reads and clears are bounded (`READ_TIMEOUT_MS`, `CLEAR_TIMEOUT_MS`) so a stuck IndexedDB never blocks a screen; transcripts are written through `scheduleCachedContext` (debounced `CONTEXT_WRITE_DELAY_MS`, flushed on idle) after each successful load and history commit, never on a streaming timer. The cache paints a screen before the server answers and never takes part in correctness: the sidebar replaces cached rows wholesale with the first live list (never sends a cached `If-None-Match`; a `?session=` link waits for the live list before it is called missing); `useAgentSession` fills its display state from the cache directly (not `catchUp.seed` or the `history` callback, which clear outbox entries) with `cacheState: "cached"`. A cached view is **display-only**: `loadContext`, edit, fork and model changes return early while `cachedViewRef` is set, and the branch navigator gets an empty tree until `cacheState` is `"live"`. If the first live load fails, or has not answered within `CACHED_LOAD_TIMEOUT_MS` (15 s, aborted through an `AbortController`), the view stays read-only as `"stale"` (Retry, and an `online` listener); a 404 drops the entry and reports `onSessionGone(id)` (ChatWindow → AppShell). `ChatWindow` holds the composer (`submissionBlocked`) while `cacheState !== "live"`. A `password_required` 401 from the list or a context load runs `clearSessionCache()` then navigates to `loginUrl()` (`/login?next=/?session=…` when on the app root; `LoginForm` only follows a `next` back into `/`; there is no logout). The data is unencrypted, on the device; Settings has the toggle and Clear. SessionTabs and CommandPalette read the sidebar's `lib/session-list-store.ts`; the sidebar is the only fetcher of `/api/sessions`.
 - **Last-opened restore.** Only the installed app (`display-mode: standalone`) remembers a session: `AppShell` stores `{ id, hostId }` in `ompweb.lastOpenedSession` when a session is selected there (`rememberLastOpenedSession` is a no-op in a browser tab, so tabs never choose where the app starts). At boot, in standalone and without `?session=` or `cwd`, `restoreLastOpenedSession` writes the same `?session=&host=` params a session link carries (`history.replaceState`) before the URL is read. It is forgotten only on proof the session is gone: `onInitialRestoreDone({ live })` forgets it only for the server's live list (cached rows or an unreachable server prove nothing), and `onSessionGone` (a 404 on a session restored from cached rows) forgets it and shows the not-found placeholder.
-- **Phone keyboard (`hooks/useSoftKeyboardOpen.ts`).** One hook decides "keyboard open" (touch primary pointer, phone width, a focused text field and a visual viewport shortened by 120 px or more, or overlaid; a hardware keyboard never counts) and publishes `--composer-textarea-max` on `<html>` while open. `ChatWindow` uses it with `useIsMobile` (≤640 px) to drop the minimize chevron and the Tasks/Subagents cards, and to keep the cache banner to one line; `ComposerPanels` does not mount finished Tasks / idle Subagents cards on phones; the transcript keeps a `min(160px, 30dvh)` floor (`transcriptMinHeight`; none while an extension request is attached). Only `ExtensionDialog` releases focus when the keyboard collapses (`useSoftKeyboardCollapse`). The session tab strip is not rendered at ≤640 px (`AppShell`). Tests share `tests/mobile-viewport.mjs`.
+- **Phone keyboard (`hooks/useSoftKeyboardOpen.ts`).** One hook decides "keyboard open" (touch primary pointer, phone width, a focused text field and a visual viewport shortened by 120 px or more, or overlaid; a hardware keyboard never counts) and publishes `--composer-textarea-max` on `<html>` while open. `ChatWindow` uses it with `useIsMobile` (≤640 px) to drop the minimize chevron and the Tasks/Subagents cards, and to keep the cache banner to one line; `ComposerPanels` does not mount finished Tasks / idle Subagents cards on phones; the transcript keeps a `min(160px, 30dvh)` floor (`transcriptMinHeight`; none while an extension request is attached; the attachment chips over the transcript's bottom edge always fit, plus a line). Only `ExtensionDialog` releases focus when the keyboard collapses (`useSoftKeyboardCollapse`). The session tab strip is not rendered at ≤640 px (`AppShell`). Tests share `tests/mobile-viewport.mjs`.
 
 ## Git history and PR landing rules
 

@@ -17,6 +17,7 @@ import { isLinkUp } from "@/lib/hosts/host";
 import { useHostRows } from "@/hooks/useHostRows";
 import { HOST_STATUS_COLOR, hostName, hostStatusText } from "./host-status";
 import { partitionPinnedSessions, pinBeforeForDrop, restoreSessionPin, withSessionPinned, withSessionPinPlaced } from "@/lib/session-pins";
+import { NO_WORKER_MARKS, partitionWorkerSessions, restoreSessionWorkerMark, sessionWorkerMarksEqual, workerSessionIds, withSessionWorkerMarked, type SessionWorkerMark, type SessionWorkerMarks } from "@/lib/session-workers";
 import { comparableProjectPath } from "@/lib/comparable-path";
 import type { WorktreeCleanup } from "@/lib/workspace-types";
 import { initialSessionMatches } from "@/lib/initial-navigation";
@@ -50,6 +51,7 @@ import {
   loadProjectSortMode,
   loadSidebarView,
   loadUnreadSessionIds,
+  loadWorkersOpen,
   normalizeProjectKey,
   projectLabel,
   saveExpandedProjects,
@@ -57,6 +59,7 @@ import {
   saveProjectSortMode,
   saveSidebarView,
   saveUnreadSessionIds,
+  saveWorkersOpen,
   type LivePlace,
   type SidebarView,
   type WorktreeContext,
@@ -65,7 +68,7 @@ import {
   hostsCameOnline,
 } from "./SessionSidebar-helpers";
 import { OmpWebTitle, SIDEBAR_BUTTON_TRANSITION, SidebarIconButton, SidebarPortalMenu } from "./SessionSidebar-chrome";
-import { HostGroup, isSessionDrag, PinnedSessionsGroup, ProjectRow, RecentSessionsList, SubagentRowsContext, type HostNodeLabel, type SubagentRowsProps } from "./SessionSidebar-rows";
+import { HostGroup, isSessionDrag, PinnedSessionsGroup, ProjectRow, RecentSessionsList, SubagentRowsContext, WorkersGroup, type HostNodeLabel, type SubagentRowsProps } from "./SessionSidebar-rows";
 
 /** Deadline for one /api/sessions fetch. A wedged-but-listening server never
  * answers; without this the initial spinner would pend forever. */
@@ -174,6 +177,15 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   const commitPinnedSessionIds = useCallback((next: readonly string[]) => {
     pinnedSessionIdsRef.current = next;
     setPinnedSessionIds(next);
+  }, []);
+  // Worker marks (server-side like pins): which sessions the user marked as
+  // workers or as not ones, on top of the detection from the first message.
+  // Committed the same way, so an optimistic mark reads the current set.
+  const [workerMarks, setWorkerMarks] = useState<SessionWorkerMarks>(NO_WORKER_MARKS);
+  const workerMarksRef = useRef<SessionWorkerMarks>(NO_WORKER_MARKS);
+  const commitWorkerMarks = useCallback((next: SessionWorkerMarks) => {
+    workerMarksRef.current = next;
+    setWorkerMarks(next);
   }, []);
   const [loading, setLoading] = useState(true);
   // True while the rows on screen are this browser's cached copy and the first
@@ -299,6 +311,8 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   };
   const [pinnedCollapsed, setPinnedCollapsed] = useState(false);
   useEffect(() => setPinnedCollapsed(loadPinnedSessionsCollapsed()), []);
+  const [workersOpen, setWorkersOpen] = useState(false);
+  useEffect(() => setWorkersOpen(loadWorkersOpen()), []);
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const sortButtonRef = useRef<HTMLButtonElement>(null);
   const closeSortMenu = useCallback(() => setSortMenuOpen(false), []);
@@ -352,7 +366,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       }
       if (res.status === 401 && await handlePasswordRequired(res)) return;
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json() as { sessions: SessionInfo[]; runningSessionIds?: string[]; runningSessions?: RunningRpcSession[]; pinnedSessionIds?: string[] };
+      const data = await res.json() as { sessions: SessionInfo[]; runningSessionIds?: string[]; runningSessions?: RunningRpcSession[]; pinnedSessionIds?: string[]; workerSessionIds?: string[]; notWorkerSessionIds?: string[] };
       controller.signal.throwIfAborted();
       // A truncated body must not leave a validator for rows we never received.
       sessionsEtagRef.current = res.headers.get("ETag");
@@ -371,6 +385,8 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       const pins = data.pinnedSessionIds ?? [];
       const currentPins = pinnedSessionIdsRef.current;
       if (currentPins.length !== pins.length || currentPins.some((id, index) => id !== pins[index])) commitPinnedSessionIds(pins);
+      const marks: SessionWorkerMarks = { workers: data.workerSessionIds ?? [], notWorkers: data.notWorkerSessionIds ?? [] };
+      if (!sessionWorkerMarksEqual(workerMarksRef.current, marks)) commitWorkerMarks(marks);
       if (data.runningSessions) {
         for (const rs of data.runningSessions) {
           if (rs.id && rs.cwd) knownRunningPlacesRef.current.set(rs.id, rs);
@@ -417,7 +433,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
         if (refreshQueuedRef.current) void loadSessions(false, true);
       }
     }
-  }, [t, commitPinnedSessionIds]);
+  }, [t, commitPinnedSessionIds, commitWorkerMarks]);
 
   useEffect(() => () => {
     sessionsAbortRef.current?.abort();
@@ -1040,6 +1056,27 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     () => (filtersActive ? { pinned: NO_SESSIONS, rest: visibleSessions } : partitionPinnedSessions(visibleSessions, pinnedSessionIds)),
     [filtersActive, visibleSessions, pinnedSessionIds],
   );
+  // Worker sessions (an orchestrator's: marked, or recognised by their first
+  // message) leave the list for a Workers row. While a filter is active they
+  // stay in place, so a search finds them. One waiting for the user's answer
+  // stays listed; the open one is never hidden because its row opens.
+  const workerIds = useMemo(() => workerSessionIds(visibleSessions, workerMarks), [visibleSessions, workerMarks]);
+  const { workers: workerSessions, rest: listedSessions } = useMemo(
+    () => (filtersActive ? { workers: NO_SESSIONS, rest: workspaceSessions } : partitionWorkerSessions(workspaceSessions, workerIds, awaitingInputIds)),
+    [filtersActive, workspaceSessions, workerIds, awaitingInputIds],
+  );
+  // Selecting a worker session opens the row once (the open session is never
+  // hidden); from then on the toggle decides, also while that session stays open.
+  const openedForWorkerRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (selectedSessionId === null || !workerIds.has(selectedSessionId)) {
+      openedForWorkerRef.current = null;
+      return;
+    }
+    if (openedForWorkerRef.current === selectedSessionId) return;
+    openedForWorkerRef.current = selectedSessionId;
+    setWorkersOpen(true);
+  }, [selectedSessionId, workerIds]);
   // The Pinned group sits above the host groups, so with a remote host linked
   // each pinned row names the host its session lives on (and dims while that
   // host cannot be used), like a cluster member's project row.
@@ -1055,8 +1092,13 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     return nodes;
   }, [showHostGroups, pinnedSessions, hosts, hostUnavailableReason, t]);
   const sessionsByProject = useMemo(
-    () => groupSessionsByProject(sortedProjects, workspaceSessions),
-    [sortedProjects, workspaceSessions],
+    () => groupSessionsByProject(sortedProjects, listedSessions),
+    [sortedProjects, listedSessions],
+  );
+  // Each workspace's Workers row holds its own; the workspace's activity still counts them.
+  const workersByProject = useMemo(
+    () => groupSessionsByProject(sortedProjects, workerSessions),
+    [sortedProjects, workerSessions],
   );
   const projectActivity = useMemo(
     () => projectActivityCounts(workspaceSessions, runningSessionIds, unreadSessionIds, exitedSessions.keys()),
@@ -1164,6 +1206,11 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     return visibleProjectEntries.flatMap(({ sessions }) => sessions)
       .sort((a, b) => (scoreOf.get(b.id) ?? 0) - (scoreOf.get(a.id) ?? 0) || Date.parse(b.modified) - Date.parse(a.modified));
   }, [view, visibleProjectEntries]);
+  // Its Workers row lists them last run first.
+  const recentWorkers = useMemo(
+    () => (view === "sessions" ? [...workerSessions].sort((a, b) => Date.parse(b.modified) - Date.parse(a.modified)) : NO_SESSIONS),
+    [view, workerSessions],
+  );
   // Its rows, pinned ones too, name their workspace, and with a remote host linked the host as well.
   const recentSessionNodes = useMemo(() => {
     const nodes = new Map<string, HostNodeLabel>();
@@ -1512,6 +1559,42 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       return !collapsed;
     });
   }, []);
+
+  /** Write one worker mark: the list shows it at once and reverts if the
+   *  server refuses. */
+  const writeSessionWorkerMark = useCallback(async (sessionId: string, mark: SessionWorkerMark) => {
+    const before = workerMarksRef.current;
+    commitWorkerMarks(withSessionWorkerMarked(before, sessionId, mark));
+    try {
+      const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ worker: mark === "worker" }),
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    } catch {
+      // Undo this mark at once (keeping any other made meanwhile), then let the
+      // server decide: the list is read again without its ETag, like a pin.
+      commitWorkerMarks(restoreSessionWorkerMark(workerMarksRef.current, before, sessionId));
+      toast.error(t("sessionSidebar.workerMarkFailed"));
+      sessionsEtagRef.current = null;
+      void loadSessions();
+      return;
+    }
+    void loadSessions();
+  }, [commitWorkerMarks, loadSessions, t]);
+
+  /** Mark a session as a worker (it leaves the list for the Workers row) or as not one. */
+  const handleToggleWorker = useCallback((session: SessionInfo, worker: boolean) => {
+    void writeSessionWorkerMark(session.id, worker ? "worker" : "not-worker");
+  }, [writeSessionWorkerMark]);
+
+  /** Fold or unfold every Workers row; what is open now is what closes. */
+  const toggleWorkersOpen = useCallback(() => {
+    const next = !workersOpen;
+    setWorkersOpen(next);
+    saveWorkersOpen(next);
+  }, [workersOpen]);
 
   // The menu closes itself on a menu item click and returns focus to the trigger.
   const chooseProjectSortMode = useCallback((mode: ProjectSortMode) => {
@@ -2154,6 +2237,32 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
               parentSessionIds={parentSessionIds}
               onDropSession={handleDropSession}
               hostNodes={view === "sessions" ? recentSessionNodes : pinnedHostNodes}
+              workerIds={workerIds}
+              onToggleWorker={handleToggleWorker}
+            />
+          )}
+
+          {view === "sessions" && !showSkeleton && recentWorkers.length > 0 && (
+            <WorkersGroup
+              sessions={recentWorkers}
+              open={workersOpen}
+              onToggleOpen={toggleWorkersOpen}
+              selectedSessionId={selectedSessionId}
+              runningSessionIds={runningSessionIds}
+              awaitingInputIds={awaitingInputIds}
+              unreadSessionIds={unreadSessionIds}
+              exitedSessions={exitedSessions}
+              relativeTimeNow={relativeTimeNow}
+              onSelectSession={handleSelectSessionFromList}
+              onRenamed={loadSessions}
+              onSessionDeleted={handleSessionDeleted}
+              pinnedSessionIds={pinnedSessionSet}
+              onToggleSessionPin={handleToggleSessionPin}
+              parentSessionIds={parentSessionIds}
+              sessionDragEnabled={!filtersActive}
+              hostNodes={recentSessionNodes}
+              workerIds={workerIds}
+              onToggleWorker={handleToggleWorker}
             />
           )}
 
@@ -2176,6 +2285,8 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
               parentSessionIds={parentSessionIds}
               sessionDragEnabled={!filtersActive}
               hostNodes={recentSessionNodes}
+              workerIds={workerIds}
+              onToggleWorker={handleToggleWorker}
             />
           )}
 
@@ -2231,6 +2342,11 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
                   onToggleSessionPin={handleToggleSessionPin}
                   parentSessionIds={parentSessionIds}
                   sessionDragEnabled={!filtersActive}
+                  workers={workersByProject.get(projectKey) ?? NO_SESSIONS}
+                  workersOpen={workersOpen}
+                  onToggleWorkersOpen={toggleWorkersOpen}
+                  workerIds={workerIds}
+                  onToggleWorker={handleToggleWorker}
                 />
               );
             });

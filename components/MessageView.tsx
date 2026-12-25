@@ -21,6 +21,7 @@ import { TaskResultPanel } from "./MessageView-task-panel";
 import { HubResultPanel } from "./MessageView-hub-panel";
 import { OriginMessageView } from "./OriginMessageView";
 import { SessionLink } from "./SessionLink";
+import { AT_BOTTOM_PX } from "@/lib/chat-lazy-load";
 import { resolveSessionRef } from "@/lib/session-names";
 import type { SessionOriginRef } from "@/lib/message-origin";
 import { isMessageOverflowing } from "@/lib/message-overflow";
@@ -163,6 +164,36 @@ function loadThinkingContent(sessionId: string, entryId: string, blockIndex: num
   return request;
 }
 
+// A tap on a comment's own controls (or on its action bar) does a control's job; it must never also toggle the
+// bar. `[tabindex='0']` covers the custom click rows (tool calls, notices) that carry no native role.
+const CONTROL_TARGETS = [
+  "a[href]", "button", "input", "select", "textarea", "option", "summary", "details", "label", "audio", "video",
+  "[contenteditable='true']", "[tabindex='0']", ".message-assistant-footer",
+].join(", ");
+const CONTROL_ROLES: Record<string, true> = {
+  button: true, link: true, checkbox: true, radio: true, switch: true, tab: true, menuitem: true,
+  menuitemcheckbox: true, menuitemradio: true, option: true, textbox: true, searchbox: true, combobox: true,
+  listbox: true, slider: true, spinbutton: true, treeitem: true,
+};
+
+/** True when a tap at `target` belongs to a control inside `message` (or to its action bar): such a tap never
+ *  toggles the bar. */
+export function isControlTap(target: EventTarget | null, message: Element): boolean {
+  if (!(target instanceof Element)) return false;
+  for (let el: Element | null = target; el !== null && el !== message; el = el.parentElement) {
+    if (el.matches(CONTROL_TARGETS)) return true;
+    const role = el.getAttribute("role");
+    if (role !== null && CONTROL_ROLES[role] === true) return true;
+  }
+  return false;
+}
+
+/** A non-collapsed text selection anywhere: a tap that clears one is not a request for the bar. */
+function hasTextSelection(): boolean {
+  const selection = window.getSelection();
+  return selection !== null && !selection.isCollapsed && selection.rangeCount > 0;
+}
+
 interface Props {
   message: AgentMessage;
   isStreaming?: boolean;
@@ -185,6 +216,10 @@ interface Props {
   editDisabled?: boolean;
   showTimestamp?: boolean;
   prevTimestamp?: number;
+  /** An earlier reply of the same turn already named this model: this one shows no model label. */
+  hideModelLabel?: boolean;
+  /** Not its turn's last reply: the action bar waits for hover, keyboard focus or a tap instead of staying on show. */
+  revealActions?: boolean;
   sessionId?: string;
   toolCallsDefaultCollapsed?: boolean;
   /** Open thinking blocks on mount ("Expand thinking blocks by default" in Settings). */
@@ -259,6 +294,8 @@ export function areMessageViewPropsEqual(prev: Props, next: Props): boolean {
     && Object.is(prev.editDisabled, next.editDisabled)
     && Object.is(prev.showTimestamp, next.showTimestamp)
     && Object.is(prev.prevTimestamp, next.prevTimestamp)
+    && Object.is(prev.hideModelLabel, next.hideModelLabel)
+    && Object.is(prev.revealActions, next.revealActions)
     && Object.is(prev.sessionId, next.sessionId)
     && Object.is(prev.toolCallsDefaultCollapsed, next.toolCallsDefaultCollapsed)
     && Object.is(prev.expandThinkingByDefault, next.expandThinkingByDefault)
@@ -267,7 +304,7 @@ export function areMessageViewPropsEqual(prev: Props, next: Props): boolean {
     && (!prev.isStreaming || Object.is(prev.liveTokensPerSecond, next.liveTokensPerSecond));
 }
 
-export const MessageView = memo(function MessageView({ message, isStreaming, toolResults, modelNames, cwd, onOpenFile, entryId, forkEntryId, forkEditsPrompt, forkClonesSession, onFork, forking, forkDisabled, onEdit, editing, editDisabled, showTimestamp, prevTimestamp, sessionId, toolCallsDefaultCollapsed = true, expandThinkingByDefault = false, hideThinking = false, sourceBlockIndices, liveTokensPerSecond }: Props) {
+export const MessageView = memo(function MessageView({ message, isStreaming, toolResults, modelNames, cwd, onOpenFile, entryId, forkEntryId, forkEditsPrompt, forkClonesSession, onFork, forking, forkDisabled, onEdit, editing, editDisabled, showTimestamp, prevTimestamp, hideModelLabel, revealActions, sessionId, toolCallsDefaultCollapsed = true, expandThinkingByDefault = false, hideThinking = false, sourceBlockIndices, liveTokensPerSecond }: Props) {
   if (message.role === "user") {
     const user = message as UserMessage;
     if (user.origin) return <OriginMessageView message={user} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} entryId={entryId} onFork={onFork} forking={forking} forkDisabled={forkDisabled} onEdit={onEdit} editing={editing} editDisabled={editDisabled} />;
@@ -275,7 +312,7 @@ export const MessageView = memo(function MessageView({ message, isStreaming, too
     return <UserMessageView message={user} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} entryId={entryId} onFork={onFork} forking={forking} forkDisabled={forkDisabled} onEdit={onEdit} editing={editing} editDisabled={editDisabled} />;
   }
   if (message.role === "assistant") {
-    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} forkEntryId={forkEntryId} forkEditsPrompt={forkEditsPrompt} forkClonesSession={forkClonesSession} onFork={onFork} forking={forking} forkDisabled={forkDisabled} toolCallsDefaultCollapsed={toolCallsDefaultCollapsed} expandThinkingByDefault={expandThinkingByDefault} hideThinking={hideThinking} sourceBlockIndices={sourceBlockIndices} liveTokensPerSecond={liveTokensPerSecond} />;
+    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} hideModelLabel={hideModelLabel} revealActions={revealActions} sessionId={sessionId} entryId={entryId} forkEntryId={forkEntryId} forkEditsPrompt={forkEditsPrompt} forkClonesSession={forkClonesSession} onFork={onFork} forking={forking} forkDisabled={forkDisabled} toolCallsDefaultCollapsed={toolCallsDefaultCollapsed} expandThinkingByDefault={expandThinkingByDefault} hideThinking={hideThinking} sourceBlockIndices={sourceBlockIndices} liveTokensPerSecond={liveTokensPerSecond} />;
   }
   if (message.role === "toolResult") {
     // Rendered inline under its toolCall — skip standalone rendering if paired
@@ -727,6 +764,8 @@ function AssistantMessageView({
   onOpenFile,
   showTimestamp,
   prevTimestamp,
+  hideModelLabel = false,
+  revealActions = false,
   sessionId,
   entryId,
   forkEntryId,
@@ -749,6 +788,10 @@ function AssistantMessageView({
   onOpenFile?: (filePath: string) => void;
   showTimestamp?: boolean;
   prevTimestamp?: number;
+  /** An earlier reply of the same turn already named this model: this one shows no model label. */
+  hideModelLabel?: boolean;
+  /** Not its turn's last reply: the action bar waits for hover, keyboard focus or a tap instead of staying on show. */
+  revealActions?: boolean;
   sessionId?: string;
   entryId?: string;
   /** User entry omp's `branch` command accepts for this reply (see lib/chat-fork.ts). */
@@ -776,6 +819,19 @@ function AssistantMessageView({
   const isThisSpeaking = ttsSpeaking && ttsSpeakingId === messageSpeechId;
   const time = showTimestamp ? formatTime(message.timestamp, locale) : null;
   const bodyRef = useRef<HTMLDivElement>(null);
+  // A tap opens the waiting action bar where there is no hover to (touch). Only a tap on the comment's own text
+  // does: controls (links, buttons, form fields, disclosure rows) do their own job, a press on the bar leaves it,
+  // and a tap that dismisses or ends a text selection is not a request for it.
+  const [actionsOpen, setActionsOpen] = useState(false);
+  // What the selection looked like when the press began: clearing it is that tap's first effect, before `click`.
+  const selectionBeforePressRef = useRef(false);
+  // The transcript scroller to re-pin after the bar toggles; set only when the reader was at the bottom.
+  const rePinRef = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const scroller = rePinRef.current;
+    rePinRef.current = null;
+    if (scroller !== null) scroller.scrollTop = scroller.scrollHeight;
+  }, [actionsOpen]);
   const texts = (message.content ?? []).filter((block): block is TextContent => block.type === "text").map((block) => block.text);
   const canFork = !!forkEntryId && !!onFork;
   const blockItems = (message.content ?? [])
@@ -870,6 +926,22 @@ function AssistantMessageView({
     <div
       className="chat-message"
       data-live={isStreaming ? "true" : undefined}
+      data-actions={revealActions ? (actionsOpen ? "open" : "demand") : undefined}
+      onPointerDown={revealActions ? () => { selectionBeforePressRef.current = hasTextSelection(); } : undefined}
+      onClick={revealActions ? (event) => {
+        if (!window.matchMedia("(hover: none), (pointer: coarse)").matches) return;
+        if (isControlTap(event.target, event.currentTarget)) return;
+        const selectedBefore = selectionBeforePressRef.current;
+        selectionBeforePressRef.current = false;
+        if (selectedBefore || hasTextSelection()) return;
+        // The bar's height joins the transcript's content: a reader at the bottom stays at the bottom, and one who
+        // scrolled up does not jump.
+        const scroller = event.currentTarget.closest<HTMLElement>('[data-selection-scope="chat"]');
+        rePinRef.current = scroller !== null && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - AT_BOTTOM_PX
+          ? scroller
+          : null;
+        setActionsOpen((open) => !open);
+      } : undefined}
       style={{ marginBottom: 6 }}
     >
       {/* Model label */}
@@ -879,7 +951,7 @@ function AssistantMessageView({
           fontSize: 11,
           color: "var(--text-dim)",
           marginBottom: 4,
-          display: hideHeader ? "none" : "flex",
+          display: hideHeader || hideModelLabel ? "none" : "flex",
           alignItems: "center",
           gap: 6,
         }}
@@ -988,7 +1060,7 @@ function AssistantMessageView({
       </div>
 
       {!isStreaming && (texts.some((text) => text.trim()) || time || canFork || (ttsSupported && speakableText.trim().length > 0)) && (
-        <div className="message-assistant-footer" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 6, marginTop: 3 }}>
+        <div className="message-assistant-footer">
           <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 3 }}>
             <MessageCopyActions texts={texts} bodyRef={bodyRef} />
             {ttsSupported && speakableText.trim().length > 0 && (

@@ -197,6 +197,24 @@ test("expanded cards keep the desktop cap on a desktop", () => {
   assert.equal(agentBody.style.maxHeight, "min(30vh, 240px)");
 });
 
+// ---- the cards' width -----------------------------------------------------------
+
+test("a long live status ellipsizes inside its card instead of pushing the count and the minimize button off a phone", () => {
+  phone();
+  const status = "Running tools: bash, bash, bash, read, edit, grep, grep, grep and then some more tools with long names";
+  const view = renderPanels({ todoPhases: plan(3, 13), liveStatus: status, onMinimize() {}, onShowGoal() {} });
+  const wrapper = view.container.firstElementChild;
+  // The track may shrink to nothing: an automatic one grows to the nowrap status and widens the card past the
+  // phone, where the transcript box would scroll sideways.
+  assert.equal(wrapper.style.gridTemplateColumns, "minmax(0, 1fr)");
+  const live = screen.getByRole("status");
+  assert.equal(live.textContent, status);
+  assert.equal(live.style.textOverflow, "ellipsis");
+  assert.equal(live.style.whiteSpace, "nowrap");
+  assert.ok(wrapper.contains(screen.getByRole("button", { name: "Minimize input" })), "the minimize button stays beside the card");
+  assert.ok(wrapper.contains(screen.getByText("3/13 complete")), "and the count inside it");
+});
+
 // ---- the transcript floor ------------------------------------------------------
 
 test("a phone keeps a transcript floor; a desktop sets none", () => {
@@ -209,4 +227,14 @@ test("the floor gives way while an extension request is attached to the composer
   // Cancel / Submit footer below the fold (#236).
   assert.equal(transcriptMinHeight(true, true), 0);
   assert.equal(transcriptMinHeight(false, true), 0);
+});
+
+test("the transcript is never shorter than the attachment chips laid over it plus a line", () => {
+  // One row of chips (62 px) on a phone: the usual floor is taller, so nothing changes.
+  assert.equal(transcriptMinHeight(true, false, 62), "max(min(160px, 30dvh), 86px)");
+  // Two rows (98 px) with the keyboard up outgrow the floor: the box grows, or its clip would cut the top chips.
+  assert.equal(transcriptMinHeight(true, false, 98), "max(min(160px, 30dvh), 122px)");
+  // A desktop sets no floor of its own, and an attached question drops the phone's; the chips still have to fit.
+  assert.equal(transcriptMinHeight(false, false, 98), "122px");
+  assert.equal(transcriptMinHeight(true, true, 98), "122px");
 });

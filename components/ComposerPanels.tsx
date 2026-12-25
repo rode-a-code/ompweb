@@ -374,15 +374,24 @@ export function useComposerCardVisibility(todoPhases: TodoPhase[], subagents: Su
 // never push the composer itself out of a short window.
 const MOBILE_TRANSCRIPT_FLOOR = "min(160px, 30dvh)";
 
+// A line of transcript above the attachment chips laid over the box's bottom edge.
+const ATTACHMENT_LINE_ROOM = 24;
+
 /**
  * `min-height` of the transcript above the composer. Desktop sets none. A
  * phone keeps a floor so a tall composer or card stack cannot squeeze the
  * transcript away, except while an extension request is attached to the
  * composer: that panel (an agent's question, #236) scrolls inside the same box
  * and its Cancel / Submit footer must stay reachable, so it gets the room.
+ * The attachment chips over the box's bottom edge (their `overlayHeight`, 0
+ * for none) are laid over it, not in it: the box is never shorter than they
+ * are plus a line, or its clip would cut the top chips away.
  */
-export function transcriptMinHeight(isMobile: boolean, requestAttached: boolean): string | number {
-  return isMobile && !requestAttached ? MOBILE_TRANSCRIPT_FLOOR : 0;
+export function transcriptMinHeight(isMobile: boolean, requestAttached: boolean, overlayHeight = 0): string | number {
+  const chips = overlayHeight > 0 ? `${overlayHeight + ATTACHMENT_LINE_ROOM}px` : null;
+  if (chips === null) return isMobile && !requestAttached ? MOBILE_TRANSCRIPT_FLOOR : 0;
+  if (!isMobile || requestAttached) return chips;
+  return `max(${MOBILE_TRANSCRIPT_FLOOR}, ${chips})`;
 }
 
 /** Session panels attached to the composer: the active side question (`/btw`),
@@ -436,7 +445,9 @@ export function ComposerPanels({ todoPhases, subagents, onSelectSubagent, btw = 
     </div>
   );
   return (
-    <div style={{ display: "grid", gap: 6, marginBottom: 8 }}>
+    // The track may shrink to nothing: with an automatic one a card's nowrap live status would widen the track past
+    // the phone, pushing the count and the minimize button off-screen (the card ellipsizes its status instead).
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 6, marginBottom: 8 }}>
       {btw && <BtwPanel key={btw.record.id} {...btw} />}
       {cards.todo && beside(!cards.subagents, (
         <TodoList

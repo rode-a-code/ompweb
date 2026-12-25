@@ -139,16 +139,16 @@ export function TodoList({ phases = [], liveStatus = null, collapsible = false, 
           differs from the section's so a screen reader does not announce
           "Tasks" twice on the way in. */}
       <div
-        className="grid gap-3 px-3 py-2.5 animate-slide-down"
+        className="grid grid-cols-1 gap-3 px-3 py-2.5 animate-slide-down"
         style={{ maxHeight: bodyMaxHeight, overflowY: "auto" }}
         role="group"
         aria-label={t("chatWindow.todoPlanScroll")}
         tabIndex={0}
       >
         {displayedPhases.map((phase, phaseIndex) => (
-          <div key={phase.id ?? `${phase.name}-${phaseIndex}`} className="grid gap-1.5">
+          <div key={phase.id ?? `${phase.name}-${phaseIndex}`} className="grid grid-cols-1 gap-1.5">
             <div className="text-[11px] font-medium text-text-muted">{phase.name}</div>
-            <div className="grid gap-1.5">
+            <div className="grid grid-cols-1 gap-1.5">
               {phase.tasks.map((task, taskIndex) => (
                 <div
                   key={task.id ?? `${task.content}-${taskIndex}`}
@@ -156,7 +156,7 @@ export function TodoList({ phases = [], liveStatus = null, collapsible = false, 
                   aria-label={`${t(`chatWindow.todoStatus.${task.status}`)}: ${task.content}`}
                 >
                   <span className="mt-0.5 shrink-0"><TodoStatusIcon status={task.status} /></span>
-                  <span className="min-w-0">
+                  <span className="min-w-0 break-words">
                     <span className={task.status === "completed" || task.status === "abandoned" ? "text-text-dim line-through" : undefined}>
                       {task.content}
                     </span>

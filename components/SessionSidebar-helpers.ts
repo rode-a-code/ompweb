@@ -173,6 +173,27 @@ function savePinnedSessionsCollapsed(collapsed: boolean): void {
     // ignore storage quota / privacy-mode errors
   }
 }
+/** The Workers row is collapsed until opened; an opened one stays open in this browser. */
+const WORKERS_OPEN_STORAGE_KEY = "omp-web:workers-open";
+
+function loadWorkersOpen(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(WORKERS_OPEN_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function saveWorkersOpen(open: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (open) window.localStorage.setItem(WORKERS_OPEN_STORAGE_KEY, "1");
+    else window.localStorage.removeItem(WORKERS_OPEN_STORAGE_KEY);
+  } catch {
+    // ignore storage quota / privacy-mode errors
+  }
+}
 /** Substitute the home dir prefix with ~ (no path truncation — see PathLabel) */
 function displayCwd(cwd: string, homeDir?: string): string {
   return (homeDir && cwd.startsWith(homeDir)) ? "~" + cwd.slice(homeDir.length) : cwd;
@@ -304,6 +325,7 @@ export {
   loadProjectSortMode,
   loadSidebarView,
   loadUnreadSessionIds,
+  loadWorkersOpen,
   normalizeProjectKey,
   projectLabel,
   saveExpandedProjects,
@@ -311,6 +333,7 @@ export {
   saveProjectSortMode,
   saveSidebarView,
   saveUnreadSessionIds,
+  saveWorkersOpen,
   type LivePlace,
   type SessionTreeNode,
   type SidebarView,

@@ -102,7 +102,7 @@ export function zaiSavedResets(resets: readonly ZaiReset[], credentialId: unknow
       creditId: held[0].id,
       title,
       clears: [...clears],
-      ...(held[0].expiresAt === undefined ? {} : { expiresAt: held[0].expiresAt }),
+      ...(held[0].expiresAt === undefined ? {} : { expiresAt: held[0].expiresAt, nextExpiresAt: held[0].expiresAt }),
     }];
   });
 }
