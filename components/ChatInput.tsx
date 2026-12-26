@@ -656,8 +656,6 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       const pos = start + sep.length + text.length;
       ta.setSelectionRange(pos, pos);
       ta.focus();
-      ta.style.height = "auto";
-      ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
     });
   }, [setValue]);
 
@@ -677,8 +675,6 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       requestAnimationFrame(() => {
         if (!ta) return;
         ta.focus();
-        ta.style.height = "auto";
-        ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
       });
     },
     prependText(text: string) {
@@ -695,8 +691,6 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         if (!ta) return;
         ta.focus();
         ta.setSelectionRange(combined.length, combined.length);
-        ta.style.height = "auto";
-        ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
       });
     },
     setText(next: string | ((draft: string) => string)) {
@@ -709,8 +703,6 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         if (!ta) return;
         ta.focus();
         ta.setSelectionRange(text.length, text.length);
-        ta.style.height = "auto";
-        ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
       });
     },
     insertText: insertTextAtCursor,
@@ -1075,9 +1067,6 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     setAttachNotice(null);
     // Invalidate any attachment reads still in flight.
     attachmentRevisionRef.current += 1;
-    if (textareaRef.current) {
-      textareaRef.current.style.height = "auto";
-    }
   }, [clearImages, clearTextFiles, clearUploads, draftKey, setValue, setPromptOnly]);
 
   /** A stored submission may finish after navigation/remount: clear only the draft revision it was sent from, never a
@@ -1244,16 +1233,19 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       if (!ta) return;
       ta.focus();
       ta.setSelectionRange(text.length, text.length);
-      ta.style.height = "auto";
-      ta.style.height = Math.min(ta.scrollHeight, 200) + "px";
     });
   }), [setValue, setPromptOnly]);
 
   useLayoutEffect(() => {
     const ta = textareaRef.current;
     if (!ta) return;
+    // Measuring needs the textarea collapsed for a moment. Its box keeps its height meanwhile: otherwise the transcript
+    // above grows for that moment, the browser moves its scroll position to fit, and nothing moves it back.
+    const box = ta.parentElement;
+    if (box) box.style.minHeight = getComputedStyle(box).height;
     ta.style.height = "auto";
     if (value) ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
+    if (box) box.style.minHeight = "";
   }, [value, bashMode]); // the shell font changes the wrapping without changing the value
   useEffect(() => {
     return () => {
@@ -1745,8 +1737,6 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       if (!el) return;
       el.focus();
       el.setSelectionRange(newPos, newPos);
-      el.style.height = "auto";
-      el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
     });
   }, [atQuery, value, setValue]);
 
@@ -1790,8 +1780,6 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       if (!ta) return;
       ta.focus();
       ta.setSelectionRange(text.length, text.length);
-      ta.style.height = "auto";
-      ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
     });
   }, [setValue]);
 
@@ -1810,8 +1798,6 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         if (!el) return;
         el.focus();
         el.setSelectionRange(nextValue.length, nextValue.length);
-        el.style.height = "auto";
-        el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
       });
       return;
     }
@@ -1832,8 +1818,6 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       if (!el) return;
       el.focus();
       el.setSelectionRange(newPos, newPos);
-      el.style.height = "auto";
-      el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
     });
   }, [slashMatch, value, setValue]);
 
@@ -2165,8 +2149,6 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             const el = textareaRef.current;
             if (!el) return;
             el.setSelectionRange(next.cursor, next.cursor);
-            el.style.height = "auto";
-            el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
           });
         }
         return;

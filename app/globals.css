@@ -4293,6 +4293,33 @@ html[data-touch-targets="accessible"] {
   color: var(--text-dim);
   font-variant-numeric: tabular-nums;
 }
+/* The steps and time are this button while the running turn has steps to close: the same line and height, with a
+   small chevron that flips once the turn is open. */
+.chat-status-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  height: 100%;
+  margin-left: auto;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-out-warm);
+}
+.chat-status-toggle:hover {
+  color: var(--text);
+}
+.chat-status-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 .chat-message:not([data-actions]) > .message-assistant-footer {
   min-height: var(--turn-tail-height);
 }

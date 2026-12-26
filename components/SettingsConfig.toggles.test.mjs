@@ -2,7 +2,7 @@ import "../tests/setup-dom.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { act, createElement } from "react";
-const { cleanup, fireEvent, render, within } = await import("@testing-library/react/pure.js");
+const { cleanup, fireEvent, render, waitFor, within } = await import("@testing-library/react/pure.js");
 const { SettingsConfig } = await import("./SettingsConfig");
 
 const noop = () => {};
@@ -11,7 +11,7 @@ const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 20))
 const settingsProps = {
   activeTab: "system",
   toolCallsDefaultCollapsed: false, onToolCallsDefaultCollapsedChange: noop,
-  hideToolActivity: false, onHideToolActivityChange: noop, keepAgentComments: false, onKeepAgentCommentsChange: noop,
+  hideToolActivity: false, onHideToolActivityChange: noop, processDetails: "auto", onProcessDetailsChange: noop,
   expandThinkingByDefault: false, onExpandThinkingByDefaultChange: noop, onHideThinkingBlockChange: noop,
   providerUsageVisible: false, onProviderUsageVisibleChange: noop,
   scopeNativeSelectAll: false, onScopeNativeSelectAllChange: noop,
@@ -56,6 +56,40 @@ test("sidebar preferences are independent and do not write server settings", asy
   }
   assert.deepEqual(changes, [["resources", false], ["tabs", true]]);
   assert.equal(puts.length, 0);
+});
+
+test("Process details is a select of the three preferences; the settings search finds it under its new name", async (t) => {
+  fakeSettings(t, () => Response.json({}));
+  const changes = [];
+  const { container } = render(createElement(SettingsConfig, {
+    ...settingsProps, activeTab: "general", processDetails: "auto", onProcessDetailsChange: (value) => changes.push(value),
+  }));
+  await settle();
+  const select = within(container).getByRole("combobox", { name: "Process details" });
+  assert.equal(select.textContent, "Show while working, then minimize");
+  assert.equal(within(container).queryByRole("switch", { name: "Keep agent comments visible after a turn" }), null);
+  fireEvent.click(select);
+  const list = await waitFor(() => within(document.body).getByRole("listbox"));
+  assert.deepEqual(within(list).getAllByRole("option").map((option) => option.textContent), [
+    "Show while working, then minimize",
+    "Always minimized",
+    "Always shown",
+  ]);
+  for (const name of ["Always shown", "Always minimized", "Show while working, then minimize"]) {
+    const option = within(within(document.body).getByRole("listbox")).getByRole("option", { name, exact: true });
+    fireEvent.pointerDown(option, { pointerType: "mouse" });
+    fireEvent.click(option);
+    await settle();
+    fireEvent.click(select);
+    await waitFor(() => within(document.body).getByRole("listbox"));
+  }
+  assert.deepEqual(changes, ["shown", "minimized", "auto"]);
+
+  // The search knows the setting by its new name and description, not the old toggle's.
+  fireEvent.change(within(container).getByPlaceholderText("Search settings..."), { target: { value: "process details" } });
+  const cards = within(container).getAllByRole("button").filter((button) => button.classList.contains("settings-card"));
+  assert.ok(cards.some((card) => card.textContent.includes("Process details") && card.textContent.includes("Minimize process details")));
+  assert.equal(cards.some((card) => card.textContent.includes("Keep agent comments")), false);
 });
 
 // Two overlapping PUTs can resolve out of order and leave the UI showing the

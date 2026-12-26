@@ -24,11 +24,12 @@ import { type Tab } from "./TabBar";
 import { type FileExplorerHandle } from "./FileExplorer";
 import type { RightPanelView } from "./RightPanel";
 import { useConnectionDiagnosticsEnabled } from "@/lib/connection-diagnostics-prefs";
+import { getProcessDetails, setProcessDetails, toggledProcessDetails, type ProcessDetails } from "@/lib/process-details-pref";
 import { NotificationBell } from "./NotificationBell";
 import { BranchNavigator } from "./BranchNavigator";
 import { LanguageSwitcher } from "./LanguageSwitcher";
 import { CommandPaletteMount } from "./CommandPaletteMount";
-import { Check, ChevronDown, Command, Ellipsis, Folder, GitBranch, History, Images, Menu, PanelLeft, PanelRight, Server, Terminal, Wand2, Zap } from "lucide-react";
+import { Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, Command, Ellipsis, Folder, GitBranch, History, Images, Menu, PanelLeft, PanelRight, Server, Terminal, Wand2, Zap } from "lucide-react";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 import { FullscreenButton } from "./FullscreenButton";
 import { RescanSessionsButton } from "./RescanSessionsButton";
@@ -122,7 +123,6 @@ const RightPanel = dynamic(() => import("./RightPanel").then((m) => m.RightPanel
 
 const TOOL_CALLS_COLLAPSED_STORAGE_KEY = "omp-web:tool-calls-collapsed";
 const HIDE_TOOL_ACTIVITY_STORAGE_KEY = "omp-web:hide-tool-activity";
-const KEEP_AGENT_COMMENTS_STORAGE_KEY = "omp-web:keep-agent-comments";
 const NEVER_FOLD_ACTIVITY_STORAGE_KEY = "omp-web:never-fold-activity";
 const SHOW_TOOL_CALLS_UNFOLDED_STORAGE_KEY = "omp-web:show-tool-calls-unfolded";
 // Off by default, so the transcript keeps collapsing reasoning until asked.
@@ -244,7 +244,8 @@ export function AppShell({ appName }: { appName: string }) {
   const [sidebarWidth, setSidebarWidth] = useState<number>(SIDEBAR_DEFAULT_WIDTH);
   const [toolCallsDefaultCollapsed, setToolCallsDefaultCollapsed] = useState(true);
   const [hideToolActivity, setHideToolActivity] = useState(true);
-  const [keepAgentComments, setKeepAgentComments] = useState(false);
+  // "Process details": how much of its process a turn shows, in every chat (lib/process-details-pref.ts).
+  const [processDetails, setProcessDetailsState] = useState<ProcessDetails>("auto");
   const [neverFoldActivity, setNeverFoldActivity] = useState(false);
   const [showToolCallsUnfolded, setShowToolCallsUnfolded] = useState(false);
   // "Expand thinking blocks by default" — like the tool-call preference, a
@@ -285,7 +286,7 @@ export function AppShell({ appName }: { appName: string }) {
     try {
       setToolCallsDefaultCollapsed(window.localStorage.getItem(TOOL_CALLS_COLLAPSED_STORAGE_KEY) !== "false");
       setHideToolActivity(window.localStorage.getItem(HIDE_TOOL_ACTIVITY_STORAGE_KEY) !== "false");
-      setKeepAgentComments(window.localStorage.getItem(KEEP_AGENT_COMMENTS_STORAGE_KEY) === "true");
+      setProcessDetailsState(getProcessDetails());
       setNeverFoldActivity(window.localStorage.getItem(NEVER_FOLD_ACTIVITY_STORAGE_KEY) === "true");
       setShowToolCallsUnfolded(window.localStorage.getItem(SHOW_TOOL_CALLS_UNFOLDED_STORAGE_KEY) === "true");
       setExpandThinkingByDefault(window.localStorage.getItem(EXPAND_THINKING_STORAGE_KEY) === "true");
@@ -314,14 +315,12 @@ export function AppShell({ appName }: { appName: string }) {
       // The preference still applies for this page load.
     }
   }, []);
-  const handleKeepAgentCommentsChange = useCallback((keep: boolean) => {
-    setKeepAgentComments(keep);
-    try {
-      window.localStorage.setItem(KEEP_AGENT_COMMENTS_STORAGE_KEY, String(keep));
-    } catch {
-      // The preference still applies for this page load.
-    }
+  const handleProcessDetailsChange = useCallback((next: ProcessDetails) => {
+    setProcessDetailsState(next);
+    setProcessDetails(next);
   }, []);
+  // The top bar's button: minimized, unless it already is.
+  const handleProcessDetailsToggle = useCallback(() => handleProcessDetailsChange(toggledProcessDetails(processDetails)), [processDetails, handleProcessDetailsChange]);
   const handleNeverFoldActivityChange = useCallback((never: boolean) => {
     setNeverFoldActivity(never);
     try {
@@ -2404,8 +2403,8 @@ export function AppShell({ appName }: { appName: string }) {
             onToolCallsDefaultCollapsedChange={handleToolCallsDefaultCollapsedChange}
             hideToolActivity={hideToolActivity}
             onHideToolActivityChange={handleHideToolActivityChange}
-            keepAgentComments={keepAgentComments}
-            onKeepAgentCommentsChange={handleKeepAgentCommentsChange}
+            processDetails={processDetails}
+            onProcessDetailsChange={handleProcessDetailsChange}
             neverFoldActivity={neverFoldActivity}
             onNeverFoldActivityChange={handleNeverFoldActivityChange}
             showToolCallsUnfolded={showToolCallsUnfolded}
@@ -2518,19 +2517,23 @@ export function AppShell({ appName }: { appName: string }) {
                     setRefreshKey((key) => key + 1);
                   }}
                 />
-            {showChat && !childId && (
+            {showChat && (
               <>
-                <div className="shell-toolbar-divider" aria-hidden="true" />
-                <button
-                  onClick={handleViewFullHistory}
-                  disabled={!selectedSession}
-                  title={selectedSession ? t("appShell.fullHistory") : t("appShell.fullHistoryUnavailable")}
-                  aria-label={t("appShell.fullHistory")}
-                  className="shell-toolbar-btn ui-focus-ring"
-                >
-                  <History size={16} strokeWidth={1.8} aria-hidden="true" />
-                </button>
-                {loadedShownImages.length > 0 && (
+                {/* A subagent's chat keeps only the process-details button of these. */}
+                {(!childId || !neverFoldActivity) && <div className="shell-toolbar-divider" aria-hidden="true" />}
+                {!childId && (
+                  <button
+                    onClick={handleViewFullHistory}
+                    disabled={!selectedSession}
+                    title={selectedSession ? t("appShell.fullHistory") : t("appShell.fullHistoryUnavailable")}
+                    aria-label={t("appShell.fullHistory")}
+                    className="shell-toolbar-btn ui-focus-ring"
+                  >
+                    <History size={16} strokeWidth={1.8} aria-hidden="true" />
+                  </button>
+                )}
+                {/* One control for every chat, the running turn included; off while nothing folds. */}
+                {!neverFoldActivity && (
                   <button
                     type="button"
                     onClick={() => {
@@ -2538,36 +2541,60 @@ export function AppShell({ appName }: { appName: string }) {
                         mobileToolsRef.current.open = false;
                         setActiveTopPanel(null);
                       }
-                      setShownGalleryOpen(true);
+                      handleProcessDetailsToggle();
                     }}
-                    title={t("shownImages.open", { count: loadedShownImages.length })}
-                    aria-label={t("shownImages.open", { count: loadedShownImages.length })}
-                    className="shell-toolbar-btn shell-shown-images-trigger ui-focus-ring"
+                    title={processDetails === "minimized" ? t("appShell.showProcessDetails") : t("appShell.minimizeProcessDetails")}
+                    aria-label={processDetails === "minimized" ? t("appShell.showProcessDetails") : t("appShell.minimizeProcessDetails")}
+                    aria-pressed={processDetails === "minimized"}
+                    className="shell-toolbar-btn ui-focus-ring"
                   >
-                    <Images size={16} strokeWidth={1.8} aria-hidden="true" />
-                    <span className="shell-shown-images-count" aria-hidden="true">{loadedShownImages.length}</span>
+                    {processDetails === "minimized"
+                      ? <ChevronsUpDown size={16} strokeWidth={1.8} aria-hidden="true" />
+                      : <ChevronsDownUp size={16} strokeWidth={1.8} aria-hidden="true" />}
                   </button>
                 )}
-                <BranchNavigator
-                  tree={branchTree}
-                  activeLeafId={branchActiveLeafId}
-                  onLeafChange={handleBranchLeafChange}
-                  inline
-                  containerRef={compactTopbar ? mobileToolsContentRef : topBarRef}
-                  open={activeTopPanel === "branches"}
-                  onToggle={() => toggleTopPanel("branches")}
-                  hasSession
-                />
-                <button
-                  ref={systemBtnRef}
-                  onClick={handleSystemPromptToggle}
-                  title={t("appShell.system")}
-                  aria-label={t("appShell.system")}
-                  aria-pressed={activeTopPanel === "system"}
-                  className="shell-toolbar-btn ui-focus-ring"
-                >
-                  <Terminal size={16} strokeWidth={1.8} aria-hidden="true" style={{ color: systemPrompt ? "var(--accent)" : undefined }} />
-                </button>
+                {childId ? null : (
+                  <>
+                    {loadedShownImages.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isMobile && mobileToolsRef.current) {
+                            mobileToolsRef.current.open = false;
+                            setActiveTopPanel(null);
+                          }
+                          setShownGalleryOpen(true);
+                        }}
+                        title={t("shownImages.open", { count: loadedShownImages.length })}
+                        aria-label={t("shownImages.open", { count: loadedShownImages.length })}
+                        className="shell-toolbar-btn shell-shown-images-trigger ui-focus-ring"
+                      >
+                        <Images size={16} strokeWidth={1.8} aria-hidden="true" />
+                        <span className="shell-shown-images-count" aria-hidden="true">{loadedShownImages.length}</span>
+                      </button>
+                    )}
+                    <BranchNavigator
+                      tree={branchTree}
+                      activeLeafId={branchActiveLeafId}
+                      onLeafChange={handleBranchLeafChange}
+                      inline
+                      containerRef={compactTopbar ? mobileToolsContentRef : topBarRef}
+                      open={activeTopPanel === "branches"}
+                      onToggle={() => toggleTopPanel("branches")}
+                      hasSession
+                    />
+                    <button
+                      ref={systemBtnRef}
+                      onClick={handleSystemPromptToggle}
+                      title={t("appShell.system")}
+                      aria-label={t("appShell.system")}
+                      aria-pressed={activeTopPanel === "system"}
+                      className="shell-toolbar-btn ui-focus-ring"
+                    >
+                      <Terminal size={16} strokeWidth={1.8} aria-hidden="true" style={{ color: systemPrompt ? "var(--accent)" : undefined }} />
+                    </button>
+                  </>
+                )}
               </>
             )}
               </div>
@@ -3006,7 +3033,7 @@ export function AppShell({ appName }: { appName: string }) {
               onOpenProviders={() => setSettingsTab("providers")}
               toolCallsDefaultCollapsed={toolCallsDefaultCollapsed}
               hideToolActivity={hideToolActivity}
-              keepAgentComments={keepAgentComments}
+              processDetails={processDetails}
               neverFoldActivity={neverFoldActivity}
               showToolCallsUnfolded={showToolCallsUnfolded}
               expandThinkingByDefault={expandThinkingByDefault}

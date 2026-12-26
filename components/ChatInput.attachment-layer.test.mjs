@@ -48,3 +48,18 @@ test("with a layer the chips render into it, each taking its own pointer", async
     layer.remove();
   }
 });
+
+test("measuring the textarea never lets the composer shrink", async () => {
+  const view = composer();
+  const textarea = view.container.querySelector("textarea");
+  const box = textarea.parentElement;
+  box.style.height = "96px";
+  const whileMeasuring = [];
+  Object.defineProperty(textarea, "scrollHeight", { configurable: true, get() { whileMeasuring.push([textarea.style.height, box.style.minHeight]); return 96; } });
+  await act(async () => { fireEvent.change(textarea, { target: { value: "one\ntwo\nthree\nfour" } }); });
+  await act(async () => { await new Promise((resolve) => requestAnimationFrame(resolve)); });
+  assert.ok(whileMeasuring.length > 0);
+  for (const [height, held] of whileMeasuring) assert.deepEqual([height, held], ["auto", "96px"], "collapsed only while its box is held");
+  assert.equal(textarea.style.height, "96px");
+  assert.equal(box.style.minHeight, "", "and let go again");
+});

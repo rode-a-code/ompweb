@@ -7,6 +7,7 @@ import { UploadFailedError } from "@/lib/event-stream";
 import { formatUploadSize } from "@/lib/upload-limits";
 import { translate, useI18n } from "@/lib/i18n";
 import { formatApiError } from "@/lib/i18n/api-error";
+import { ClickableImage } from "./ImageLightbox";
 
 // Composer attachments sent As file (docs/specs/2026-11-02-file-uploads-design.md U2): uploaded to the target host on
 // attach, then named by id in the prompt.
@@ -146,9 +147,9 @@ export function UploadChip({ upload, onRemove, onRetry }: { upload: AttachedUplo
 }
 
 /**
- * An image chip: its thumbnail, an Inline / As file switch, and remove. `upload` is set while it goes As file (progress,
- * failure and retry as on a file chip). `canSwitch` false: the other mode is not available (too large to send inline,
- * or no file to upload).
+ * An image chip: its thumbnail (a click opens it large), an Inline / As file switch, and remove. `upload` is set while it
+ * goes As file (progress, failure and retry as on a file chip). `canSwitch` false: the other mode is not available (too
+ * large to send inline, or no file to upload).
  */
 export function ImageChip({ previewUrl, upload, canSwitch, onSwitch, onRemove, onRetry }: {
   previewUrl: string | null;
@@ -165,7 +166,7 @@ export function ImageChip({ previewUrl, upload, canSwitch, onSwitch, onRemove, o
   return (
     <div style={{ position: "relative", flexShrink: 0 }} title={upload?.error ?? undefined}>
       <div style={{ position: "relative", width: 56, height: 56, overflow: "hidden", borderRadius: 6, border: `1px solid ${failed ? "var(--status-error)" : "var(--border)"}` }}>
-        {previewUrl && <img src={previewUrl} alt="" style={{ width: 56, height: 56, objectFit: "cover", display: "block" }} />}
+        {previewUrl && <ClickableImage src={previewUrl} alt="" style={{ width: 56, height: 56, objectFit: "cover", display: "block" }} />}
         <button
           type="button"
           onClick={onSwitch}

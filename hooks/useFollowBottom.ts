@@ -12,8 +12,11 @@ const SCROLL_KEYS: Record<string, true> = { ArrowUp: true, ArrowDown: true, Page
 /** Below this distance from the end the jump button stays away. */
 const NEAR_BOTTOM_PX = 96;
 
-/** A disclosure about to open: the reader is in what they opened, so new output must not pull them away from it. */
-const OPENS_DISCLOSURE = '[aria-expanded="false"]:not([aria-haspopup]), details:not([open]) > summary';
+/**
+ * A disclosure about to open: the reader is in what they opened, so new output must not pull them away from it. The
+ * running turn's status row is no such place: it opens what is above it, and the reader stays with the live end.
+ */
+const OPENS_DISCLOSURE = '[aria-expanded="false"]:not([aria-haspopup]):not([data-status-row] *), details:not([open]) > summary';
 
 export interface FollowBottom {
   /** The chat follows new output. */

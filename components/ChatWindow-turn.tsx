@@ -7,7 +7,7 @@ import { useI18n } from "@/lib/i18n";
 import { isPrelude, planTurnFold, planTurnSegments, turnMessageKeys, type ActivityPiece, type TranscriptSegment, type Turn } from "@/lib/chat-transcript-plan";
 import type { ForkTarget } from "@/lib/chat-fork";
 import { isReplyBlock } from "@/lib/message-display";
-import { formatTokens } from "@/lib/subagent-format";
+import { formatCost, formatTokens } from "@/lib/subagent-format";
 import { formatTurnDuration, summarizeTurnFolds, type TurnStats } from "@/lib/turn-stats";
 import { haveSameRelevantToolResults, MessageView } from "./MessageView";
 
@@ -21,7 +21,7 @@ export interface TurnContext {
   expandThinkingByDefault: boolean;
   hideThinking: boolean;
   showToolCalls: boolean;
-  /** Fold a running turn's activity; off renders the running turn flat. */
+  /** Fold a running turn's activity into rows; off renders an open running turn flat. */
   hideToolActivity: boolean;
   neverFold: boolean;
   isNew: boolean;
@@ -51,9 +51,9 @@ export interface TurnViewProps {
   start: number;
   end: number;
   turnKey: string;
-  /** Part of the run that is on: nothing folds, no action bars. */
+  /** Part of the run that is on: no header and no action bars; closed, it shows what a closed finished turn does. */
   live: boolean;
-  /** A finished turn's header is open. */
+  /** The turn's process is open: a finished turn behind its header, a running turn's steps and comments. */
   open: boolean;
   /** The reader opened the header themselves. */
   opened: boolean;
@@ -137,6 +137,8 @@ function TurnHeader({ open, onToggle, steps, comments, stats }: { open: boolean;
   if (stats.inputTokens !== null) {
     parts.push(t("chatWindow.turnTokens", { input: formatTokens(stats.inputTokens) ?? "0", output: formatTokens(stats.outputTokens ?? 0) ?? "0" }));
   }
+  const cost = formatCost(stats.cost ?? undefined);
+  if (cost) parts.push(cost);
   return (
     <div style={{ marginBottom: 6 }}>
       <DisclosureRow turnHeader expanded={open} onToggle={onToggle} label={parts.join(" · ")} />
@@ -231,7 +233,8 @@ function renderTurn(props: TurnViewProps, tn: (key: string, count: number) => st
   );
 
   const rendered: ReactNode[] = [];
-  if (ctx.neverFold || prelude || (live && !ctx.hideToolActivity)) {
+  // Flat: a running turn whose activity the setting shows as full cards, unless the reader or the preference closed it.
+  if (ctx.neverFold || prelude || (live && !ctx.hideToolActivity && open)) {
     for (let index = start; index < end; index += 1) {
       if (messages[index].role !== "toolResult") rendered.push(entry(index, keyOf(index), view(index)));
     }
@@ -240,7 +243,8 @@ function renderTurn(props: TurnViewProps, tn: (key: string, count: number) => st
 
   if (turn.anchored) rendered.push(entry(turn.start, "anchor", view(turn.start)));
   const header = !live && fold.foldable;
-  const shown = header && !open ? fold.closed : segments;
+  // A closed running turn shows what a closed finished one does, without the header: the status row after it stands for it.
+  const shown = !open && (header || live) ? fold.closed : segments;
   const activityCount = segments.filter((segment) => segment.kind === "activity").length;
   // One run of steps and no hidden comment: opening the header shows the steps themselves.
   const direct = header && open && opened && fold.comments === 0 && activityCount === 1;

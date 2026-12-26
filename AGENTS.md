@@ -1132,10 +1132,11 @@ wait for that commit:
   shows every message flat. Running turns have no header and no action bars on
   replies. `AppShell` must pass `hideToolActivity` into `ChatWindow`.
 - A finished turn closes **once**: a header (`data-turn-header`: steps, hidden
-  comments, duration, tokens) above its final reply, errors, shown images and
+  comments, duration, tokens, cost) above its final reply, errors, shown images and
   `!command` output (`planTurnFold`). Open, the comments stand in full between
-  activity rows; "Keep agent comments visible after a turn"
-  (`omp-web:keep-agent-comments`) opens them by default. A run folds only when
+  activity rows. "Process details" (`omp-web:process-details`, top-bar button and
+  Settings) is `auto`, `minimized` (a running turn closed too, without a header:
+  the status row is its toggle) or `shown`. A run folds only when
   it is over, its messages are saved and the live state is known
   (`nextFoldState`; a run that starts in this chat owns only the prompt it
   answers, one it attaches to also the unfinished turns before it); a turn whose run ended while the reader was scrolled away or

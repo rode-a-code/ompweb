@@ -617,3 +617,21 @@ test("upload continuity: an old completion cannot give a replacement upload its 
     port.onmessage({ data: { transport: "sse" } });
   }
 });
+
+test("an attached image opens large from its chip", async () => {
+  const { ImageChip } = await import("./ChatInput-uploads.tsx");
+  const dialog = window.HTMLDialogElement.prototype;
+  const previous = { observer: globalThis.ResizeObserver, showModal: dialog.showModal };
+  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+  dialog.showModal ??= function showModal() { this.setAttribute("open", ""); };
+  dialog.close ??= function close() { this.removeAttribute("open"); };
+  after(() => {
+    globalThis.ResizeObserver = previous.observer;
+    if (!previous.showModal) delete dialog.showModal;
+  });
+  const switched = [];
+  const view = render(React.createElement(ImageChip, { previewUrl: "blob:omp-test/preview", upload: null, canSwitch: true, onSwitch: () => switched.push(1), onRemove() {} }));
+  await act(async () => { fireEvent.click(view.container.querySelector(".image-clickable")); });
+  assert.equal(document.querySelector("dialog img")?.getAttribute("src"), "blob:omp-test/preview");
+  assert.deepEqual(switched, [], "the Inline / As file switch keeps its own click");
+});

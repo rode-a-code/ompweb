@@ -18,7 +18,7 @@ const REMOTE = "Not available on remote hosts yet";
 const settingsProps = {
   activeTab: "mcp",
   toolCallsDefaultCollapsed: false, onToolCallsDefaultCollapsedChange: noop,
-  hideToolActivity: false, onHideToolActivityChange: noop, keepAgentComments: false, onKeepAgentCommentsChange: noop,
+  hideToolActivity: false, onHideToolActivityChange: noop, processDetails: "auto", onProcessDetailsChange: noop,
   expandThinkingByDefault: false, onExpandThinkingByDefaultChange: noop, onHideThinkingBlockChange: noop,
   providerUsageVisible: false, onProviderUsageVisibleChange: noop,
   scopeNativeSelectAll: false, onScopeNativeSelectAllChange: noop,

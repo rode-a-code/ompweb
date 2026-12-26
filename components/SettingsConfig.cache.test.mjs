@@ -14,7 +14,7 @@ const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 30))
 const settingsProps = {
   activeTab: "general",
   toolCallsDefaultCollapsed: false, onToolCallsDefaultCollapsedChange: noop,
-  hideToolActivity: false, onHideToolActivityChange: noop, keepAgentComments: false, onKeepAgentCommentsChange: noop,
+  hideToolActivity: false, onHideToolActivityChange: noop, processDetails: "auto", onProcessDetailsChange: noop,
   expandThinkingByDefault: false, onExpandThinkingByDefaultChange: noop, onHideThinkingBlockChange: noop,
   providerUsageVisible: false, onProviderUsageVisibleChange: noop,
   scopeNativeSelectAll: false, onScopeNativeSelectAllChange: noop,

@@ -5,8 +5,9 @@ import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { ArrowDown, ChevronsDown, ChevronUp, Paperclip, Square } from "lucide-react";
 import type { AgentMessage, SessionInfo, SessionTreeNode, ToolResultMessage, UiCustomFrame } from "@/lib/types";
 import { translate, useI18n } from "@/lib/i18n";
-import { assignTurnKeys, collectToolResults, isPrelude, isUnfinishedTurn, planTranscriptRows, planTurnFold, planTurnSegments, splitTurns, type Turn, type TurnKey } from "@/lib/chat-transcript-plan";
+import { assignTurnKeys, collectToolResults, isPrelude, isUnfinishedTurn, planMessageReveal, planTranscriptRows, planTurnFold, planTurnSegments, splitTurns, type Turn, type TurnKey } from "@/lib/chat-transcript-plan";
 import { currentRunStart, INITIAL_FOLD_STATE, nextFoldState, sendingSince, withLiveMessages } from "@/lib/chat-run";
+import { turnStartsOpen, type ProcessDetails } from "@/lib/process-details-pref";
 import { resolveForkTargets, type ForkTarget } from "@/lib/chat-fork";
 import { segmentKeys, TurnView, type TurnContext } from "./ChatWindow-turn";
 import { useAttachmentOverlay } from "./ChatWindow-attachment-overlay";
@@ -82,8 +83,8 @@ interface Props {
   neverFoldActivity?: boolean;
   /** UI `showToolCallsUnfolded`: tool call rows stay out of Process details. */
   showToolCallsUnfolded?: boolean;
-  /** UI `keepAgentComments`: a finished turn starts with its header open. */
-  keepAgentComments?: boolean;
+  /** UI "Process details": how much of its process a turn shows, the running one included, until the reader clicks. */
+  processDetails?: ProcessDetails;
   /** "Expand thinking blocks by default": open each thinking block on mount. */
   expandThinkingByDefault?: boolean;
   /** omp `hideThinkingBlock`: omit thinking from the transcript. */
@@ -286,7 +287,8 @@ interface TranscriptProps {
   /** Headers the reader opened or closed, by turn key. */
   openTurns: Record<string, boolean>;
   openRows: ReadonlySet<string>;
-  keepAgentComments: boolean;
+  /** UI "Process details": what a turn shows of its process until the reader clicks it. */
+  processDetails: ProcessDetails;
   onToggleTurn: (turnKey: string, open: boolean) => void;
   onToggleActivity: (activityKey: string) => void;
   toolResults: Map<string, ToolResultMessage>;
@@ -320,12 +322,38 @@ interface TranscriptProps {
   handleLoadMoreClick: () => void;
 }
 
+/** The folds the reader chose themselves, by turn key and by activity row key, under the preference they were made under. */
+interface FoldOverrides { preference: ProcessDetails; turns: Record<string, boolean>; rows: ReadonlySet<string> }
+
+/**
+ * The reader's own folds: a header they opened or closed, an activity row they opened, the running turn they closed
+ * from its status row. A choice outlasts the run it was made in, since a turn keeps its key when it finishes, but not a
+ * change of the "Process details" preference: every turn then follows that, until it is clicked again.
+ */
+export function useFoldOverrides(preference: ProcessDetails) {
+  const [stored, setStored] = useState<FoldOverrides>(() => ({ preference, turns: {}, rows: new Set() }));
+  const overrides = stored.preference === preference ? stored : { preference, turns: {}, rows: new Set<string>() };
+  if (overrides !== stored) setStored(overrides);
+  const toggleTurn = useCallback((turnKey: string, open: boolean) => setStored((previous) => ({ ...previous, turns: { ...previous.turns, [turnKey]: open } })), []);
+  const toggleActivity = useCallback((activityKey: string) => setStored((previous) => {
+    const rows = new Set(previous.rows);
+    if (!rows.delete(activityKey)) rows.add(activityKey);
+    return { ...previous, rows };
+  }), []);
+  const setTurns = useCallback((turnKeys: readonly string[], open: boolean) => setStored((previous) => {
+    const turns = { ...previous.turns };
+    for (const key of turnKeys) turns[key] = open;
+    return { ...previous, turns };
+  }), []);
+  return { openTurns: overrides.turns, openRows: overrides.rows, toggleTurn, toggleActivity, setTurns };
+}
+
 /**
  * The transcript, one TurnView per row. Each turn is memoized, so a token streaming into the last one does not re-run
  * the grouping and splitting of the whole history.
  */
 const Transcript = memo(function Transcript({
-  messages, entryIds, saved, savedEntryIds, turns, turnKeys, runStart, keptOpen, openTurns, openRows, keepAgentComments, onToggleTurn, onToggleActivity,
+  messages, entryIds, saved, savedEntryIds, turns, turnKeys, runStart, keptOpen, openTurns, openRows, processDetails, onToggleTurn, onToggleActivity,
   toolResults, visibleRefIndexByMessage, messageRefs, streaming, tokensPerSecond, sessionBusy, isCompacting, isNew, forkingEntryId, editingEntryId,
   handleFork, handleEdit, modelNames, messageCwd, onOpenFile, sessionId, toolCallsDefaultCollapsed, hideToolActivity, neverFoldActivity,
   showToolCallsUnfolded, expandThinkingByDefault, hideThinkingBlock, visibleCount, following, sentinelRef, handleLoadMoreClick,
@@ -390,6 +418,7 @@ const Transcript = memo(function Transcript({
         const turn = turns[row.turn];
         const turnKey = turnKeys[row.turn].key;
         const override = openTurns[turnKey];
+        const live = row.turn >= runStart;
         const writing = streamingIndex >= turn.start && streamingIndex < turn.end;
         return (
           <TurnView
@@ -402,8 +431,8 @@ const Transcript = memo(function Transcript({
             start={row.start}
             end={row.end}
             turnKey={turnKey}
-            live={row.turn >= runStart}
-            open={override ?? (keepAgentComments || keptOpen.has(turnKey))}
+            live={live}
+            open={override ?? turnStartsOpen(processDetails, live, keptOpen.has(turnKey))}
             opened={override === true}
             openActivity={openRows.size === 0 ? "" : [...openRows].filter((key) => key.startsWith(`${turnKey}/`)).join("\n")}
             streaming={writing ? streaming : null}
@@ -415,7 +444,7 @@ const Transcript = memo(function Transcript({
   );
 });
 
-export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSubagentsChange, newSessionCwd, newSessionHostId, newSessionCreationId, newSessionPoolId, newSessionProjectId, newSessionInitialization, onNewSessionInitialization, hostStatus: channelHostStatus, hostLabel, newSessionWorkspace, toolCallsDefaultCollapsed = true, hideToolActivity = true, neverFoldActivity = false, showToolCallsUnfolded = false, keepAgentComments = false, expandThinkingByDefault = false, hideThinkingBlock = false, advisorDefault = false, onAgentEnd, onSessionCreated, onSessionForked, onSessionMoved, onSessionGone, modelsRefreshKey, chatInputRef, sessionInfoContainer, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsChange, onShownImagesChange, onSessionStatsPanelOpen, onProviderUsageContextChange, onGenerationSpeedChange, onOpenFile: onOpenWorkspaceFile, onOpenUrl, onOpenProviders, searchQuery = "", searchTarget = null, onSearchTargetHandled, covered = false }: Props) {
+export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSubagentsChange, newSessionCwd, newSessionHostId, newSessionCreationId, newSessionPoolId, newSessionProjectId, newSessionInitialization, onNewSessionInitialization, hostStatus: channelHostStatus, hostLabel, newSessionWorkspace, toolCallsDefaultCollapsed = true, hideToolActivity = true, neverFoldActivity = false, showToolCallsUnfolded = false, processDetails = "auto", expandThinkingByDefault = false, hideThinkingBlock = false, advisorDefault = false, onAgentEnd, onSessionCreated, onSessionForked, onSessionMoved, onSessionGone, modelsRefreshKey, chatInputRef, sessionInfoContainer, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsChange, onShownImagesChange, onSessionStatsPanelOpen, onProviderUsageContextChange, onGenerationSpeedChange, onOpenFile: onOpenWorkspaceFile, onOpenUrl, onOpenProviders, searchQuery = "", searchTarget = null, onSearchTargetHandled, covered = false }: Props) {
   const { t, tn } = useI18n();
   const fileSource = useMemo<WorkspaceFileSource>(() => ({
     hostId: session?.hostId ?? newSessionHostId ?? "local",
@@ -899,17 +928,10 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
   if (fold !== foldStored.state && (fold !== foldBefore || foldStored.owner !== foldOwner)) setFoldStored({ owner: foldOwner, state: fold });
   const runStart = currentRunStart(fold, keys);
 
-  const [openTurns, setOpenTurns] = useState<Record<string, boolean>>({});
-  const [openRows, setOpenRows] = useState<ReadonlySet<string>>(() => new Set());
-  const toggleTurn = useCallback((turnKey: string, open: boolean) => setOpenTurns((previous) => ({ ...previous, [turnKey]: open })), []);
-  const toggleActivity = useCallback((activityKey: string) => setOpenRows((previous) => {
-    const next = new Set(previous);
-    if (!next.delete(activityKey)) next.add(activityKey);
-    return next;
-  }), []);
+  const { openTurns, openRows, toggleTurn, toggleActivity, setTurns } = useFoldOverrides(processDetails);
 
-  // Widen the lazy render window until it includes the message's row, and open whatever folds it away. False while
-  // that is pending.
+  // Widen the lazy render window until it includes the message's row, and open whatever folds it away, a closed running
+  // turn included. False while that is pending; the jump then asks again.
   const revealMessage = useCallback((messageIndex: number) => {
     const index = shown.messages.indexOf(messages[messageIndex]);
     const turnIndex = turns.findIndex((turn) => index >= turn.start && index < turn.end);
@@ -921,28 +943,24 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
       return false;
     }
     const turn = turns[turnIndex];
+    if (neverFoldActivity || isPrelude(turn) || (turn.anchored && index === turn.start)) return true;
     const live = turnIndex >= runStart;
-    if (neverFoldActivity || isPrelude(turn) || (live && !hideToolActivity) || (turn.anchored && index === turn.start)) return true;
-    const segments = planTurnSegments(shown.messages, turn, { hideThinking: hideThinkingBlock, showThinking: expandThinkingByDefault, showToolCalls: showToolCallsUnfolded });
-    let at = segments.findIndex((segment) => segment.kind !== "activity" && segment.index === index);
-    if (at < 0) at = segments.findIndex((segment) => segment.kind === "activity" && segment.pieces.some((piece) => piece.index === index));
-    if (at < 0) return true;
     const turnKey = keys[turnIndex];
-    const turnFold = planTurnFold(shown.messages, segments);
-    const open = openTurns[turnKey] ?? (keepAgentComments || fold.kept.has(turnKey));
-    if (!live && turnFold.foldable && !open && turnFold.closed[at] !== segments[at]) {
-      toggleTurn(turnKey, true);
-      return false;
-    }
-    if (segments[at].kind !== "activity") return true;
-    // An opened header without comments shows its one run of steps as it is.
-    if (!live && openTurns[turnKey] === true && turnFold.comments === 0 && segments.filter((segment) => segment.kind === "activity").length === 1) return true;
-    const rowKey = `${turnKey}/${segmentKeys(shown.messages, turn, segments)[at]}`;
-    if (openRows.has(rowKey)) return true;
-    toggleActivity(rowKey);
+    const segments = planTurnSegments(shown.messages, turn, { hideThinking: hideThinkingBlock, showThinking: expandThinkingByDefault, showToolCalls: showToolCallsUnfolded });
+    const segmentKey = segmentKeys(shown.messages, turn, segments);
+    const plan = planMessageReveal(shown.messages, segments, index, {
+      live,
+      open: openTurns[turnKey] ?? turnStartsOpen(processDetails, live, fold.kept.has(turnKey)),
+      opened: openTurns[turnKey] === true,
+      flat: live && !hideToolActivity,
+      rowOpen: (at) => openRows.has(`${turnKey}/${segmentKey[at]}`),
+    });
+    if (plan.kind === "shown") return true;
+    if (plan.kind === "turn") toggleTurn(turnKey, true);
+    else toggleActivity(`${turnKey}/${segmentKey[plan.segment]}`);
     return false;
   }, [messages, shown, turns, keys, runStart, visibleCount, neverFoldActivity, hideToolActivity, hideThinkingBlock, expandThinkingByDefault, showToolCallsUnfolded,
-    keepAgentComments, fold.kept, openTurns, openRows, toggleTurn, toggleActivity]);
+    processDetails, fold.kept, openTurns, openRows, toggleTurn, toggleActivity]);
   useChatSearchHighlights({
     container: scrollContainerRef,
     query: searchQuery,
@@ -1079,6 +1097,14 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
         startedAt: shown.messages[turns[runStart]?.start]?.timestamp ?? runOpenedAt,
       }
     : sentAt === null ? null : { label: t("chatWindow.waitingModel"), extras: [], steps: 0, startedAt: sentAt };
+  // The steps and time of the status row close and open the run's turns as one: with several (a goal continuation, a
+  // background result) the row counts them all. Plain text while there is nothing to fold.
+  const runningKeys = useMemo(() => keys.slice(runStart), [keys, runStart]);
+  const runningExpanded = runningKeys.every((key) => openTurns[key] ?? turnStartsOpen(processDetails, true, false));
+  const toggleRunningTurns = useCallback(() => setTurns(runningKeys, !runningExpanded), [setTurns, runningKeys, runningExpanded]);
+  const runFold = runStatus !== null && runStart < turns.length && runStatus.steps > 0 && !neverFoldActivity
+    ? { expanded: runningExpanded, onToggle: toggleRunningTurns }
+    : null;
   // A prompt omp has not echoed yet has no turn: its bubble comes before the status line.
   const promptPending = runStatus !== null && runStart >= turns.length;
   const renderHeld = (held: (typeof heldMessages)[number]) => (
@@ -1440,7 +1466,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
               keptOpen={fold.kept}
               openTurns={openTurns}
               openRows={openRows}
-              keepAgentComments={keepAgentComments}
+              processDetails={processDetails}
               onToggleTurn={toggleTurn}
               onToggleActivity={toggleActivity}
               toolResults={toolResultsWithLive}
@@ -1472,6 +1498,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
             />
             <ChatLiveTail
               status={runStatus}
+              fold={runFold}
               held={promptPending ? heldMessages.filter((held) => held.mode === "prompt").map(renderHeld) : null}
               deferredBash={deferredBash}
               pendingBash={pendingBash}

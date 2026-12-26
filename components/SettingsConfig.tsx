@@ -6,6 +6,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { getSubmitDuringRunBehavior, getWordCompletionMode, setSubmitDuringRunBehavior, setWordCompletionMode, type SubmitDuringRunBehavior, type WordCompletionMode } from "@/lib/composer-prefs";
 import { setCameraAreaMode, useCameraAreaMode, type CameraAreaMode } from "@/lib/camera-area-pref";
 import { setPhoneTabsMode, usePhoneTabsMode, type PhoneTabsMode } from "@/lib/phone-tabs-pref";
+import type { ProcessDetails } from "@/lib/process-details-pref";
 import dynamic from "@/lib/dynamic";
 import { ArrowDown, ArrowLeft, ArrowUp, Copy, Download, RefreshCw, RotateCcw, Search, Monitor, Play, Square, Trash2, X } from "lucide-react";
 import { COMPACTION_METHODS, DEFAULT_COMPACTION_METHOD_ORDER, type CompactionMethod } from "@/lib/compaction-methods";
@@ -153,7 +154,7 @@ const SETTING_INDEX: SettingIndexEntry[] = [
   { id: "keep-tool-calls-collapsed", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.keepToolCallsCollapsed", descKey: "settingsConfig.keepToolCallsCollapsedDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Keep tool calls collapsed", fallbackDesc: "Show only compact headers while tools execute.", scope: "UI" },
   { id: "expand-thinking-by-default", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.expandThinkingByDefault", descKey: "settingsConfig.expandThinkingByDefaultDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Expand thinking blocks by default", fallbackDesc: "Open every thinking block as it appears, including while it streams, and keep it out of activity rows so reasoning is readable without clicking each one. Collapsing a block by hand still works.", scope: "UI" },
   { id: "hide-tool-activity", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.hideToolActivity", descKey: "settingsConfig.hideToolActivityDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Hide tool activity while working", fallbackDesc: "Show a running turn's tool calls as short activity rows instead of full cards, the same way a finished turn folds them. Expand a row to see each call and its result.", scope: "UI" },
-  { id: "keep-agent-comments", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.keepAgentComments", descKey: "settingsConfig.keepAgentCommentsDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Keep agent comments visible after a turn", fallbackDesc: "Finished turns open with the agent's comments and activity rows shown, not only its final reply. A turn's header still opens and closes it.", scope: "UI" },
+  { id: "process-details", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.processDetails", descKey: "settingsConfig.processDetailsDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Process details", fallbackDesc: "What every chat shows of a turn's steps and intermediate comments; the Minimize process details button in the top bar switches the same choice.", scope: "UI" },
   { id: "show-tool-calls-unfolded", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.showToolCallsUnfolded", descKey: "settingsConfig.showToolCallsUnfoldedDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Show tool calls outside activity rows", fallbackDesc: "Keep each tool call's row visible in the transcript instead of folding it into activity rows. Whether the row opens is still set by \"Keep tool calls collapsed\".", scope: "UI" },
   { id: "never-fold-activity", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.neverFoldActivity", descKey: "settingsConfig.neverFoldActivityDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Never fold tool activity", fallbackDesc: "Show thinking, tool calls and notices as their own rows in every turn instead of folding them into activity rows. Overrides \"Hide tool activity while working\".", scope: "UI" },
   { id: "open-url-automatically", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.openUrlAutomatically", descKey: "settingsConfig.openUrlAutomaticallyDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Open agent links without asking", fallbackDesc: "Links the agent opens from the session you are viewing open in a new tab right away. Links from other sessions always ask first. Your browser may still block pop-ups.", scope: "UI" },
@@ -1103,14 +1104,14 @@ function CompactionMethodOrder({ value, onChange, ...aria }: { value: readonly C
  * agents. Interface, System, usage, hosts and notifications belong to this browser or this server only. */
 const CLUSTER_CONFIG_TABS: readonly SettingsTab[] = ["safety", "models", "providers", "intelligence", "agents", "mcp", "skills", "plugins"];
 
-export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCallsDefaultCollapsedChange, hideToolActivity, onHideToolActivityChange, keepAgentComments, onKeepAgentCommentsChange, neverFoldActivity, onNeverFoldActivityChange, showToolCallsUnfolded, onShowToolCallsUnfoldedChange, expandThinkingByDefault, onExpandThinkingByDefaultChange, onHideThinkingBlockChange, hostResourcesVisible, onHostResourcesVisibleChange, hideTabsWithSidebar, onHideTabsWithSidebarChange, providerUsageVisible, onProviderUsageVisibleChange, scopeNativeSelectAll, onScopeNativeSelectAllChange, openUrlAutomatically, onOpenUrlAutomaticallyChange, cwd, remoteHost, cluster, sessionId, onModelsSaved, onPluginsReloaded, appUpdate, onRefreshAppUpdate, onRequestAppUpdate, onSelectTab, onClose }: {
+export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCallsDefaultCollapsedChange, hideToolActivity, onHideToolActivityChange, processDetails, onProcessDetailsChange, neverFoldActivity, onNeverFoldActivityChange, showToolCallsUnfolded, onShowToolCallsUnfoldedChange, expandThinkingByDefault, onExpandThinkingByDefaultChange, onHideThinkingBlockChange, hostResourcesVisible, onHostResourcesVisibleChange, hideTabsWithSidebar, onHideTabsWithSidebarChange, providerUsageVisible, onProviderUsageVisibleChange, scopeNativeSelectAll, onScopeNativeSelectAllChange, openUrlAutomatically, onOpenUrlAutomaticallyChange, cwd, remoteHost, cluster, sessionId, onModelsSaved, onPluginsReloaded, appUpdate, onRefreshAppUpdate, onRequestAppUpdate, onSelectTab, onClose }: {
   activeTab: SettingsTab;
   toolCallsDefaultCollapsed: boolean;
   onToolCallsDefaultCollapsedChange: (collapsed: boolean) => void;
   hideToolActivity: boolean;
   onHideToolActivityChange: (hide: boolean) => void;
-  keepAgentComments: boolean;
-  onKeepAgentCommentsChange: (keep: boolean) => void;
+  processDetails: ProcessDetails;
+  onProcessDetailsChange: (value: ProcessDetails) => void;
   neverFoldActivity: boolean;
   onNeverFoldActivityChange: (never: boolean) => void;
   showToolCallsUnfolded: boolean;
@@ -1568,8 +1569,17 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
                   <NativeSetting searchId="hide-tool-activity" label={t("settingsConfig.hideToolActivity")} description={t("settingsConfig.hideToolActivityDesc")} scope="UI">
                     <ToggleSwitch checked={hideToolActivity} onChange={onHideToolActivityChange} />
                   </NativeSetting>
-                  <NativeSetting searchId="keep-agent-comments" label={t("settingsConfig.keepAgentComments")} description={t("settingsConfig.keepAgentCommentsDesc")} scope="UI">
-                    <ToggleSwitch checked={keepAgentComments} onChange={onKeepAgentCommentsChange} />
+                  <NativeSetting searchId="process-details" label={t("settingsConfig.processDetails")} description={t("settingsConfig.processDetailsDesc")} scope="UI">
+                    <ThemedSelect
+                      style={nativeSelectStyle}
+                      value={processDetails}
+                      onChange={(nextValue) => onProcessDetailsChange(nextValue as ProcessDetails)}
+                      options={[
+                        { value: "auto", label: t("settingsConfig.processDetailsAuto") },
+                        { value: "minimized", label: t("settingsConfig.processDetailsMinimized") },
+                        { value: "shown", label: t("settingsConfig.processDetailsShown") },
+                      ]}
+                    />
                   </NativeSetting>
                   <NativeSetting searchId="show-tool-calls-unfolded" label={t("settingsConfig.showToolCallsUnfolded")} description={t("settingsConfig.showToolCallsUnfoldedDesc")} scope="UI">
                     <ToggleSwitch checked={showToolCallsUnfolded} onChange={onShowToolCallsUnfoldedChange} />

@@ -222,6 +222,51 @@ export function planTurnFold(messages: readonly AgentMessage[], segments: Transc
   return { closed, foldable: hasAssistant && (hasActivity || comments > 0), steps, comments };
 }
 
+/** What a jump to a message still needs before it is on screen. */
+export type MessageReveal =
+  /** The message is rendered as the turn is. */
+  { kind: "shown" }
+  /** The closed turn hides the message, or part of its text: open it, then ask again. */
+  | { kind: "turn" }
+  /** The message sits in the turn's activity segment `segment`: open that row. */
+  | { kind: "row"; segment: number };
+
+/**
+ * What a jump to message `index` needs before that message is visible in the turn planned as `segments`: a closed
+ * turn opened (a finished one behind its header, a running one behind its status row), or the activity row that holds
+ * the message. One step at a time: a row is not rendered until the turn is open.
+ */
+export function planMessageReveal(
+  messages: readonly AgentMessage[],
+  segments: TranscriptSegment[],
+  index: number,
+  state: {
+    /** Part of the run that is on. */
+    live: boolean;
+    /** The turn's process is open. */
+    open: boolean;
+    /** The reader opened the turn themselves. */
+    opened: boolean;
+    /** A running turn whose activity the setting shows as full cards, not rows. */
+    flat: boolean;
+    /** Whether the activity row of segment `i` is open. */
+    rowOpen: (segment: number) => boolean;
+  },
+): MessageReveal {
+  if (state.flat && state.open) return { kind: "shown" };
+  let at = segments.findIndex((segment) => segment.kind !== "activity" && segment.index === index);
+  if (at < 0) at = segments.findIndex((segment) => segment.kind === "activity" && segment.pieces.some((piece) => piece.index === index));
+  // Not a row of its own (a tool result under its call): the turn shows it where it is.
+  if (at < 0) return { kind: "shown" };
+  const fold = planTurnFold(messages, segments);
+  // As the turn renders closed: a finished turn only where it has a header, a running one whenever it is not open.
+  if (!state.open && (state.live || fold.foldable) && fold.closed[at] !== segments[at]) return { kind: "turn" };
+  if (segments[at].kind !== "activity") return { kind: "shown" };
+  // An opened header without comments shows its one run of steps as it is.
+  if (!state.live && fold.foldable && state.opened && fold.comments === 0 && segments.filter((segment) => segment.kind === "activity").length === 1) return { kind: "shown" };
+  return state.rowOpen(at) ? { kind: "shown" } : { kind: "row", segment: at };
+}
+
 /** Whether a turn has no finished reply yet: a run that starts or attaches now is still working on it. */
 export function isUnfinishedTurn(messages: readonly AgentMessage[], turn: Turn): boolean {
   for (let idx = turn.end - 1; idx >= turn.start; idx -= 1) {

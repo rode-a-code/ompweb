@@ -12,7 +12,7 @@ const LABEL = "Allow agent GitHub writes without asking";
 const settingsProps = {
   activeTab: "system",
   toolCallsDefaultCollapsed: false, onToolCallsDefaultCollapsedChange: noop,
-  hideToolActivity: false, onHideToolActivityChange: noop, keepAgentComments: false, onKeepAgentCommentsChange: noop,
+  hideToolActivity: false, onHideToolActivityChange: noop, processDetails: "auto", onProcessDetailsChange: noop,
   expandThinkingByDefault: false, onExpandThinkingByDefaultChange: noop, onHideThinkingBlockChange: noop,
   providerUsageVisible: false, onProviderUsageVisibleChange: noop,
   scopeNativeSelectAll: false, onScopeNativeSelectAllChange: noop,

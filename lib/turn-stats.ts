@@ -31,6 +31,10 @@
 // usage-service.ts: a present-but-empty record must not turn into a
 // "0 in · 0 out · 0 cached" line. When no record counts, the token totals are
 // null (unavailable), never zero.
+//
+// The cost is the `usage.cost.total` of the same records: what the agent's own
+// requests in the turn cost, not what its subagents spent. It is the sum of the
+// positive ones, and null when a counted record carries none, never $0.00.
 import { isMountNotice, type TranscriptSegment } from "./chat-transcript-plan";
 import type { AgentMessage, AssistantMessage } from "./types";
 
@@ -43,6 +47,8 @@ export interface TurnStats {
   outputTokens: number | null;
   /** How many assistant messages reported usage. */
   modelRequestCount: number;
+  /** The cost of the agent's own requests in the range (subagents not included), or null when none reported one. */
+  cost: number | null;
 }
 
 /** A turn's totals: the turn whole, and how long each of its folds took. */
@@ -58,6 +64,9 @@ interface UsageSums {
   output: number;
   /** Assistant messages that reported usage. */
   requests: number;
+  cost: number;
+  /** Assistant messages that reported a positive cost. */
+  priced: number;
 }
 
 interface FoldScan {
@@ -95,6 +104,11 @@ function addUsage(sums: UsageSums, usage: AssistantMessage["usage"]): boolean {
   sums.input += inTokens;
   sums.output += outTokens;
   sums.requests += 1;
+  const total: unknown = usage.cost?.total;
+  if (typeof total === "number" && Number.isFinite(total) && total > 0) {
+    sums.cost += total;
+    sums.priced += 1;
+  }
   return true;
 }
 
@@ -111,6 +125,7 @@ function toStats(startTs: number | undefined, endTs: number | undefined, sums: U
     inputTokens: reported ? sums.input : null,
     outputTokens: reported ? sums.output : null,
     modelRequestCount: sums.requests,
+    cost: sums.priced > 0 ? sums.cost : null,
   };
 }
 
@@ -149,7 +164,7 @@ export function summarizeTurnFolds(
     for (const piece of segment.pieces) shown.add(piece.index);
   }
 
-  const whole: UsageSums = { input: 0, output: 0, requests: 0 };
+  const whole: UsageSums = { input: 0, output: 0, requests: 0, cost: 0, priced: 0 };
   const wholeStartTs = end - start >= 1 ? numericTimestamp(messages[start]) : undefined;
   let wholeEndTs: number | undefined;
   // The latest timestamp the walk has seen: where the next fold's work began.

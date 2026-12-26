@@ -4,6 +4,17 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ---
 
+## [v0.9.0-rode.17] - 2026-12-26
+
+### Added
+- **Minimize process details everywhere** with one button in the top bar (on a phone, in its ⋯ menu): every turn in every chat shows only its reply, and a running turn only its newest comment. The same button shows everything again. Settings → Interface & Behavior → "Process details" also has "Show while working, then minimize", the default. It replaces "Keep agent comments visible after a turn".
+- **A running turn can be opened and closed** by its steps and time at the end of the chat.
+- **Cost of a turn** at the end of its summary line, where the provider's prices are known. Subagents are not included.
+- **Attached images open large** when you click them, before you send them.
+
+### Fixed
+- **Typing no longer moves the chat.** With a draft of several lines, each key could scroll the chat away from its end.
+
 ## [v0.9.0-rode.16] - 2026-12-26
 
 ### Added
