@@ -22,7 +22,7 @@ const choose = async (select, name) => {
 const settingsProps = {
   activeTab: "general",
   toolCallsDefaultCollapsed: false, onToolCallsDefaultCollapsedChange: noop,
-  hideToolActivity: false, onHideToolActivityChange: noop,
+  hideToolActivity: false, onHideToolActivityChange: noop, keepAgentComments: false, onKeepAgentCommentsChange: noop,
   expandThinkingByDefault: false, onExpandThinkingByDefaultChange: noop, onHideThinkingBlockChange: noop,
   providerUsageVisible: false, onProviderUsageVisibleChange: noop,
   scopeNativeSelectAll: false, onScopeNativeSelectAllChange: noop,

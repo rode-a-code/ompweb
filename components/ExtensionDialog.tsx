@@ -1,14 +1,21 @@
 "use client";
 
-import { createElement, Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createElement, Fragment, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import type { HtmlFormData } from "@/lib/pi-types";
 import type { AgentConfirmPayload, UiApprovalAnswer, UiDialogRequest, UiDialogValue } from "@/lib/types";
+import { WorkspaceFileContext } from "@/lib/workspace-file-context";
+import type { WorkspaceFileSource } from "@/lib/workspace-types";
+import { resolveLocalFileHref } from "@/lib/file-links";
+import { getFileApiUrl } from "@/lib/file-paths";
 import { useI18n } from "@/lib/i18n";
 import { isImeConfirmEnter } from "@/lib/ime-enter";
 import { useModalDialog } from "@/hooks/useModalDialog";
 import { matchMobileViewport } from "@/hooks/useIsMobile";
 import { isKeyboardEntry, touchPointer, useSoftKeyboardCollapse, useSoftKeyboardOpen } from "@/hooks/useSoftKeyboardOpen";
+import { ClickableImage } from "./ImageLightbox";
+import { MermaidBlock } from "./MermaidBlock";
+import { parseSvgMarkup } from "./SvgBlock";
 import { SessionLink } from "./SessionLink";
 
 // The Other text lives as long as the question: choosing a regular option only
@@ -132,7 +139,7 @@ const FORM_TAGS: Record<string, true> = {
   input: true, select: true, option: true, optgroup: true, textarea: true,
 };
 const DROPPED_TAGS: Record<string, true> = {
-  script: true, style: true, template: true, noscript: true, button: true, iframe: true, object: true, embed: true, img: true, svg: true, math: true,
+  script: true, style: true, template: true, noscript: true, button: true, iframe: true, object: true, embed: true, math: true,
 };
 const INPUT_TYPES: Record<string, true> = {
   radio: true, checkbox: true, text: true, number: true, range: true, email: true, url: true, tel: true, search: true, date: true, time: true, hidden: true,
@@ -143,6 +150,8 @@ interface OtherGroup { type: string; name: string; required: boolean }
 interface FormCtx {
   prefix: string;
   otherLabel: string;
+  /** The chat's own host/cwd/session, so form images resolve like markdown images. */
+  fileSource: WorkspaceFileSource | null;
   /** Option element after which a group's Other box is rendered. */
   others: Map<Element, OtherGroup>;
   /** Options of those groups: their `required` moves to the Other box (see syncOtherValidity). */
@@ -165,8 +174,8 @@ const namedInputs = (form: HTMLFormElement, name: string, type: string) =>
 
 // Mirrors omp's parser: a named radio/checkbox group of two or more options gets an Other answer
 // unless one of its options is already labelled "Other".
-function planForm(root: ParentNode, prefix: string, otherLabel: string): FormCtx {
-  const ctx: FormCtx = { prefix, otherLabel, others: new Map(), grouped: new Set(), rows: new Map(), adopted: new Set() };
+function planForm(root: ParentNode, prefix: string, otherLabel: string, fileSource: WorkspaceFileSource | null): FormCtx {
+  const ctx: FormCtx = { prefix, otherLabel, fileSource, others: new Map(), grouped: new Set(), rows: new Map(), adopted: new Set() };
   const labelFor = new Map<string, Element>();
   for (const label of root.querySelectorAll("label[for]")) {
     if (!labelFor.has(label.getAttribute("for")!)) labelFor.set(label.getAttribute("for")!, label);
@@ -227,12 +236,132 @@ function otherBox({ type, name, required }: OtherGroup, ctx: FormCtx, key: strin
   });
 }
 
-function formNode(node: ChildNode, ctx: FormCtx, key: string): ReactNode {
+/** Resolve an ask-form image `src` the same way markdown images are: http(s) untouched, data: only for image
+ * types, everything else a local path served by the file API on the chat's host and session. */
+function resolveFormImageSrc(src: string, fileSource: WorkspaceFileSource | null): string | null {
+  const trimmed = src.trim();
+  if (/^data:/i.test(trimmed)) return /^data:image\/[a-z0-9.+-]+(?:;|,)/i.test(trimmed) ? trimmed : null;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  const filePath = resolveLocalFileHref(trimmed, fileSource?.cwd ?? undefined);
+  if (!filePath) return null;
+  return getFileApiUrl(filePath, "read", fileSource?.hostId ?? (fileSource?.sessionId ? undefined : "local"), fileSource?.sessionId ?? undefined);
+}
+
+function FormImageFallback({ alt, source }: { alt: string; source: string }) {
+  return (
+    <span className="extension-form-image-fallback">
+      {alt && <span className="extension-form-image-alt">{alt}</span>}
+      <span className="extension-form-image-src">{source}</span>
+    </span>
+  );
+}
+
+/** A form image that shows its alt text and path when the browser could not load it. */
+function FormImage({ src, rawSrc, alt }: { src: string; rawSrc: string; alt: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return <FormImageFallback alt={alt} source={rawSrc} />;
+  return (
+    <span className="extension-form-image">
+      <ClickableImage src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} />
+    </span>
+  );
+}
+
+/** Inside a label (picking between pictured options): the picture shows, but is not a lightbox trigger. */
+function FormPlainImage({ src, rawSrc, alt }: { src: string; rawSrc: string; alt: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return <FormImageFallback alt={alt} source={rawSrc} />;
+  return <img className="extension-form-label-image" src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} />;
+}
+
+function formImageElement(element: Element, ctx: FormCtx, key: string, inLabel: boolean): ReactNode {
+  const src = (element.getAttribute("src") ?? "").trim();
+  const alt = (element.getAttribute("alt") ?? "").trim();
+  if (!src) return alt || null;
+  const resolved = resolveFormImageSrc(src, ctx.fileSource);
+  if (!resolved) return createElement(FormImageFallback, { key, alt, source: src });
+  if (inLabel) return createElement(FormPlainImage, { key, src: resolved, rawSrc: src, alt });
+  return createElement(FormImage, { key, src: resolved, rawSrc: src, alt });
+}
+
+const SVG_THEME_ALIASES: Record<string, string> = {
+  "--fg": "--text",
+  "--muted": "--text-muted",
+  "--surface": "--bg-panel",
+  "--c1": "--accent",
+  "--c2": "--status-success",
+  "--c3": "--status-warning",
+  "--c4": "--status-error",
+  "--c5": "--status-modified",
+  "--c6": "--status-renamed",
+};
+
+function resolveThemeValue(name: string, style: CSSStyleDeclaration | null, depth = 0): string | undefined {
+  const mapped = SVG_THEME_ALIASES[name] ?? name;
+  const raw = style?.getPropertyValue(mapped).trim();
+  if (!raw) return undefined;
+  if (depth >= 4 || !raw.includes("var(")) return raw;
+  return raw.replace(/var\(\s*(--[\w-]+)\s*(?:,\s*([^)]*))?\)/gi, (match, ref: string, fallback?: string) => {
+    return resolveThemeValue(ref, style, depth + 1) ?? fallback?.trim() ?? match;
+  });
+}
+
+/** Resolve theme variables and currentColor's root colour so an inline SVG stays readable inside an <img> data URI. */
+export function formSvgThemeMarkup(markup: string): string {
+  let style: CSSStyleDeclaration | null = null;
+  try {
+    style = typeof getComputedStyle === "function" ? getComputedStyle(document.documentElement) : null;
+  } catch {
+    style = null;
+  }
+  const textColor = resolveThemeValue("--text", style) ?? "#111111";
+  const resolved = markup.replace(/var\(\s*(--[\w-]+)\s*(?:,\s*([^)]*))?\)/gi, (_match, name: string, fallback?: string) => {
+    return resolveThemeValue(name, style) ?? fallback?.trim() ?? textColor;
+  });
+  return resolved.replace(/(<svg\b)([^>]*?)(\/?>)/i, (_match, open: string, attrs: string, end: string) => {
+    if (/\bstyle="/i.test(attrs)) {
+      const next = attrs.replace(/\bstyle="([^"]*)"/i, (_styleMatch, css: string) => {
+        const base = css.trim();
+        return `style="${base}${base && !base.endsWith(";") ? "; " : ""}color:${textColor}"`;
+      });
+      return `${open}${next}${end}`;
+    }
+    return `${open}${attrs} style="color:${textColor}"${end}`;
+  });
+}
+
+/** An inline `<svg>` from the form, sanitized and embedded as an image (never live markup in the page). */
+function formSvgElement(element: Element, ctx: FormCtx, key: string, inLabel: boolean): ReactNode {
+  const alt = (element.getAttribute("aria-label") ?? element.querySelector("title")?.textContent ?? "").trim();
+  let markup: string | null = null;
+  try {
+    // XMLSerializer keeps entities such as &nbsp; valid for the XML SVG parser (outerHTML emits HTML entities).
+    const serialized = new XMLSerializer().serializeToString(element);
+    const sanitized = parseSvgMarkup(serialized);
+    markup = sanitized ? formSvgThemeMarkup(sanitized) : null;
+  } catch {
+    markup = null;
+  }
+  if (!markup) return alt ? createElement(FormImageFallback, { key, alt, source: "inline SVG" }) : null;
+  const src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`;
+  if (inLabel) return createElement(FormPlainImage, { key, src, rawSrc: "inline SVG", alt });
+  return createElement(FormImage, { key, src, rawSrc: "inline SVG", alt });
+}
+
+function mermaidSourceFor(pre: Element): string | undefined {
+  const classes = pre.getAttribute("class") ?? "";
+  const code = pre.querySelector("code");
+  const codeClasses = code?.getAttribute("class") ?? "";
+  if (!/(?:^|\s)(?:language-)?mermaid(?:\s|$)/i.test(classes) && !/(?:^|\s)(?:language-)?mermaid(?:\s|$)/i.test(codeClasses)) return undefined;
+  return (pre.textContent ?? "").trim();
+}
+
+function formNode(node: ChildNode, ctx: FormCtx, key: string, inLabel = false): ReactNode {
   if (node.nodeType === 3) return node.textContent;
   if (node.nodeType !== 1) return null;
   const element = node as Element;
   if (ctx.adopted.has(element)) return null;
-  let out = formElement(element, ctx, key);
+  let out = formElement(element, ctx, key, inLabel);
   const label = ctx.rows.get(element);
   if (label) {
     out = createElement("div", { key, className: "extension-choice" }, out, formElement(label, ctx, `${key}.label`));
@@ -241,11 +370,17 @@ function formNode(node: ChildNode, ctx: FormCtx, key: string): ReactNode {
   return other ? createElement(Fragment, { key }, out, otherBox(other, ctx, `${key}.other`)) : out;
 }
 
-function formElement(element: Element, ctx: FormCtx, key: string): ReactNode {
+function formElement(element: Element, ctx: FormCtx, key: string, inLabel = false): ReactNode {
   const tag = element.localName;
+  if (tag === "img") return formImageElement(element, ctx, key, inLabel);
+  if (tag === "svg") return formSvgElement(element, ctx, key, inLabel);
   if (DROPPED_TAGS[tag]) return null;
-  const children = Array.from(element.childNodes, (child, index) => formNode(child, ctx, `${key}.${index}`));
+  const children = Array.from(element.childNodes, (child, index) => formNode(child, ctx, `${key}.${index}`, inLabel || tag === "label"));
   if (!FORM_TAGS[tag]) return createElement(Fragment, { key }, ...children);
+  if (tag === "pre") {
+    const mermaid = mermaidSourceFor(element);
+    if (mermaid !== undefined) return createElement(MermaidBlock, { key, code: mermaid, defaultPreview: true });
+  }
   const attr = (name: string) => element.getAttribute(name) ?? undefined;
   const length = (name: string) => element.hasAttribute(name) ? Number(element.getAttribute(name)) : undefined;
   const props: Record<string, unknown> = { key };
@@ -396,13 +531,14 @@ export function ExtensionDialog({
   const formRef = useRef<HTMLFormElement>(null);
   // Parsed in an inert document and never attached: only formNode's elements reach the page.
   const otherLabel = t("chatWindow.askOther");
+  const fileSource = useContext(WorkspaceFileContext);
   const formContent = useMemo(() => {
     if (request.method !== "formDialog") return null;
     const doc = new window.DOMParser().parseFromString(request.args[0], "text/html");
     const root = doc.querySelector("form") ?? doc.body;
-    const ctx = planForm(root, `form-${request.id}`, otherLabel);
+    const ctx = planForm(root, `form-${request.id}`, otherLabel, fileSource);
     return Array.from(root.childNodes, (node, index) => formNode(node, ctx, String(index)));
-  }, [request, otherLabel]);
+  }, [request, otherLabel, fileSource]);
   // Required groups with an Other answer are validated through that answer's text box.
   useEffect(() => {
     if (formRef.current) syncOtherValidity(formRef.current);

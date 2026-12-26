@@ -1,77 +1,67 @@
 "use client";
 
-import type { AgentMessage, BashExecutionMessage, ToolResultMessage } from "@/lib/types";
+import { useEffect, useState, type ReactNode } from "react";
+import type { BashExecutionMessage } from "@/lib/types";
 import { useI18n } from "@/lib/i18n";
+import { formatTurnDuration } from "@/lib/turn-stats";
 import { MessageView } from "./MessageView";
 
-/** What `ChatLiveTail` needs from `ChatWindow`: the not-yet-committed end of the running turn. */
+/** The run that is on, as its one status line shows it. */
+export interface RunStatus {
+  /** What the agent does now. */
+  label: string;
+  /** Tool calls of the run so far. */
+  steps: number;
+  /** When the run began; null while unknown. */
+  startedAt: number | null;
+  /** Subagents at work and the current todo phase. */
+  extras: string[];
+}
+
 export interface ChatLiveTailProps {
-  /** The reply omp is streaming, also while held until its committed row replaces it. */
-  streamingMessage: Partial<AgentMessage> | null;
-  /** True while omp is still generating `streamingMessage`; false for a finished reply held until its saved row appears. */
-  isStreaming: boolean;
-  liveTokensPerSecond?: number | null;
-  /** Running tools no message renders yet, shown as status rows while tool calls are collapsed. */
-  pendingToolHeaders: { id: string; name: string }[];
+  status: RunStatus | null;
+  /** A prompt omp has not echoed yet: its turn does not exist, so it precedes the status line. */
+  held?: ReactNode;
   /** `!command` results omp holds back until a later prompt records them. */
   deferredBash: BashExecutionMessage[];
   /** A `!command` the user started that has no result yet. */
   pendingBash: { command: string; excludeFromContext: boolean } | null;
-  toolResults: Map<string, ToolResultMessage>;
-  modelNames: Record<string, string>;
-  cwd: string | undefined;
-  onOpenFile?: (filePath: string) => void;
   sessionId: string | undefined;
-  toolCallsDefaultCollapsed: boolean;
-  expandThinkingByDefault: boolean;
-  hideThinking: boolean;
 }
 
-/** The running turn's live end after the committed transcript: streaming reply, pending tool rows, `!command` output. */
-export function ChatLiveTail({
-  streamingMessage, isStreaming, liveTokensPerSecond, pendingToolHeaders, deferredBash, pendingBash, toolResults, modelNames, cwd, onOpenFile, sessionId,
-  toolCallsDefaultCollapsed, expandThinkingByDefault, hideThinking,
-}: ChatLiveTailProps) {
-  const { t } = useI18n();
+/** Ticks in its own leaf, so a second passing renders nothing else. */
+function ElapsedTime({ since }: { since: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  // The start is omp's clock: a browser running behind it starts at zero.
+  return <>{formatTurnDuration(Math.max(1000, now - since))}</>;
+}
+
+function RunStatusRow({ status }: { status: RunStatus }) {
+  const { tn } = useI18n();
+  const label = [status.label, ...status.extras].join(" · ");
+  return (
+    <div className="chat-status-row" data-status-row>
+      <span aria-hidden className="live-status-dot live-pulse inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+      <span role="status" className="chat-status-label" title={label}>{label}</span>
+      <span className="chat-status-meta" aria-live="off">
+        {status.steps > 0 && tn("chatWindow.stepCount", status.steps)}
+        {status.steps > 0 && status.startedAt !== null && " · "}
+        {status.startedAt !== null && <ElapsedTime since={status.startedAt} />}
+      </span>
+    </div>
+  );
+}
+
+/** What follows the running turn: its status line, then `!command` output, which is no part of the turn. */
+export function ChatLiveTail({ status, held, deferredBash, pendingBash, sessionId }: ChatLiveTailProps) {
   return (
     <>
-      {/* Also while held: a finished reply stays until its saved row
-          replaces it in the same render (useAgentSession-stream). */}
-      {streamingMessage && (
-        <MessageView
-          key={streamingMessage.timestamp ?? "stream"}
-          message={streamingMessage as AgentMessage}
-          isStreaming={isStreaming}
-          modelNames={modelNames}
-          cwd={cwd}
-          onOpenFile={onOpenFile}
-          toolResults={toolResults}
-          toolCallsDefaultCollapsed={toolCallsDefaultCollapsed}
-          expandThinkingByDefault={expandThinkingByDefault}
-          hideThinking={hideThinking}
-          liveTokensPerSecond={liveTokensPerSecond}
-        />
-      )}
-
-      {toolCallsDefaultCollapsed && pendingToolHeaders.map((tool) => (
-        <div
-          key={tool.id}
-          role="status"
-          aria-label={t("chatWindow.runningNamed", { names: tool.name })}
-          style={{
-            display: "flex", alignItems: "center", gap: 7,
-            marginBottom: 8, padding: "6px 10px",
-            border: "1px solid color-mix(in srgb, var(--status-success) 25%, transparent)",
-            borderRadius: "var(--radius-control)",
-            background: "color-mix(in srgb, var(--status-success) 4%, transparent)",
-            color: "var(--text-muted)", fontSize: 12,
-          }}
-        >
-          <span aria-hidden className="live-status-dot live-pulse inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
-          <span style={{ color: "var(--status-success)", fontFamily: "var(--font-mono)", fontWeight: 600, fontSize: 11 }}>{tool.name}</span>
-        </div>
-      ))}
-
+      {held}
+      {status && <RunStatusRow status={status} />}
       {deferredBash.map((message, index) => (
         <MessageView
           key={index}

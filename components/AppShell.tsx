@@ -28,7 +28,7 @@ import { NotificationBell } from "./NotificationBell";
 import { BranchNavigator } from "./BranchNavigator";
 import { LanguageSwitcher } from "./LanguageSwitcher";
 import { CommandPaletteMount } from "./CommandPaletteMount";
-import { Check, ChevronDown, Command, Ellipsis, Folder, GitBranch, History, Menu, PanelLeft, PanelRight, Server, Terminal, Wand2, Zap } from "lucide-react";
+import { Check, ChevronDown, Command, Ellipsis, Folder, GitBranch, History, Images, Menu, PanelLeft, PanelRight, Server, Terminal, Wand2, Zap } from "lucide-react";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 import { FullscreenButton } from "./FullscreenButton";
 import { RescanSessionsButton } from "./RescanSessionsButton";
@@ -109,7 +109,10 @@ import {
 import type { UpgradeApproval, UpgradePlan } from "@/lib/upgrade-types";
 import { UpdateToastBody } from "./UpdateToast";
 import { ArchiveBrowser } from "./ArchiveBrowser";
+import { ShownImagesGallery } from "./ShownImagesGallery";
+import type { ShownImageGalleryItem } from "@/lib/shown-images";
 import { publishSessionsChanged } from "@/lib/session-change-bus";
+import { firstMessageLabel } from "@/lib/session-title";
 // The settings shell is part of the app bundle so opening it does not fetch or compile a modal chunk. The right panel (viewer included) is a separate chunk, preloaded on the first pointerdown or keydown and mounted on first open.
 // No loading placeholder: it would take the panel's place in the layout (on
 // phones, squeezing out the chat) for a frame even when the code is cached.
@@ -119,6 +122,7 @@ const RightPanel = dynamic(() => import("./RightPanel").then((m) => m.RightPanel
 
 const TOOL_CALLS_COLLAPSED_STORAGE_KEY = "omp-web:tool-calls-collapsed";
 const HIDE_TOOL_ACTIVITY_STORAGE_KEY = "omp-web:hide-tool-activity";
+const KEEP_AGENT_COMMENTS_STORAGE_KEY = "omp-web:keep-agent-comments";
 const NEVER_FOLD_ACTIVITY_STORAGE_KEY = "omp-web:never-fold-activity";
 const SHOW_TOOL_CALLS_UNFOLDED_STORAGE_KEY = "omp-web:show-tool-calls-unfolded";
 // Off by default, so the transcript keeps collapsing reasoning until asked.
@@ -240,6 +244,7 @@ export function AppShell({ appName }: { appName: string }) {
   const [sidebarWidth, setSidebarWidth] = useState<number>(SIDEBAR_DEFAULT_WIDTH);
   const [toolCallsDefaultCollapsed, setToolCallsDefaultCollapsed] = useState(true);
   const [hideToolActivity, setHideToolActivity] = useState(true);
+  const [keepAgentComments, setKeepAgentComments] = useState(false);
   const [neverFoldActivity, setNeverFoldActivity] = useState(false);
   const [showToolCallsUnfolded, setShowToolCallsUnfolded] = useState(false);
   // "Expand thinking blocks by default" — like the tool-call preference, a
@@ -280,6 +285,7 @@ export function AppShell({ appName }: { appName: string }) {
     try {
       setToolCallsDefaultCollapsed(window.localStorage.getItem(TOOL_CALLS_COLLAPSED_STORAGE_KEY) !== "false");
       setHideToolActivity(window.localStorage.getItem(HIDE_TOOL_ACTIVITY_STORAGE_KEY) !== "false");
+      setKeepAgentComments(window.localStorage.getItem(KEEP_AGENT_COMMENTS_STORAGE_KEY) === "true");
       setNeverFoldActivity(window.localStorage.getItem(NEVER_FOLD_ACTIVITY_STORAGE_KEY) === "true");
       setShowToolCallsUnfolded(window.localStorage.getItem(SHOW_TOOL_CALLS_UNFOLDED_STORAGE_KEY) === "true");
       setExpandThinkingByDefault(window.localStorage.getItem(EXPAND_THINKING_STORAGE_KEY) === "true");
@@ -304,6 +310,14 @@ export function AppShell({ appName }: { appName: string }) {
     setHideToolActivity(hide);
     try {
       window.localStorage.setItem(HIDE_TOOL_ACTIVITY_STORAGE_KEY, String(hide));
+    } catch {
+      // The preference still applies for this page load.
+    }
+  }, []);
+  const handleKeepAgentCommentsChange = useCallback((keep: boolean) => {
+    setKeepAgentComments(keep);
+    try {
+      window.localStorage.setItem(KEEP_AGENT_COMMENTS_STORAGE_KEY, String(keep));
     } catch {
       // The preference still applies for this page load.
     }
@@ -858,6 +872,16 @@ export function AppShell({ appName }: { appName: string }) {
   const autoNameTimerRef = useRef<TimerHandle | undefined>(undefined);
   const activeSelectedSessionId = selectedSession?.id ?? null;
   const activeSelectedSessionHostId = selectedSession?.hostId;
+  // Shown images come from the transcript ChatWindow already has (no fetch per message); the gallery fetches
+  // the full history once when it opens. ChatWindow clears the list when it unmounts (session switch).
+  const [shownGalleryOpen, setShownGalleryOpen] = useState(false);
+  const [loadedShownImages, setLoadedShownImages] = useState<ShownImageGalleryItem[]>([]);
+  const handleShownImagesChange = useCallback((images: ShownImageGalleryItem[] | null) => {
+    setLoadedShownImages(images ?? []);
+  }, []);
+  useEffect(() => {
+    setShownGalleryOpen(false);
+  }, [activeSelectedSessionId]);
   const activeSessionIdRef = useRef<string | null>(activeSelectedSessionId);
   const activeSessionTargetRef = useRef<{ id: string; hostId?: string } | null>(
     activeSelectedSessionId ? { id: activeSelectedSessionId, hostId: activeSelectedSessionHostId } : null,
@@ -2380,6 +2404,8 @@ export function AppShell({ appName }: { appName: string }) {
             onToolCallsDefaultCollapsedChange={handleToolCallsDefaultCollapsedChange}
             hideToolActivity={hideToolActivity}
             onHideToolActivityChange={handleHideToolActivityChange}
+            keepAgentComments={keepAgentComments}
+            onKeepAgentCommentsChange={handleKeepAgentCommentsChange}
             neverFoldActivity={neverFoldActivity}
             onNeverFoldActivityChange={handleNeverFoldActivityChange}
             showToolCallsUnfolded={showToolCallsUnfolded}
@@ -2504,6 +2530,24 @@ export function AppShell({ appName }: { appName: string }) {
                 >
                   <History size={16} strokeWidth={1.8} aria-hidden="true" />
                 </button>
+                {loadedShownImages.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isMobile && mobileToolsRef.current) {
+                        mobileToolsRef.current.open = false;
+                        setActiveTopPanel(null);
+                      }
+                      setShownGalleryOpen(true);
+                    }}
+                    title={t("shownImages.open", { count: loadedShownImages.length })}
+                    aria-label={t("shownImages.open", { count: loadedShownImages.length })}
+                    className="shell-toolbar-btn shell-shown-images-trigger ui-focus-ring"
+                  >
+                    <Images size={16} strokeWidth={1.8} aria-hidden="true" />
+                    <span className="shell-shown-images-count" aria-hidden="true">{loadedShownImages.length}</span>
+                  </button>
+                )}
                 <BranchNavigator
                   tree={branchTree}
                   activeLeafId={branchActiveLeafId}
@@ -2581,7 +2625,7 @@ export function AppShell({ appName }: { appName: string }) {
           {/* Center Zone: Workspace & Session Breadcrumb + Auto-name action */}
           {showChat && (() => {
             const effectiveProject = selectedSession?.projectRoot ?? selectedSession?.cwd ?? activeCwd ?? "";
-            const sessionTitle = selectedSession?.name || selectedSession?.firstMessage || t("appShell.newSession");
+            const sessionTitle = selectedSession?.name || firstMessageLabel(selectedSession?.firstMessage ?? "") || t("appShell.newSession");
             const hasMessages = Boolean(
               selectedSession
               && (sessionStats?.userMessages ?? selectedSession.messageCount) > 0,
@@ -2955,12 +2999,14 @@ export function AppShell({ appName }: { appName: string }) {
               onSystemPromptChange={handleSystemPromptChange}
               onSystemPromptLoaderChange={handleSystemPromptLoaderChange}
               onSessionStatsChange={handleSessionStatsChange}
+              onShownImagesChange={handleShownImagesChange}
               onSessionStatsPanelOpen={openSessionStatsPanel}
               sessionInfoContainer={sessionInfoContainer}
               onGenerationSpeedChange={handleGenerationSpeedChange}
               onOpenProviders={() => setSettingsTab("providers")}
               toolCallsDefaultCollapsed={toolCallsDefaultCollapsed}
               hideToolActivity={hideToolActivity}
+              keepAgentComments={keepAgentComments}
               neverFoldActivity={neverFoldActivity}
               showToolCallsUnfolded={showToolCallsUnfolded}
               expandThinkingByDefault={expandThinkingByDefault}
@@ -3092,6 +3138,12 @@ export function AppShell({ appName }: { appName: string }) {
 
     </div>
     <LocalDaemonBanner />
+    <ShownImagesGallery
+      open={shownGalleryOpen}
+      sessionId={activeSelectedSessionId}
+      loadedImages={loadedShownImages}
+      onClose={() => setShownGalleryOpen(false)}
+    />
     <AppUpdateDialog open={appUpdateDialogOpen} update={appUpdate} phase={appUpdatePhase} visibleStage={appUpdateVisibleStage} error={appUpdateError} plan={appUpdatePlan} planStatus={appUpdatePlanStatus} onRefreshPlan={refreshAppUpdatePlan} onCheckStatus={checkStalledAppUpdate} onProceed={(approval) => void proceedWithAppUpdate(approval)} onNotNow={dismissAppUpdate} />
     {archiveBrowserOpen && (
       <ArchiveBrowser

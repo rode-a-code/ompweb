@@ -214,7 +214,7 @@ lib/
     tools.ts           the five tools (`GITHUB_TOOL_NAMES`, `GITHUB_REPLAY_SAFE_TOOLS`), run after agent-tools' enabled and rate checks
   provider-accounts.ts distinct omp accounts per provider from `omp usage` reports (Models → provider detail)
   provider-resets.ts    spending one saved limit reset: the live listing, the time window an automatic attempt checks right before the spend, and omp's failing exit, a refusal only when it is one of omp's own "nothing was spent" messages (anything else is `reset_unconfirmed`). One record per use in `<agent dir>/omp-web/reset-claims/`, taken exclusively: two ompweb servers on one agent dir, or the user's click and the automatic timer, never spend one use twice nor a second credit racing it; a credit with several uses is tried again only once the listing counts fewer
-  expiring-resets.ts   "Use saved resets before they expire" (web setting `autoUseExpiringResets`, off by default): a server timer that looks every minute, reads the usage every 5 min and spends the reset spent next while it has 2 to 10 minutes left (for Codex, which names none, the one that expires first; credits expiring together count as its uses); tries again each minute until it is used or expired, and tells through the `resetUsed` notification
+  expiring-resets.ts   "Use saved resets before they expire" (web setting `autoUseExpiringResets`, on unless switched off): a server timer that looks every minute, reads the usage every 5 min and spends the reset spent next while it has 2 to 10 minutes left (for Codex, which names none, the one that expires first; credits expiring together count as its uses); tries again each minute until it is used or expired, and tells through the `resetUsed` notification
   agent-client.ts      agent commands from the tab: POST /api/agent/[id], or the worker's browser link in the `ws` transport; records each command's `action` sample
   agent-command.ts     `runAgentCommand`: the one command path behind POST /api/agent/[id] and a browser link's `cmd`
   app-worker.ts        browser: the one service-worker registration (`ensureAppWorker`, also used by notification-client.ts), waiting-update state and `applyAppUpdate`, the `beforeinstallprompt` install offer
@@ -228,6 +228,8 @@ lib/
   file-access.ts       allowed file roots for /api/files and worktrees
   file-authorization.ts  single allow-list gate for /api/files and the file channel: allowed roots, the session's own `local://` directory (confined, symlinks included) or the session transcript's references
   media-cache.ts       tool-result images → /api/media URLs; media copies + thumbnails
+  shown-images.ts      show_image host tool (definition, argument validation, result/card/gallery parsing; pure, browser and server)
+  shown-images-server.ts server-side show_image: reads the file on the session's host through the workspace file ops (authorization included) and prepares the image with Bun.Image (magic bytes, 2048 px cap, animated GIF cap, result size budget)
   file-paths.ts        client/server path encoding helpers; `getFileApiUrl`, the one builder of a file tab's `/api/files` URLs
   local-uri.ts         `local://` parsing exactly as omp's local-protocol.ts reads it (pure; browser and server)
   session-local-files.ts  daemon side: a session's `local://` root (`sessionLocalRootFor`: verified live-file hint, else the daemon's session index, then `sessionLocalRoot`), a path resolved inside it, and the file gate's check
@@ -293,7 +295,9 @@ components/
   SubagentTranscript.tsx  read-only conversation in the main pane; the parent ChatWindow stays mounted
   MessageView.tsx     renders one message (user/assistant/toolCall/toolResult)
   CommandPalette.tsx  ⌘K/Ctrl+K palette (cmdk): session switch, new session, theme
-  ImageLightbox.tsx   click-to-preview lightbox for chat images (ClickableImage)
+  ImageLightbox.tsx   full-screen image viewer for chat images (ClickableImage) and shown-image galleries; previous/next across several images, native modal dialog
+  ShownImage.tsx      show_image transcript card: running placeholder, error line, reserved-box image(s), caption, tap opens the lightbox
+  ShownImagesGallery.tsx  session gallery dialog (newest first) + `useSessionShownImages` (the existing full context route); header entry point in AppShell
   BranchNavigator.tsx in-session branch switcher
   NotificationList.tsx notification history list + Mark all read/Clear actions (mobile right-panel tab, desktop bell popover)
   NotificationBell.tsx desktop top-bar bell: unread badge + floating NotificationList popover
@@ -1100,32 +1104,58 @@ wait for that commit:
   collapsed" setting is off — that is what that setting means. `AppShell` must
   pass `toolCallsDefaultCollapsed` into `ChatWindow`; without it the setting is
   inert (the chat then always collapses).
-- `CommittedTranscript` renders the newest turn flat only while the UI "Hide
-  tool activity while working" setting is off; with it on (the default) the
-  running turn folds into one **Process details** row per activity run, like a
-  finished turn. `AppShell` must pass `hideToolActivity` into `ChatWindow` for
-  the switch to do anything. The fold row is the expand affordance, so a hidden
-  tool call is one click away rather than gone.
+- **A running turn only grows at its end; saving a message moves nothing and
+  remounts nothing.** One component renders every turn (`TurnView`,
+  `components/ChatWindow-turn.tsx`), live messages included: `ChatWindow`
+  places the unsaved and streaming messages into the transcript by timestamp
+  (`withLiveMessages`, `lib/chat-run.ts`), and every message sits in a wrapper
+  whose key survives saving (`turnMessageKeys` / `segmentKeys`: omp's timestamp,
+  never the entry id; turns are keyed by their anchor, `assignTurnKeys`). A
+  finished message stays in `streamState.unsaved` until the transcript holds its
+  copy or a reply that finished after it (`unsavedMessages`: omp saves in order
+  and leaves some out), and the run stays on until then or until the transcript
+  was read after the run ended (`streamState.settled`), so nothing vanishes
+  between `message_end` and the save. An error with nothing else to show is not
+  held (`hasContentToHold`). Anything that mounts, unmounts, wraps or
+  rewraps under a follower reads as jumping: keep live-only UI in the fixed-height
+  status row, and keep disclosure labels to one line.
+- While a run is on, `ChatLiveTail` shows one **status row** (`data-status-row`:
+  activity, step count, elapsed time ticking in its own leaf) right after the
+  running turn; it replaces the composer's status bar and per-tool pending rows.
+  It shows from Send: a prompt on its way to omp counts (`sendingSince`).
+  `!command` output and held messages come after it. Its height
+  (`--turn-tail-height` in `globals.css`) equals the action bar that takes its
+  slot under the final reply, so ending a run does not move that reply.
+- With the UI "Hide tool activity while working" setting on (the default) the
+  running turn shows one **activity row** per run of steps between comments
+  (`data-activity-row`: steps and time, open state held by `ChatWindow`); off, it
+  shows every message flat. Running turns have no header and no action bars on
+  replies. `AppShell` must pass `hideToolActivity` into `ChatWindow`.
+- A finished turn closes **once**: a header (`data-turn-header`: steps, hidden
+  comments, duration, tokens) above its final reply, errors, shown images and
+  `!command` output (`planTurnFold`). Open, the comments stand in full between
+  activity rows; "Keep agent comments visible after a turn"
+  (`omp-web:keep-agent-comments`) opens them by default. A run folds only when
+  it is over, its messages are saved and the live state is known
+  (`nextFoldState`; a run that starts in this chat owns only the prompt it
+  answers, one it attaches to also the unfinished turns before it); a turn whose run ended while the reader was scrolled away or
+  selecting text stays open for that mount.
 - Two more UI switches shape the fold, both planned in
   `planTurnSegments` (`lib/chat-transcript-plan.ts`): `showThinking`
   (driven by "Expand thinking blocks by default") and `showToolCalls` ("Show
-  tool calls outside Process details", `omp-web:show-tool-calls-unfolded`)
+  tool calls outside activity rows", `omp-web:show-tool-calls-unfolded`)
   treat those blocks like text, so they never fold. A text segment can
-  therefore carry thinking, and `ChatWindow` passes its `sourceBlockIndices`
+  therefore carry thinking, and the turn passes its `sourceBlockIndices`
   so deferred thinking loads the right block. "Never fold tool activity"
-  (`omp-web:never-fold-activity`, planner option `neverFold`) plans every turn
-  as standalone message rows, so the render window still counts messages and a
-  long turn never mounts at once; it overrides "Hide tool activity while working".
-- **Process details rows of a finished turn each show their own duration and
-  token totals** (`summarizeTurnFolds`, `lib/turn-stats.ts`: from the previous
-  timestamped message of the turn to the last message the fold owns; a message
-  split over several segments counts once, and reply text alone belongs to no
-  fold). A turn with several folds adds one "Whole turn: …" line at its end; a
-  single fold carries the turn whole. Between folds, a reply whose model an
-  earlier reply of the turn already named shows no model label (`hideModelLabel`)
-  and keeps its Copy / Read / Fork bar for hover, keyboard focus or a tap
-  (`revealActions`, `.message-assistant-footer` in `app/globals.css`); only the
-  turn's last reply shows it for good. A running turn stays flat, as before.
+  (`omp-web:never-fold-activity`) plans every turn as standalone message rows,
+  so the render window still counts messages and a long turn never mounts at
+  once; it overrides "Hide tool activity while working".
+- Activity rows time themselves (`summarizeTurnFolds`, `lib/turn-stats.ts`: from
+  the previous timestamped message of the turn to the last message the row owns);
+  tokens appear in the header only. The model is named once per turn and where it
+  changes (`hideModelLabel`), and only the final reply keeps its Copy / Read /
+  Fork bar on show; earlier replies reveal it on hover, keyboard focus or a tap
+  (`revealActions`).
 - **Attached images and files lie over the transcript, not between it and the
   composer**: `ChatInput` renders its chips into the layer `ChatWindow` lends
   (`attachmentLayer`, `useAttachmentOverlay` in
@@ -1133,8 +1163,8 @@ wait for that commit:
   transcript's bottom edge that takes no pointer (the gaps reach the
   transcript, each chip its own). The transcript keeps room for the strip
   (`transcriptMinHeight` plus a spacer above the end sentinel), the
-  jump-to-bottom button moves up with it, and a reader at the bottom stays
-  there while it appears, changes or goes. Whatever sits between the transcript
+  jump-to-bottom button moves up with it, and a following reader stays at the
+  end while it appears, changes or goes. Whatever sits between the transcript
   and the input (Tasks / Subagents cards, an attached question, the goal bar)
   is never covered: the strip never leaves the transcript box.
 - `tool_execution_update` is coalesced per tool call at display rate in
@@ -1143,8 +1173,10 @@ wait for that commit:
   updates").
   `message_end` drops the pending `message_update` (the committed message
   supersedes it) but must NOT drop buffered tool updates.
-- Live entries are cleared on `agent_start`, terminal `agent_end`, prompt
-  send/settlement failure — a tool must never leak into the next run.
+- Live entries are cleared on `agent_start`, prompt send/settlement failure and
+  abort; terminal `agent_end` drops the running (`partial`) ones and keeps the
+  finished ones until the transcript has them — a tool must never leak into the
+  next run.
 
 ### Reasoning display ("Expand thinking blocks by default")
 - `ThinkingBlock` (`components/MessageView.tsx`) seeds `expanded` from
@@ -1159,7 +1191,7 @@ wait for that commit:
 - Auto-expanded historical blocks are `deferred` (thinking text is fetched on
   demand), so a mount effect loads their content through the same loader the
   click path uses — one request per mount, cached per (session, entry, block).
-- While the preference is on, thinking never folds into **Process details**:
+- While the preference is on, thinking never folds into activity rows:
   a streamed block mounts expanded, and folding it when the step commits would
   hide it in a closed row, which reads as the block collapsing on its own.
 
@@ -1933,23 +1965,25 @@ during the wait.
 - **Still read on main, from this machine's own files:** transcript search (`session-content-search.ts`, `/api/sessions/search`), the session watcher (`session-watcher.ts`), this machine's archive list/restore (linked hosts' go through their daemons), import, this machine's usage (`usage-db.ts`; linked hosts' usage comes through `lib/hosts/usage-sync.ts`), subagent history and local file-reference readers. Their main-side session caches are invalidated separately. Workspace shell-output authorization and bytes now come from the owning daemon; new remote-capable readers must use the host seam.
 
 ### Chat scroll-follow
-- `useAgentSession` follows the conversation: the effect depends on both
-  `messages` (boundaries) and `streamState` (every token batch) and throttles
-  to one `requestAnimationFrame` while a run is active (`followScrollFrameRef`).
-- A manual scroll-up sets `completionScrollAllowedRef = false` and disables
-  following until the next prompt; `scrollUserMsgToTop` handles the
-  pending-scroll after sending.
-- A `ResizeObserver` on the chat scroller (`ChatWindow`, beside `nearBottom`)
-  keeps a reader whose previous view reached the bottom there when the
-  scroller changes height (phone keyboard, composer or ask panel growing). It
-  judges by the previous height, so content that grew below the reader (an
-  expanded tool call) does not count as being at the bottom.
-- Programmatic smooth scrolling must respect `prefers-reduced-motion`
-  (`usePrefersReducedMotion` in `hooks/usePrefersReducedMotion.ts` — also the
-  only way to stop SVG SMIL animations, which CSS cannot).
-- A jump to a sidebar search hit calls `holdScrollPosition()` (`useAgentSession`):
-  it marks the initial scroll done and stops following, as a manual scroll-up
-  would, so the next frame does not pull the reader back to the bottom.
+- One owner: `useFollowBottom` (`hooks/useFollowBottom.ts`, used by
+  `useAgentSession`). A `ResizeObserver` on the chat scroller and its content
+  wrapper (`display: flow-root`, so child margins count) sets `scrollTop` to the
+  end before each paint while following. Never add a second pin (effect, rAF,
+  `scrollIntoView`): competing pins are what made the chat jump.
+- "Following" is a flag, not geometry: only the reader's own scrolling
+  (wheel, touch, keys, scrollbar, minimap — `followAfterScroll`,
+  `lib/chat-follow.ts`) or opening a disclosure stops it. It resumes on
+  sending, on scrolling (or wheeling) down to the end, and when a height change
+  leaves the reader there (content shrank, or the chat cannot scroll —
+  `followAfterResize`). An upward wheel at the start or in a chat too short to
+  scroll changes nothing. A text selection pauses the pin. While following, the
+  scroller has `overflow-anchor: none`. A layout that must be pinned before the
+  next paint calls `follow.sync()` (the attachment overlay does).
+- Only the jump button scrolls smoothly, and it respects
+  `prefers-reduced-motion` (`usePrefersReducedMotion` is also the only way to
+  stop SVG SMIL animations, which CSS cannot).
+- A jump to a sidebar search hit calls `follow.hold()`, so the next frame does
+  not pull the reader back to the bottom.
 
 ### Search hits in the chat (`/api/sessions/[id]/matches`, `hooks/useChatSearchHighlights.ts`)
 - While the sidebar search has a query, each session row's chevron lists its
@@ -1974,8 +2008,8 @@ during the wait.
   `#123`/`agent://` ref, and block-level raw HTML; the jump then lands near it.
 - Painting uses the CSS Custom Highlight API (`omp-search`,
   `omp-search-current` in `globals.css`), repainted on DOM mutations; browsers
-  without it still jump. A jump widens the lazy render window
-  (`revealMessage`) first. Each click is a new target object used once:
+  without it still jump. A jump widens the lazy render window and opens the
+  turn header or activity row that hides the message (`revealMessage`) first. Each click is a new target object used once:
   `onSearchTargetHandled` drops it in AppShell, so reopening the session later
   does not jump again. AppShell also drops a pending target when the query
   changes or another session opens, and the hook drops one whose entry the
@@ -2204,6 +2238,15 @@ during the wait.
 - Every file-tab URL uses `getFileApiUrl` with that tab's host ID and source session ID, including both Download controls. `authorizeFileAccess` grants session-local access only for reads, downloads and file watch, never listing. It confines realpaths even when the transcript names the path. Both it and the resolver apply `isOmpSecretFile`: owned credentials and symlink/hard-link aliases stay private, while independent `agent.db` or `models.yml` artifacts remain usable.
 - The daemon file watch re-authorizes its target and rejects a pathname swapped for an outside symlink without reporting the outside file's metadata. Its error ends the subscription; a fresh subscription performs authorization again.
 - A session-local absolute target takes precedence over workspace-relative fallback, even if a workspace contains a file mirroring its entire pathname or the artifact is missing. Apply its local-root realpath restriction even when a broader config/workspace root also admits the path.
+
+### show_image and shown images (`lib/shown-images.ts`, `lib/shown-images-server.ts`, `components/ShownImage.tsx`, `components/ShownImagesGallery.tsx`)
+- `show_image` is a **server-answered** host tool (`answerShowImageTool` in `rpc-manager.ts`): it runs with no tab open and is always registered through `set_host_tools` with `loadMode: "essential"` (discoverable host tools become bash commands while bash is active), independent of **Agent tools** (the switch only gates the cross-session/GitHub tools). Startup and adopt registrations send it even with no browser, and the server definitions replace a browser registration of the same name. If an extension already defines `show_image` and omp refuses the registration with `RPC host tool "show_image" conflicts with an existing tool`, the legacy send retries without it and a shared daemon channel remembers the conflict and retries its union without `show_image`, so `open_url`/`notify` still register.
+- The agent passes `path` (absolute, workspace-relative, or `local://`) or `paths` (up to 8) plus an optional `caption`. The file is read on the **session's own host** through its workspace file ops (`resolveLocalFile` for `local://`, then `openFile`/`readFileChunk`/`closeFile`) with the session as owner and transcript context, so the same authorization as `/api/files` applies (workspace/local root or the session transcript's reference; a path in Temp works when the transcript names it). A daemon too old for the ops answers a clear "too old" error. Inputs are capped at 20 MB and accepted only as PNG/JPEG/GIF/WebP by magic bytes. Images are downscaled to 2048 px on the long side and, when over the per-call budget of about 1 MiB, re-encoded to WebP stepping quality and size down until they fit. Animated GIFs up to 1 MiB stay as they are; a larger one is shown as its first frame (WebP) and the result text says so. Keeping the per-call result near 1 MiB keeps repeated `agent_end` lines under the 8 MiB host-link line limit.
+- The tool result is one text block of `Shown to the user: <name> (<w>x<h>)` lines followed by the image blocks (omp stores those as blobs; history and live frames reach the browser through `/api/media/<hash>`). Display history strips tool-result `details`, so the card derives names/dimensions from those text lines and the caption from the call's input; `details` is still filled for live snapshots. A repeated `host_tool_call` after a restart answers again (replay-safe).
+- `MessageView` renders `isShownImageCall` blocks with `ShownImage` (placeholder while running, one error line on failure, reserved aspect box, caption, tap opens the lightbox across the call's images). `chat-transcript-plan` keeps these blocks out of tool folds (they are shown images, not activity).
+- The session gallery (`ShownImagesGallery`, opened from the Images button + count in AppShell's chat header actions / phone `…` menu) takes its button, count and immediate list from the loaded transcript ChatWindow already has (`onShownImagesChange`; no fetch per message). Opening the gallery fetches `GET /api/sessions/[id]/context?includePreCompaction=1&deferThinking=1&deferMedia=1` once per open with a loading state, merges older history images after the loaded ones, and keeps the previous list when a refresh fails; an open viewer freezes its image list. Images only in loaded history make the button visible: sessions whose images live only in hidden pre-compaction history (or another branch) show no button today because neither the session list nor the meta answer the shell already reads carries a cheap server-side count. Tapping opens the lightbox across all shown images. There is no "Show in chat" jump: the search-target mechanism needs a text hit in `[data-message-text]`, which a tool-call image never has.
+- Ask forms (`ExtensionDialog` `formElement`) render `<img>`: http(s) as-is, `data:` only for image types, otherwise local paths resolved like markdown images (`resolveLocalFileHref` + `getFileApiUrl` with the chat's host/session/cwd). Inside a `<label>` an image renders as a plain non-clickable `<img>` with a bounded height (picking between pictured options). Inline `<svg>` is serialized with `XMLSerializer` (so `&nbsp;` stays valid XML), sanitized (`parseSvgMarkup`), has theme variables and `currentColor` resolved from the document's computed `--text`/alias values, and is embedded as an image data URI. `<pre class="mermaid">`/`<pre><code class="language-mermaid">` renders through `MermaidBlock` (its CodeBlock Copy is `type="button"` so it never submits the form), and a missing/failed image falls back to its alt text and path. The lightbox is a native modal `<dialog>` (top layer) and `useModalDialog` yields Escape/Tab while any modal `<dialog>` is open, so Escape closes the lightbox and not the ask.
+- File authorization for ask-form and markdown images is unchanged: the existing transcript-reference rule allows an outside-workspace absolute path the session transcript mentions (the ask HTML/tool call is in it), the session cwd covers relative paths, and `isOmpSecretFile` still denies credential files.
 
 ### Voice transcription jobs (`lib/stt-jobs.ts`, `/api/stt`, `hooks/useDictation.ts`)
 - The browser never waits on the STT endpoint: `POST /api/stt` keeps the

@@ -2,9 +2,9 @@
 // transcript messages already in memory. Pure: no new data collection, no
 // settings, no API calls.
 //
-// A "turn" is the anchored range planTranscriptRows hands to
-// renderTranscriptGroupRow: the user message at startIndex and every message
-// up to (not including) endIndex.
+// A "turn" is one range splitTurns returns: its first message (the user prompt,
+// compaction summary or continuation that starts it) at startIndex and every
+// message up to (not including) endIndex.
 //
 // Duration is elapsed time, so it covers waiting, model requests and tool
 // execution — not just generation. It is null when either end lacks a
@@ -12,8 +12,8 @@
 // that do not carry timestamps yet.
 //
 // The whole turn runs from the anchor message to the last timestamped message
-// in it. A turn with several folds shows each fold its own part instead, so
-// the rows never repeat one total: from the previous timestamped message in
+// in it. Each activity row shows the time of its own part instead, so the rows
+// never repeat one total: from the previous timestamped message in
 // the turn (the fold's own message, when an earlier segment already showed its
 // reply text) to the last timestamped message the fold owns — its pieces and
 // the tool results after them, up to the next segment.
@@ -31,7 +31,7 @@
 // usage-service.ts: a present-but-empty record must not turn into a
 // "0 in · 0 out · 0 cached" line. When no record counts, the token totals are
 // null (unavailable), never zero.
-import type { TranscriptSegment } from "./chat-transcript-plan";
+import { isMountNotice, type TranscriptSegment } from "./chat-transcript-plan";
 import type { AgentMessage, AssistantMessage } from "./types";
 
 export interface TurnStats {
@@ -41,18 +41,14 @@ export interface TurnStats {
   inputTokens: number | null;
   /** Output tokens, or null when no usage was reported. */
   outputTokens: number | null;
-  /** Cache-read tokens, or null when no usage was reported. */
-  cacheReadTokens: number | null;
-  /** Cache-write tokens, or null when no usage was reported. */
-  cacheWriteTokens: number | null;
   /** How many assistant messages reported usage. */
   modelRequestCount: number;
 }
 
-/** A finished turn's totals: the turn whole, and each of its folds' own part. */
+/** A turn's totals: the turn whole, and how long each of its folds took. */
 export interface TurnFoldStats {
-  /** One per activity segment of the turn, in segment order. */
-  folds: TurnStats[];
+  /** One per activity segment of the turn, in segment order: its elapsed ms, or null when unavailable. */
+  folds: (number | null)[];
   /** The turn from its anchor to its last timestamped message. */
   whole: TurnStats;
 }
@@ -60,13 +56,11 @@ export interface TurnFoldStats {
 interface UsageSums {
   input: number;
   output: number;
-  cacheRead: number;
-  cacheWrite: number;
   /** Assistant messages that reported usage. */
   requests: number;
 }
 
-interface FoldScan extends UsageSums {
+interface FoldScan {
   /** Index of the fold's first piece. */
   first: number;
   /** The fold owns the messages before this one (tool results under its calls). */
@@ -79,8 +73,6 @@ interface FoldScan extends UsageSums {
   startTs: number | undefined;
   endTs: number | undefined;
 }
-
-const NO_USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, requests: 0 } as const;
 
 function numericTimestamp(message: AgentMessage): number | undefined {
   // Imported and hand-edited files may carry anything: only a finite number is a time.
@@ -102,30 +94,30 @@ function addUsage(sums: UsageSums, usage: AssistantMessage["usage"]): boolean {
   if (inTokens + outTokens + readTokens + writeTokens <= 0) return false;
   sums.input += inTokens;
   sums.output += outTokens;
-  sums.cacheRead += readTokens;
-  sums.cacheWrite += writeTokens;
   sums.requests += 1;
   return true;
 }
 
-/** Totals of a range that ran from `startTs` to `endTs`; a range without both, or that does not advance, has no duration. */
+/** A range without both ends, or that does not advance, has no duration. */
+function elapsed(startTs: number | undefined, endTs: number | undefined): number | null {
+  return startTs !== undefined && endTs !== undefined && endTs > startTs ? endTs - startTs : null;
+}
+
+/** Totals of a range that ran from `startTs` to `endTs`. */
 function toStats(startTs: number | undefined, endTs: number | undefined, sums: UsageSums): TurnStats {
   const reported = sums.requests > 0;
   return {
-    durationMs: startTs !== undefined && endTs !== undefined && endTs > startTs ? endTs - startTs : null,
+    durationMs: elapsed(startTs, endTs),
     inputTokens: reported ? sums.input : null,
     outputTokens: reported ? sums.output : null,
-    cacheReadTokens: reported ? sums.cacheRead : null,
-    cacheWriteTokens: reported ? sums.cacheWrite : null,
     modelRequestCount: sums.requests,
   };
 }
 
 /**
- * The totals of one turn and of each of its folds, in a single pass over the
- * turn's messages. Every assistant message counts once in the turn: one split
- * over several segments (tool calls and reply text) is its first fold's, and
- * reply text alone belongs to no fold, only to the whole.
+ * The totals of one turn and the duration of each of its folds, in a single
+ * pass over the turn's messages. A message split over several segments (tool
+ * calls and reply text) is timed by its folds; reply text alone belongs to none.
  */
 export function summarizeTurnFolds(
   messages: AgentMessage[],
@@ -139,16 +131,15 @@ export function summarizeTurnFolds(
   const shown = new Set<number>();
   for (let idx = 0; idx < segments.length; idx += 1) {
     const segment = segments[idx];
-    if (segment.kind === "text") {
+    if (segment.kind !== "activity") {
       shown.add(segment.index);
       continue;
     }
     const next = segments[idx + 1];
     const first = segment.pieces[0].index;
     folds.push({
-      ...NO_USAGE,
       first,
-      limit: next === undefined ? end : next.kind === "text" ? next.index : next.pieces[0].index,
+      limit: next === undefined ? end : next.kind === "activity" ? next.pieces[0].index : next.index,
       repeated: shown.has(first),
       pieces: new Set(segment.pieces.map((piece) => piece.index)),
       started: false,
@@ -158,16 +149,16 @@ export function summarizeTurnFolds(
     for (const piece of segment.pieces) shown.add(piece.index);
   }
 
-  const whole: UsageSums = { ...NO_USAGE };
+  const whole: UsageSums = { input: 0, output: 0, requests: 0 };
   const wholeStartTs = end - start >= 1 ? numericTimestamp(messages[start]) : undefined;
   let wholeEndTs: number | undefined;
-  const counted = new Set<number>();
   // The latest timestamp the walk has seen: where the next fold's work began.
   let previousTs = wholeStartTs;
   let foldIdx = 0;
   for (let idx = start; idx < end; idx += 1) {
     const message = messages[idx];
-    const ts = numericTimestamp(message);
+    // omp writes this note right before the next prompt, however long after the turn ended.
+    const ts = isMountNotice(message) ? undefined : numericTimestamp(message);
     if (idx > start && ts !== undefined && (wholeEndTs === undefined || ts > wholeEndTs)) wholeEndTs = ts;
     const usage = message.role === "assistant" ? message.usage : undefined;
     if (usage !== undefined) addUsage(whole, usage);
@@ -182,21 +173,17 @@ export function summarizeTurnFolds(
         fold.startTs = fold.repeated ? (numericTimestamp(messages[fold.first]) ?? previousTs) : previousTs;
       }
       if (ts !== undefined && (fold.endTs === undefined || ts > fold.endTs)) fold.endTs = ts;
-      if (usage !== undefined && fold.pieces.has(idx) && !counted.has(idx)) {
-        counted.add(idx);
-        addUsage(fold, usage);
-      }
     }
     if (ts !== undefined) previousTs = ts;
   }
   return {
-    folds: folds.map((fold) => toStats(fold.startTs, fold.endTs, fold)),
+    folds: folds.map((fold) => elapsed(fold.startTs, fold.endTs)),
     whole: toStats(wholeStartTs, wholeEndTs, whole),
   };
 }
 
 /**
- * Short elapsed time for the Process details summary: "45s", "1m 12s",
+ * Short elapsed time for the turn header, activity and status rows: "45s", "1m 12s",
  * "2h 3m". Sub-second turns show nothing, matching formatDuration: a
  * duration that short is noise in a summary line.
  */

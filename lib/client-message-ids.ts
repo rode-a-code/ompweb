@@ -12,6 +12,21 @@ export function readClientMessageIds(value: unknown): string[] | null {
   return new Set(value).size === value.length ? value : null;
 }
 
+/** The queue without the message carrying this native ID; the same object when it holds none. */
+export function withoutQueuedMessage(queue: QueuedMessages, clientMessageId: string): QueuedMessages {
+  const ids = queue.clientMessageIds;
+  const key = (["steering", "followUp"] as const).find((name) => ids?.[name].includes(clientMessageId));
+  if (!ids || !key) return queue;
+  const at = ids[key].indexOf(clientMessageId);
+  const drop = <T,>(list: T[]) => list.filter((_, index) => index !== at);
+  return {
+    ...queue,
+    [key]: drop(queue[key]),
+    clientMessageIds: { ...ids, [key]: drop(ids[key]) },
+    ...(queue.messageOrigins && { messageOrigins: { ...queue.messageOrigins, [key]: drop(queue.messageOrigins[key]) } }),
+  };
+}
+
 /** Parse a native queue while retaining the identity of each validated display slot. */
 export function readQueueSnapshot(value: unknown): QueuedMessages | null {
   if (!value || typeof value !== "object" || !("steering" in value) || !("followUp" in value)) return null;

@@ -11,7 +11,9 @@ import { ClickableImage } from "./ImageLightbox";
 import { translate, useI18n, type Locale } from "@/lib/i18n";
 import { parseCompactionSummary } from "@/lib/compaction-summary";
 import { isEmptyThinkingBlock, isReplyBlock } from "@/lib/message-display";
-import { isPassiveToolContext } from "@/lib/chat-transcript-plan";
+import { isMountNotice, isPassiveToolContext } from "@/lib/chat-transcript-plan";
+import { isShownImageCall } from "@/lib/shown-images";
+import { ShownImage } from "./ShownImage";
 import { Tooltip, Collapsible, CollapsibleTrigger } from "./ui/primitives";
 import { ConfirmDialog } from "./ui/field";
 import { useCopyFeedback } from "@/hooks/useCopyFeedback";
@@ -21,7 +23,6 @@ import { TaskResultPanel } from "./MessageView-task-panel";
 import { HubResultPanel } from "./MessageView-hub-panel";
 import { OriginMessageView } from "./OriginMessageView";
 import { SessionLink } from "./SessionLink";
-import { AT_BOTTOM_PX } from "@/lib/chat-lazy-load";
 import { resolveSessionRef } from "@/lib/session-names";
 import type { SessionOriginRef } from "@/lib/message-origin";
 import { isMessageOverflowing } from "@/lib/message-overflow";
@@ -216,10 +217,12 @@ interface Props {
   editDisabled?: boolean;
   showTimestamp?: boolean;
   prevTimestamp?: number;
-  /** An earlier reply of the same turn already named this model: this one shows no model label. */
+  /** An earlier reply of the same turn already named this model. Unset, a message of activity alone shows no label. */
   hideModelLabel?: boolean;
   /** Not its turn's last reply: the action bar waits for hover, keyboard focus or a tap instead of staying on show. */
   revealActions?: boolean;
+  /** Part of the run that is on: an assistant message gets no action bar. */
+  noActions?: boolean;
   sessionId?: string;
   toolCallsDefaultCollapsed?: boolean;
   /** Open thinking blocks on mount ("Expand thinking blocks by default" in Settings). */
@@ -296,6 +299,7 @@ export function areMessageViewPropsEqual(prev: Props, next: Props): boolean {
     && Object.is(prev.prevTimestamp, next.prevTimestamp)
     && Object.is(prev.hideModelLabel, next.hideModelLabel)
     && Object.is(prev.revealActions, next.revealActions)
+    && Object.is(prev.noActions, next.noActions)
     && Object.is(prev.sessionId, next.sessionId)
     && Object.is(prev.toolCallsDefaultCollapsed, next.toolCallsDefaultCollapsed)
     && Object.is(prev.expandThinkingByDefault, next.expandThinkingByDefault)
@@ -304,7 +308,7 @@ export function areMessageViewPropsEqual(prev: Props, next: Props): boolean {
     && (!prev.isStreaming || Object.is(prev.liveTokensPerSecond, next.liveTokensPerSecond));
 }
 
-export const MessageView = memo(function MessageView({ message, isStreaming, toolResults, modelNames, cwd, onOpenFile, entryId, forkEntryId, forkEditsPrompt, forkClonesSession, onFork, forking, forkDisabled, onEdit, editing, editDisabled, showTimestamp, prevTimestamp, hideModelLabel, revealActions, sessionId, toolCallsDefaultCollapsed = true, expandThinkingByDefault = false, hideThinking = false, sourceBlockIndices, liveTokensPerSecond }: Props) {
+export const MessageView = memo(function MessageView({ message, isStreaming, toolResults, modelNames, cwd, onOpenFile, entryId, forkEntryId, forkEditsPrompt, forkClonesSession, onFork, forking, forkDisabled, onEdit, editing, editDisabled, showTimestamp, prevTimestamp, hideModelLabel, revealActions, noActions, sessionId, toolCallsDefaultCollapsed = true, expandThinkingByDefault = false, hideThinking = false, sourceBlockIndices, liveTokensPerSecond }: Props) {
   if (message.role === "user") {
     const user = message as UserMessage;
     if (user.origin) return <OriginMessageView message={user} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} entryId={entryId} onFork={onFork} forking={forking} forkDisabled={forkDisabled} onEdit={onEdit} editing={editing} editDisabled={editDisabled} />;
@@ -312,7 +316,7 @@ export const MessageView = memo(function MessageView({ message, isStreaming, too
     return <UserMessageView message={user} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} entryId={entryId} onFork={onFork} forking={forking} forkDisabled={forkDisabled} onEdit={onEdit} editing={editing} editDisabled={editDisabled} />;
   }
   if (message.role === "assistant") {
-    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} hideModelLabel={hideModelLabel} revealActions={revealActions} sessionId={sessionId} entryId={entryId} forkEntryId={forkEntryId} forkEditsPrompt={forkEditsPrompt} forkClonesSession={forkClonesSession} onFork={onFork} forking={forking} forkDisabled={forkDisabled} toolCallsDefaultCollapsed={toolCallsDefaultCollapsed} expandThinkingByDefault={expandThinkingByDefault} hideThinking={hideThinking} sourceBlockIndices={sourceBlockIndices} liveTokensPerSecond={liveTokensPerSecond} />;
+    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} hideModelLabel={hideModelLabel} revealActions={revealActions} noActions={noActions} sessionId={sessionId} entryId={entryId} forkEntryId={forkEntryId} forkEditsPrompt={forkEditsPrompt} forkClonesSession={forkClonesSession} onFork={onFork} forking={forking} forkDisabled={forkDisabled} toolCallsDefaultCollapsed={toolCallsDefaultCollapsed} expandThinkingByDefault={expandThinkingByDefault} hideThinking={hideThinking} sourceBlockIndices={sourceBlockIndices} liveTokensPerSecond={liveTokensPerSecond} />;
   }
   if (message.role === "toolResult") {
     // Rendered inline under its toolCall — skip standalone rendering if paired
@@ -320,7 +324,7 @@ export const MessageView = memo(function MessageView({ message, isStreaming, too
   }
   if (message.role === "custom") {
     const custom = message as CustomMessage;
-    if (custom.customType === "xdev-mount-notice" || isPassiveToolContext(custom)) {
+    if (isMountNotice(custom) || isPassiveToolContext(custom)) {
       return null;
     }
     if (custom.customType === "compaction") {
@@ -621,13 +625,11 @@ const QUEUED_HELD_REVEAL_MS = 1000;
 
 /** A message omp-web holds until omp has it (docs/specs/2026-11-04-message-outbox-design.md O1): dimmed, after the
  * live turn, naming the leg it waits on. Delete only while nothing of it can have reached omp; Retry a failed one. */
-export function HeldMessageView({ held, hostLabel, onDelete, onRetry, onReveal }: {
+export function HeldMessageView({ held, hostLabel, onDelete, onRetry }: {
   held: HeldMessage;
   hostLabel?: string;
   onDelete?: (id: string) => void;
   onRetry?: (id: string) => void;
-  /** Called when a bubble that started hidden appears, so the chat can follow it. */
-  onReveal?: () => void;
 }) {
   const { t, locale } = useI18n();
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -638,11 +640,10 @@ export function HeldMessageView({ held, hostLabel, onDelete, onRetry, onReveal }
   const [revealed, setRevealed] = useState(!deferred);
   useEffect(() => {
     if (revealed) return;
-    const reveal = () => { setRevealed(true); onReveal?.(); };
-    if (!deferred) return reveal();
-    const timer = setTimeout(reveal, QUEUED_HELD_REVEAL_MS);
+    if (!deferred) return setRevealed(true);
+    const timer = setTimeout(() => setRevealed(true), QUEUED_HELD_REVEAL_MS);
     return () => clearTimeout(timer);
-  }, [revealed, deferred, onReveal]);
+  }, [revealed, deferred]);
   if (!revealed && deferred) return null;
   const failed = held.state === "failed";
   const status = failed
@@ -764,8 +765,9 @@ function AssistantMessageView({
   onOpenFile,
   showTimestamp,
   prevTimestamp,
-  hideModelLabel = false,
+  hideModelLabel,
   revealActions = false,
+  noActions = false,
   sessionId,
   entryId,
   forkEntryId,
@@ -788,10 +790,10 @@ function AssistantMessageView({
   onOpenFile?: (filePath: string) => void;
   showTimestamp?: boolean;
   prevTimestamp?: number;
-  /** An earlier reply of the same turn already named this model: this one shows no model label. */
   hideModelLabel?: boolean;
   /** Not its turn's last reply: the action bar waits for hover, keyboard focus or a tap instead of staying on show. */
   revealActions?: boolean;
+  noActions?: boolean;
   sessionId?: string;
   entryId?: string;
   /** User entry omp's `branch` command accepts for this reply (see lib/chat-fork.ts). */
@@ -825,13 +827,6 @@ function AssistantMessageView({
   const [actionsOpen, setActionsOpen] = useState(false);
   // What the selection looked like when the press began: clearing it is that tap's first effect, before `click`.
   const selectionBeforePressRef = useRef(false);
-  // The transcript scroller to re-pin after the bar toggles; set only when the reader was at the bottom.
-  const rePinRef = useRef<HTMLElement | null>(null);
-  useLayoutEffect(() => {
-    const scroller = rePinRef.current;
-    rePinRef.current = null;
-    if (scroller !== null) scroller.scrollTop = scroller.scrollHeight;
-  }, [actionsOpen]);
   const texts = (message.content ?? []).filter((block): block is TextContent => block.type === "text").map((block) => block.text);
   const canFork = !!forkEntryId && !!onFork;
   const blockItems = (message.content ?? [])
@@ -934,12 +929,6 @@ function AssistantMessageView({
         const selectedBefore = selectionBeforePressRef.current;
         selectionBeforePressRef.current = false;
         if (selectedBefore || hasTextSelection()) return;
-        // The bar's height joins the transcript's content: a reader at the bottom stays at the bottom, and one who
-        // scrolled up does not jump.
-        const scroller = event.currentTarget.closest<HTMLElement>('[data-selection-scope="chat"]');
-        rePinRef.current = scroller !== null && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - AT_BOTTOM_PX
-          ? scroller
-          : null;
         setActionsOpen((open) => !open);
       } : undefined}
       style={{ marginBottom: 6 }}
@@ -949,9 +938,11 @@ function AssistantMessageView({
         className="message-model-label"
         style={{
           fontSize: 11,
+          // Fixed, so the streaming token badge does not grow the line.
+          lineHeight: "18px",
           color: "var(--text-dim)",
           marginBottom: 4,
-          display: hideHeader || hideModelLabel ? "none" : "flex",
+          display: (hideModelLabel ?? hideHeader) ? "none" : "flex",
           alignItems: "center",
           gap: 6,
         }}
@@ -984,7 +975,7 @@ function AssistantMessageView({
                     const tier = liveTokensPerSecond >= 50 ? "success" : liveTokensPerSecond >= 30 ? "renamed" : liveTokensPerSecond >= 15 ? "warning" : "error";
                     const tone = `var(--status-${tier})`;
                     return (
-                      <span style={{ marginLeft: 6, padding: "1px 6px", borderRadius: 4, background: `color-mix(in srgb, ${tone} 14%, var(--bg-panel))`, color: tone, fontSize: 11, fontWeight: 400 }}>
+                      <span style={{ marginLeft: 6, padding: "1px 6px", lineHeight: "16px", borderRadius: 4, background: `color-mix(in srgb, ${tone} 14%, var(--bg-panel))`, color: tone, fontSize: 11, fontWeight: 400 }}>
                         {t("messageView.tokensPerSecond", { tps: liveTokensPerSecond.toFixed(1) })}
                       </span>
                     );
@@ -999,7 +990,7 @@ function AssistantMessageView({
       <div ref={bodyRef} data-selection-scope="message" tabIndex={-1} style={{ display: "flex", flexDirection: "column", gap: 3 }}>
         {blockItems.map(({ block, originalIndex }) => (
           <BlockView
-            key={`${entryId ?? "stream"}-${originalIndex}`}
+            key={originalIndex}
             block={block}
             toolResults={toolResults}
             isStreaming={isStreaming}
@@ -1059,7 +1050,7 @@ function AssistantMessageView({
         )}
       </div>
 
-      {!isStreaming && (texts.some((text) => text.trim()) || time || canFork || (ttsSupported && speakableText.trim().length > 0)) && (
+      {!isStreaming && !noActions && (texts.some((text) => text.trim()) || time || canFork || (ttsSupported && speakableText.trim().length > 0)) && (
         <div className="message-assistant-footer">
           <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 3 }}>
             <MessageCopyActions texts={texts} bodyRef={bodyRef} />
@@ -1096,6 +1087,7 @@ function BlockView({ block, toolResults, isStreaming, streamingDuration, toolCal
   if (block.type === "toolCall") {
     const tc = block as ToolCallContent;
     const result = toolResults?.get(tc.toolCallId);
+    if (isShownImageCall(block)) return <ShownImage block={tc} result={result} />;
     const duration = toolCallDurations?.get(tc.toolCallId);
     return <ToolCallBlock block={tc} result={result} duration={duration} isStreaming={isStreaming} defaultCollapsed={toolCallsDefaultCollapsed} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} />;
   }

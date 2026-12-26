@@ -22,6 +22,8 @@ import {
 } from "./agent-tools";
 import type { AgentToolHost } from "./agent-tool-hosts";
 import { createGithubToolOps, GITHUB_REPLAY_SAFE_TOOLS, GITHUB_TOOL_NAMES } from "./github/tools";
+import { conflictingHostToolName, SHOW_IMAGE_TOOL, SHOW_IMAGE_TOOL_DEFINITION } from "./shown-images";
+import { executeShowImageTool } from "./shown-images-server";
 import { markShuttingDown, recordRunningSessions, resumeOnHostLink, takeInterruptedSessions, type InterruptibleSession } from "./session-resume";
 import { RESUME_PROMPT } from "./hosts/host-resume";
 import { samePath } from "./paths";
@@ -39,6 +41,7 @@ import type {
   OmpModel,
   RpcAskDialogQuestion,
   RpcAvailableSlashCommand,
+  HostToolDefinition,
   RpcSessionState,
   SessionStatsInfo,
   WebSessionState,
@@ -58,6 +61,27 @@ import type { SessionLiveSnapshot, SessionLiveToolEvent, SessionStreamCursor } f
 // ============================================================================
 // Types
 // ============================================================================
+
+type HostToolEntry = HostToolDefinition | { name?: unknown; [key: string]: unknown };
+
+/** Host tools the server itself registers alongside whatever a browser registered.
+ * `show_image` is always there (independent of the Agent tools gate); the cross-session
+ * and GitHub tools ride along while the gate is on. */
+function serverHostToolDefinitions(agentToolsEnabled: boolean): HostToolDefinition[] {
+  return [...(agentToolsEnabled ? AGENT_TOOL_DEFINITIONS : []), SHOW_IMAGE_TOOL_DEFINITION];
+}
+
+/** A browser's tool list with the server-answered tools merged in: the server's definitions always win. */
+function mergeServerHostTools(tools: HostToolEntry[], agentToolsEnabled: boolean): HostToolEntry[] {
+  const serverTools = serverHostToolDefinitions(agentToolsEnabled);
+  const serverNames = new Set(serverTools.map((tool) => tool.name));
+  return [...tools.filter((tool) => !serverNames.has(tool.name as string)), ...serverTools];
+}
+
+/** Only the tools a browser registered: server-answered tools are re-merged under the current settings. */
+function browserHostTools(tools: HostToolEntry[]): HostToolEntry[] {
+  return tools.filter((tool) => typeof tool.name !== "string" || (tool.name !== SHOW_IMAGE_TOOL && !AGENT_TOOL_NAMES.has(tool.name)));
+}
 
 /** The runner's `edit_message` result: the leaf moved to just before the edited user message. */
 export interface SessionEditResult {
@@ -643,7 +667,7 @@ export class AgentSessionWrapper {
   /** Host tools the web UI registered via set_host_tools (agent-callable). */
   private hostToolNames: Set<string> = new Set();
   /** Accepted browser definitions only: registered again, with server tools under the current enablement policy, when a shared child is restarted or adopted. */
-  private registeredHostTools: Array<{ name?: unknown; [key: string]: unknown }> | null = null;
+  private registeredHostTools: HostToolEntry[] | null = null;
   /** Feeding an adopted child's open requests (see adopt): server agent tools there may already have run. */
   private replaying = false;
   /** Adopted, and no tab has registered host tools since: omp may call tools the
@@ -1152,8 +1176,10 @@ export class AgentSessionWrapper {
       // Frames omp sent during the handshake are live: its agent tool calls there run normally.
       this.proc.release();
       this.adoptionReplay = undefined;
-      if (this.hostOwnedLifecycle && loadWebServerSettings().agentToolsEnabled) {
-        await this.dispatchCommand({ type: "set_host_tools", tools: this.registeredHostTools ?? [] });
+      if (this.hostOwnedLifecycle) {
+        // Always register: show_image is independent of the Agent tools gate, and the merge adds the gated tools too.
+        // Best effort, like startup: a transport without host tools must not fail the adoption.
+        await this.dispatchCommand({ type: "set_host_tools", tools: this.registeredHostTools ?? [] }).catch(() => {});
       }
     } finally {
       this.handshaking = false;
@@ -1406,7 +1432,7 @@ export class AgentSessionWrapper {
       if (this.deliveredCallbacks.has(key)) return;
       this.deliveredCallbacks.add(key);
       // Only the read-only listing and the idempotent GitHub tools run again (handled below); anything else may already have run.
-      if (this.replaying && !(event.type === "host_tool_call" && typeof event.toolName === "string" && (event.toolName === "list_sessions" || GITHUB_REPLAY_SAFE_TOOLS.has(event.toolName)))) {
+      if (this.replaying && !(event.type === "host_tool_call" && typeof event.toolName === "string" && (event.toolName === "list_sessions" || event.toolName === SHOW_IMAGE_TOOL || GITHUB_REPLAY_SAFE_TOOLS.has(event.toolName)))) {
         this.proc.sendFrame(event.type === "host_tool_call"
           ? { type: "host_tool_result", id: event.id, isError: true, result: { content: [{ type: "text", text: unknownOutcome(event.toolName) }] } }
           : { type: "host_uri_result", id: event.id, isError: true, error: AGENT_TOOL_UNKNOWN_OUTCOME });
@@ -1548,6 +1574,12 @@ export class AgentSessionWrapper {
       case "host_tool_call": {
         const id = typeof event.id === "string" ? event.id : "";
         const toolName = typeof event.toolName === "string" ? event.toolName : "";
+        // show_image is always answered on the server: no tab needed, independent of the Agent tools gate,
+        // and a repeated call after a restart simply answers again.
+        if (id && toolName === SHOW_IMAGE_TOOL) {
+          void this.answerShowImageTool(event, sourceProc);
+          return;
+        }
         // Server-side agent tools (#275) are answered here, before any
         // browser routing, so they work with no tab open. A disabled gate
         // is an explicit error, not a silent hang and not a browser call.
@@ -2223,6 +2255,60 @@ export class AgentSessionWrapper {
   }
 
   /**
+   * Answer a show_image host tool call on the server: read the image on this session's host, prepare it,
+   * and return the image content block plus the "Shown to the user: …" text. A repeated call (restart
+   * replay) answers again; host_tool_cancel aborts the read.
+   */
+  private async answerShowImageTool(event: UnsequencedAgentEvent, sourceProc: RpcProcess): Promise<void> {
+    const id = typeof event.id === "string" ? event.id : "";
+    if (!id) return;
+    const proc = sourceProc;
+    const sendError = (text: string) => {
+      proc.sendFrame({
+        type: "host_tool_result",
+        id,
+        isError: true,
+        result: { content: [{ type: "text", text }] },
+      });
+    };
+    if (!this._alive || sourceProc === this.restartingProc) {
+      sendError(this._alive ? RESTARTING_MESSAGE : "Session is no longer running");
+      return;
+    }
+    const cancel = new AbortController();
+    this.serverToolCalls.set(id, cancel);
+    try {
+      const args = event.arguments && typeof event.arguments === "object" ? event.arguments as Record<string, unknown> : {};
+      const result = await executeShowImageTool(this.host, {
+        sessionId: this.sessionId || null,
+        sessionFile: this._sessionFile || null,
+        cwd: this.cwd,
+        signal: cancel.signal,
+      }, args);
+      if (cancel.signal.aborted) return;
+      proc.sendFrame({
+        type: "host_tool_result",
+        id,
+        result: {
+          content: [
+            { type: "text", text: result.text },
+            ...result.images.map((image) => ({ type: "image", data: image.data, mimeType: image.mimeType })),
+          ],
+          details: {
+            ...(result.caption ? { caption: result.caption } : {}),
+            images: result.images.map(({ name, width, height, mimeType }) => ({ name, width, height, mimeType })),
+          },
+        },
+      });
+    } catch (error) {
+      if (cancel.signal.aborted) return;
+      sendError(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (this.serverToolCalls.get(id) === cancel) this.serverToolCalls.delete(id);
+    }
+  }
+
+  /**
    * Answer a server-side agent tool call (#275) from this wrapper's child.
    * Runs on the server, with no browser involved, and answers directly
    * with host_tool_result — never via pendingHostTools, so a later tab
@@ -2718,8 +2804,9 @@ export class AgentSessionWrapper {
         if (this.hostOwnedLifecycle) {
           if (this.registeredHostTools !== null) {
             await this.dispatchCommand({ type: "set_host_tools", tools: this.registeredHostTools });
-          } else if (loadWebServerSettings().agentToolsEnabled) {
-            // Like initial startup, a runtime that never accepted host tools may reject this optional registration.
+          } else {
+            // Always register show_image; like initial startup, a runtime that never accepted host
+            // tools may reject this optional registration.
             await this.dispatchCommand({ type: "set_host_tools", tools: [] }).catch(() => {});
           }
           if (this.registeredHostUriSchemes !== null) {
@@ -3293,14 +3380,10 @@ export class AgentSessionWrapper {
       case "set_host_tools": {
         const tools = Array.isArray(command.tools) ? command.tools as Array<{ name?: unknown; [key: string]: unknown }> : [];
         const valid = tools.filter((t) => typeof t.name === "string" && t.name);
-        // Merge the server agent tools (#275) into every registration when
-        // the gate is on, so a later UI registration cannot drop them and
-        // a no-tab session keeps them after its startup registration.
-        // With the gate off the registration is exactly what the caller
-        // asked for, so existing behavior and tests are unchanged.
-        const merged = loadWebServerSettings().agentToolsEnabled
-          ? [...valid, ...AGENT_TOOL_DEFINITIONS.filter((t) => !valid.some((v) => v.name === t.name))]
-          : valid;
+        // Merge the server-answered tools into every registration: show_image is always
+        // available, and the gated agent tools (#275) join when the gate is on, so a
+        // later UI registration cannot drop them and a no-tab session keeps them.
+        const merged = mergeServerHostTools(valid, loadWebServerSettings().agentToolsEnabled);
         if (this.hostOwnedLifecycle) {
           const previousNames = this.hostToolNames;
           this.hostToolNames = new Set(merged.map((t) => t.name as string));
@@ -3310,18 +3393,28 @@ export class AgentSessionWrapper {
             this.hostToolNames = previousNames;
             throw error;
           }
-          this.registeredHostTools = valid.filter((tool) => !AGENT_TOOL_NAMES.has(tool.name as string));
+          this.registeredHostTools = browserHostTools(valid);
           this.hostToolsUnknown = false;
           return null;
         }
         // Applied as the successful reply is read, before a call in the same host-link batch is routed.
-        await this.proc.sendCommand({ type: "set_host_tools", tools: merged }, undefined, (success) => {
-          if (!success) return;
-          this.hostToolNames = new Set(merged.map((t) => t.name as string));
-          this.registeredHostTools = valid.filter((tool) => !AGENT_TOOL_NAMES.has(tool.name as string));
-          // omp now knows exactly these: an adopted child's lost registration is replaced.
-          this.hostToolsUnknown = false;
-        });
+        const register = async (registeredTools: HostToolEntry[]) => {
+          await this.proc.sendCommand({ type: "set_host_tools", tools: registeredTools }, undefined, (success) => {
+            if (!success) return;
+            this.hostToolNames = new Set(registeredTools.map((t) => t.name as string));
+            this.registeredHostTools = browserHostTools(valid);
+            // omp now knows exactly these: an adopted child's lost registration is replaced.
+            this.hostToolsUnknown = false;
+          });
+        };
+        try {
+          await register(merged);
+        } catch (error) {
+          if (conflictingHostToolName(error) !== SHOW_IMAGE_TOOL || !merged.some((tool) => tool.name === SHOW_IMAGE_TOOL)) throw error;
+          // An extension already defines show_image: omp refused the whole registration, so retry without it
+          // to keep the browser's tools (open_url, notify, …) registered.
+          await register(merged.filter((tool) => tool.name !== SHOW_IMAGE_TOOL));
+        }
         return null;
       }
 
@@ -3340,10 +3433,7 @@ export class AgentSessionWrapper {
           const previous = this.hostUriSchemes;
           this.hostUriSchemes = new Map(schemes.filter((entry) => typeof entry.scheme === "string" && entry.scheme).map((entry) => [entry.scheme as string, { writable: entry.writable === true }]));
           try {
-            const tools = this.registeredHostTools ?? [];
-            const merged = loadWebServerSettings().agentToolsEnabled
-              ? [...tools, ...AGENT_TOOL_DEFINITIONS.filter((tool) => !tools.some((entry) => entry.name === tool.name))]
-              : tools;
+            const merged = mergeServerHostTools(this.registeredHostTools ?? [], loadWebServerSettings().agentToolsEnabled);
             await this.proc.transport.setHostTools!(merged, [...this.hostUriSchemes].map(([scheme, { writable }]) => ({ scheme, writable: writable === true })));
           } catch (error) {
             this.hostUriSchemes = previous;
@@ -4143,14 +4233,14 @@ export async function startRpcSession(
       if (!sessionFile && created.sessionFile && await host.sessionFileExists(created.sessionFile)) {
         await created.send({ type: "new_session" });
       }
-      // Register server agent tools (#275) at startup when the gate is on,
-      // so a session works for agent-to-agent calls even when no browser
-      // tab ever registers host tools for it. send() merges these with any
-      // later UI registration, so this never drops the UI tools. Older omp
-      // builds without host tools simply reject the registration; ignore
-      // that the way the UI registration does.
-      if (!created.hostOwnedLifecycle && loadWebServerSettings().agentToolsEnabled) {
-        await created.send({ type: "set_host_tools", tools: AGENT_TOOL_DEFINITIONS }).catch(() => {});
+      // Register server-answered tools at startup so a session works with no
+      // browser tab open: show_image always, the gated agent tools (#275) when
+      // Agent tools are on. send() merges these with any later UI registration,
+      // so this never drops the UI tools. Older omp builds without host tools
+      // simply reject the registration; ignore that the way the UI does.
+      if (!created.hostOwnedLifecycle) {
+        const startupTools = loadWebServerSettings().agentToolsEnabled ? AGENT_TOOL_DEFINITIONS : [];
+        await created.send({ type: "set_host_tools", tools: startupTools }).catch(() => {});
       }
     } catch (error) {
       if (creationId !== undefined) {

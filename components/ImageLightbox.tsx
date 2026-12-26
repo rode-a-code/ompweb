@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type ImgHTMLAttributes } from "react";
 import { createPortal } from "react-dom";
-import { Download, Maximize } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, Maximize } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 
 const ZOOM_MAX = 8;
@@ -84,12 +84,33 @@ export function ClickableImage({ src, fullSrc, alt, ...imgProps }: ClickableImag
         renders when `open`, which is strictly client-side — the short-circuit
         keeps `document.body` off the SSR path.
       */}
-      {open && createPortal(<ImageLightbox src={fullSrc ?? resolvedSrc} alt={alt ?? ""} onClose={() => setOpen(false)} />, document.body)}
+      {open && createPortal(
+        <ImageLightbox
+          images={[{ src: fullSrc ?? resolvedSrc, alt: alt ?? "" }]}
+          onClose={() => setOpen(false)}
+        />,
+        document.body,
+      )}
     </>
   );
 }
 
-function ImageLightbox({ src, alt, onClose }: { src: string; alt: string; onClose: () => void }) {
+export interface ImageLightboxItem {
+  src: string;
+  alt: string;
+}
+
+/**
+ * Full-screen image viewer, optionally stepping through several images
+ * (previous/next buttons and left/right arrow keys). Rendered as a native
+ * modal `<dialog>` so it always sits in the top layer, above any open dialog
+ * or ask panel, and Escape closes only this viewer.
+ */
+export function ImageLightbox({ images, initialIndex = 0, onClose }: { images: ImageLightboxItem[]; initialIndex?: number; onClose: () => void }) {
+  const [index, setIndex] = useState(() => Math.max(0, Math.min(images.length - 1, initialIndex)));
+  const current = images[Math.max(0, Math.min(images.length - 1, index))] ?? { src: "", alt: "" };
+  const { src, alt } = current;
+  const hasMany = images.length > 1;
   const dialogRef = useRef<HTMLDialogElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   // "fit" follows the window as it resizes; a number is a zoom the user chose.
@@ -102,6 +123,23 @@ function ImageLightbox({ src, alt, onClose }: { src: string; alt: string; onClos
   const anchorRef = useRef<{ x: number; y: number } | null>(null);
   const [uiScale, setUiScale] = useState(1);
   const { t } = useI18n();
+
+  // A different image starts fresh: fit again and forget the previous natural size.
+  useEffect(() => {
+    setZoom("fit");
+    setNatural(null);
+    setSettled(false);
+    anchorRef.current = null;
+  }, [src]);
+
+  useEffect(() => {
+    if (index >= images.length) setIndex(Math.max(0, images.length - 1));
+  }, [images.length, index]);
+
+  const stepImage = (delta: 1 | -1) => {
+    if (!hasMany) return;
+    setIndex((value) => (value + delta + images.length) % images.length);
+  };
 
   useEffect(() => {
     const viewport = viewportRef.current;
@@ -174,18 +212,53 @@ function ImageLightbox({ src, alt, onClose }: { src: string; alt: string; onClos
         onClose();
       }}
       onKeyDown={(event) => {
-        if (event.key !== "Escape") return;
-        // stopPropagation: the app's window-level Escape handler aborts a
-        // running agent — closing the lightbox must not also stop it.
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
+        if (event.key === "Escape") {
+          // stopPropagation: the app's window-level Escape handler aborts a
+          // running agent — closing the lightbox must not also stop it.
+          event.preventDefault();
+          event.stopPropagation();
+          onClose();
+          return;
+        }
+        if (!hasMany) return;
+        if (event.key === "ArrowLeft") {
+          event.preventDefault();
+          event.stopPropagation();
+          stepImage(-1);
+        } else if (event.key === "ArrowRight") {
+          event.preventDefault();
+          event.stopPropagation();
+          stepImage(1);
+        }
       }}
     >
       <div className="image-lightbox-layout">
         <div className="image-lightbox-toolbar">
           <span className="image-lightbox-title">{alt || t("imagePreview.imageTitle")}</span>
           <div className="image-lightbox-actions">
+            {hasMany && (
+              <>
+                <button
+                  type="button"
+                  className="image-lightbox-icon-button"
+                  onClick={() => stepImage(-1)}
+                  title={t("imagePreview.previous")}
+                  aria-label={t("imagePreview.previous")}
+                >
+                  <ChevronLeft size={14} aria-hidden="true" />
+                </button>
+                <span className="image-lightbox-counter" aria-live="polite">{t("imagePreview.counter", { index: index + 1, count: images.length })}</span>
+                <button
+                  type="button"
+                  className="image-lightbox-icon-button"
+                  onClick={() => stepImage(1)}
+                  title={t("imagePreview.next")}
+                  aria-label={t("imagePreview.next")}
+                >
+                  <ChevronRight size={14} aria-hidden="true" />
+                </button>
+              </>
+            )}
             <div className="image-lightbox-stepper">
               <button
                 type="button"

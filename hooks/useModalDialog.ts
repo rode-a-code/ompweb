@@ -52,6 +52,10 @@ export function useModalDialog<T extends HTMLElement>({ onClose, active = true }
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (dialogStack[dialogStack.length - 1] !== container) return;
+      // A native modal <dialog> (image lightbox, mermaid viewer) sits in the top layer above every
+      // overlay: while one is open it owns Escape and Tab, so this panel must close/trap behind it.
+      const modal = document.querySelector<HTMLDialogElement>("dialog[open]");
+      if (modal && !container.contains(modal)) return;
       if (e.key === "Escape") {
         if (e.isComposing || e.keyCode === 229) return;
         e.preventDefault();

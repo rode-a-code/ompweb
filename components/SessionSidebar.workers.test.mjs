@@ -28,6 +28,7 @@ const SESSIONS = [
   session("w2", "Worker two", ORCA_DISPATCH, 4),
   session("w1", "Worker one", ORDER, 5),
   session("pw", "Pinned worker", ORDER, 6),
+  { ...session("unused", undefined, "(no messages)", 90), messageCount: 0 },
 ];
 const LISTED = ["Kept listed", "Chat about Orca"];
 
@@ -164,6 +165,16 @@ test("worker sessions leave the Sessions view for one collapsed Workers row afte
   await userEvent.setup().click(workersHeader());
   assert.equal(workersHeader().getAttribute("aria-expanded"), "false");
   assert.equal(localStorage.getItem(OPEN_KEY), null, "closing forgets it");
+});
+
+test("a session nobody wrote in is left out once it is an hour old, unless it is open", async () => {
+  workerSessionIds = []; notWorkerSessionIds = ["kept", "w3"]; pinnedSessionIds = ["pw"];
+  answerPatch = () => ({ status: 200, body: { ok: true } });
+  const { unmount } = await showSessionsView();
+  assert.ok(!recentTitles().includes("(no messages)"));
+  unmount();
+  await showSessionsView(mount({ selectedSessionId: "unused" }));
+  assert.ok(recentTitles().includes("(no messages)"));
 });
 
 test("a running worker shows the live mark on the closed row; one waiting for the user's answer stays in the list", async () => {

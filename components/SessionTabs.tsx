@@ -8,6 +8,7 @@ import { useSessionList } from "@/hooks/useSessionList";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useSoftKeyboardOpen } from "@/hooks/useSoftKeyboardOpen";
 import { isPhoneScreen, usePhoneTabsMode } from "@/lib/phone-tabs-pref";
+import { firstMessageLabel } from "@/lib/session-title";
 
 /** One open session tab: the session id plus its host (sessions on different hosts can share ids). */
 export interface SessionTab {
@@ -22,7 +23,7 @@ function tabKey(tab: SessionTab): string {
 function sessionTitle(session: SessionInfo, untitled: string): string {
   const name = session.name?.trim();
   if (name) return name;
-  const first = session.firstMessage?.trim();
+  const first = firstMessageLabel(session.firstMessage ?? "").trim();
   if (first && first !== "(no messages)") return first;
   return untitled;
 }

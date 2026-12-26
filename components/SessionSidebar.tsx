@@ -69,6 +69,7 @@ import {
 } from "./SessionSidebar-helpers";
 import { OmpWebTitle, SIDEBAR_BUTTON_TRANSITION, SidebarIconButton, SidebarPortalMenu } from "./SessionSidebar-chrome";
 import { HostGroup, isSessionDrag, PinnedSessionsGroup, ProjectRow, RecentSessionsList, SubagentRowsContext, WorkersGroup, type HostNodeLabel, type SubagentRowsProps } from "./SessionSidebar-rows";
+import { sessionNeverUsed } from "@/lib/session-never-used";
 
 /** Deadline for one /api/sessions fetch. A wedged-but-listening server never
  * answers; without this the initial spinner would pend forever. */
@@ -906,7 +907,9 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     }
   }, [optimisticSession]);
   const visibleSessions = useMemo(() => {
-    let base = allSessions;
+    // Sessions omp opened but nobody wrote in (a launch that was closed again) are left out once they are old.
+    let base = allSessions.filter((session) => !sessionNeverUsed(session, relativeTimeNow)
+      || session.id === selectedSessionId || pinnedSessionIds.includes(session.id) || runningSessionIds.has(session.id));
     if (optimisticSession && !base.some((session) => session.id === optimisticSession.id)) {
       const stableRoot = optimisticProjectRoot ?? optimisticSession.cwd;
       const stableKey = optimisticSession.poolId ? workspaceKeyOf(optimisticSession) : stableRoot ? comparableProjectPath(stableRoot) : undefined;
@@ -961,7 +964,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       }
     }
     return placeholders.length ? [...base, ...placeholders] : base;
-  }, [allSessions, optimisticSession, optimisticProjectRoot, runningSessionIds, runningSessionPlaces, exitedSessions, projectRootFor, selectedCwd, selectedHostId]);
+  }, [allSessions, optimisticSession, optimisticProjectRoot, runningSessionIds, runningSessionPlaces, exitedSessions, projectRootFor, selectedCwd, selectedHostId, relativeTimeNow, selectedSessionId, pinnedSessionIds]);
   const visibleProjects = useMemo(() => {
     let base = projects;
     const hasOpt = optimisticSession ? base.some((p) => projectIdentity(p) === hostProjectKey(optimisticSession.hostId, workspaceKeyOf(optimisticSession))) : false;

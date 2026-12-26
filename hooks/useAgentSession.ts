@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useRef, useEffect, useMemo, useReducer } from "react";
+import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo, useReducer } from "react";
 import type {
   AgentMessage,
   BashExecutionMessage,
@@ -21,7 +21,8 @@ import type {
   UserMessage,
 } from "@/lib/types";
 import { normalizeToolCalls } from "@/lib/normalize";
-import { hasHoldableAssistantContent, hasVisibleAssistantContent } from "@/lib/assistant-response";
+import { hasContentToHold, hasVisibleAssistantContent } from "@/lib/assistant-response";
+import { useFollowBottom } from "@/hooks/useFollowBottom";
 import type { ThinkingModelMeta } from "@/lib/thinking-levels";
 import { HostOfflineError, TransportLostError, getOutboxScope, rememberOutboxScope, sendAgentCommand, setSessionAdvisorSpawn } from "@/lib/agent-client";
 import type { HostStatus } from "@/lib/hosts/host";
@@ -31,11 +32,10 @@ import { newChatDraftKey, remoteHostId } from "@/lib/project-ordering";
 import { clearDraft, getDraft, mergeRecoveredText, recoverDraft, setDraft, toDraftImages, type ChatDraft, type ChatDraftImage } from "@/lib/draft-store";
 import { formatExitedSessionNotice, translate } from "@/lib/i18n";
 import { formatApiError } from "@/lib/i18n/api-error";
-import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { toastBtwError, useBtw } from "@/hooks/useBtw";
 import { createMessageUpdateCoalescer, type MessageUpdateCoalescer } from "@/lib/message-update-coalescer";
 import { displayMessage } from "@/lib/message-delta";
-import { looksLikeRunningTurn } from "@/lib/chat-transcript-plan";
+import { isMountNotice, isPassiveToolContext, looksLikeRunningTurn } from "@/lib/chat-transcript-plan";
 import { createReconcileGuard, type ReconcileGuard } from "@/lib/reconcile-guard";
 import type { BashResultInfo, ClientMessageStatus } from "@/lib/pi-types";
 import { getPresetForToolNames, getToolNamesForPreset, type ToolPreset } from "@/lib/tool-presets";
@@ -75,8 +75,7 @@ export type { SubagentInfo } from "@/lib/subagent-types";
 
 // Pure helpers extracted to sibling modules (extraction only — no logic changes).
 import { EMPTY_QUEUE, EMPTY_SERVER_OUTBOX, applyOutboxSnapshot, isQueuedWhileShellRunning, markOutboxUncertain, mergeHeldMessages, rememberLocalOutbox, rememberOutboxEntries, representOutboxIds } from "./useAgentSession-queue";
-import { readQueueSnapshot } from "@/lib/client-message-ids";
-import { AT_BOTTOM_PX } from "@/lib/chat-lazy-load";
+import { readQueueSnapshot, withoutQueuedMessage } from "@/lib/client-message-ids";
 import type { QueuedMessages, ServerOutbox } from "./useAgentSession-queue";
 import {
   NOTICE_ERROR_VISIBLE_MS,
@@ -96,13 +95,10 @@ import {
   EVENT_STREAM_SLOW_CONNECT_MS,
   EXTERNAL_RUN_POLL_MS,
   EXTERNAL_RUN_STALE_MS,
-  PROGRAMMATIC_SCROLL_IGNORE_MS,
   PROMPT_SETTLE_INITIAL_DELAY_MS,
   PROMPT_SETTLE_MAX_MS,
   PROMPT_SETTLE_POLL_MS,
-  SCROLL_KEYS,
   SUBAGENT_ACTIVITY_BUFFER_MAX,
-  USER_SCROLL_INTENT_MS,
   EventStreamConnectionError,
   buildOutgoingPrompt,
   delay,
@@ -115,6 +111,7 @@ import {
   pruneSubagentIdMap,
   readCompactResult,
   streamReducer,
+  INITIAL_STREAMING_STATE,
   isUnknownSlashCommand,
   slashCommandName,
   toSlashCommandInfo,
@@ -394,7 +391,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     modelsRefreshKey, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsPanelOpen,
     onOpenFile, onOpenUrl,
   } = opts;
-  const reducedMotion = usePrefersReducedMotion();
   const pooled = Boolean(newSessionPoolId && newSessionProjectId && newSessionCreationId);
   const isNew = session === null && (newSessionCwd !== null || Boolean(newSessionCreationId || newSessionPoolId || newSessionProjectId));
 
@@ -444,12 +440,20 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   confirmedMessagesRef.current = confirmedMessages;
   const [entryIds, setEntryIds] = useState<string[]>([]);
   const [showPreCompactionHistory, setShowPreCompactionHistory] = useState(false);
-  const [streamState, dispatch] = useReducer(streamReducer, { isStreaming: false, streamingMessage: null });
+  const [streamState, dispatch] = useReducer(streamReducer, INITIAL_STREAMING_STATE);
+  // Finished messages the transcript now holds are its rows: the renderer already skips the copies.
+  useLayoutEffect(() => {
+    if (streamState.unsaved.length > 0) dispatch({ type: "release", committed: confirmedMessages });
+  }, [confirmedMessages, streamState.unsaved]);
+  // False until the first state read answered: only then is it known whether a run is on.
+  const [liveStateKnown, setLiveStateKnown] = useState(!session);
   // Latest streaming snapshot for event handlers that must not close over a
   // stale streamState (quota error stamping onto the live assistant bubble).
   const streamStateRef = useRef(streamState);
   streamStateRef.current = streamState;
   const [agentRunning, setAgentRunning] = useState(false);
+  // The run was learned from omp's state, already going, not seen starting here.
+  const [runAttached, setRunAttached] = useState(false);
   // The latest link-status change the session's host reported; tagged with the
   // session so a frame never outlives the chat it described.
   const [hostFrame, setHostFrame] = useState<{ sessionId: string | null; status: HostStatus } | null>(null);
@@ -494,8 +498,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     serverOutboxRef.current = next;
     setServerOutbox(next);
   }, []);
-  // Bumped when an outbox add is acknowledged: the follow-scroll effect runs even if the held entry rendered earlier.
-  const [heldFollow, setHeldFollow] = useState(0);
   const outboxFrameSeenRef = useRef(false);
   useEffect(() => {
     outboxFrameSeenRef.current = false;
@@ -790,20 +792,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const handledEditHistoryRef = useRef<{ sessionId: string; leafIds: Set<string> } | null>(null);
   const bashRecoveryIdRef = useRef(0);
   const handleAgentEventRef = useRef<((event: AgentEvent) => void) | null>(null);
-  const initialScrollDoneRef = useRef(false);
-  const pendingScrollToUserRef = useRef(false);
-  const completionScrollAllowedRef = useRef(true);
   const executeBashRef = useRef<(command: string, excludeFromContext: boolean) => Promise<void> | undefined>(undefined);
-  const userScrollIntentUntilRef = useRef(0);
-  const ignoreProgrammaticScrollUntilRef = useRef(0);
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  // A jump to a search hit: skip the initial scroll and stop following new output,
-  // exactly as if the reader had scrolled up.
-  const holdScrollPosition = useCallback(() => {
-    initialScrollDoneRef.current = true;
-    completionScrollAllowedRef.current = false;
-  }, []);
+  const follow = useFollowBottom(scrollContainerRef, session?.id ?? null);
+  const resumeFollow = follow.resume;
   const ensuringNewSessionRef = useRef<Promise<string | null> | null>(null);
   const newSessionPromotedRef = useRef(false);
   // Raw child-session events stream at token rate; coalesce the per-subagent
@@ -920,8 +912,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         if (metadata) syncActionsRef.current?.metadata(context, metadata.version, metadata.hasLive);
         if (!agentRunningRef.current) setTodoPhases(context.todoPhases ?? []);
         applyFileGoal(context.goal);
-        // Hand a held reply over to its saved copy in the same render.
-        dispatch({ type: "release", committed: context.messages });
         setActiveLeafId(leafId);
         const previous = runPreviousEntryIdsRef.current && new Set(runPreviousEntryIdsRef.current);
         if (previous && context.messages.some((message, i) => message.role === "user" && !previous.has(context.entryIds[i]))) {
@@ -955,8 +945,16 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       return existing < 0 ? [...current, { sessionId: sid, message, epoch }]
         : current.map((entry, index) => index === existing ? { ...entry, message } : entry);
     });
+    dispatch({ type: "prompt", timestamp: message.timestamp });
     markOutboxRepresented([clientMessageId]);
-  }, [catchUp, markOutboxRepresented]);
+    // Its queue chip goes in this render too: omp's queue_update follows a frame later, and the composer would shrink
+    // after the transcript had already grown.
+    const queued = withoutQueuedMessage(queuedMessagesRef.current, clientMessageId);
+    if (queued !== queuedMessagesRef.current) {
+      queueAppliedSeqRef.current = ++queueSeqRef.current;
+      updateQueuedMessages(queued);
+    }
+  }, [catchUp, markOutboxRepresented, updateQueuedMessages]);
   /** Stamp a quota error onto the live assistant bubble so it renders as the
    * inline chat error banner (MessageView) instead of toast-only. No-op when
    * nothing is streaming. */
@@ -2475,6 +2473,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
     let recoveredAssistant: AgentMessage | null = null;
     let recoveryLoaded = false;
+    let transcriptRead = false;
     let stillBusy = false;
     try {
       // Pass the fence into loadSession: the pre-check above only guards the
@@ -2482,6 +2481,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // not be overwritten by the finished run's snapshot.
       const loaded = sid ? await loadSession(sid, false, true, runId) : null;
       if (loaded) {
+        transcriptRead = true;
         // A successful state response may report no wrapper; null instead
         // means the state request failed and cannot prove an empty completion.
         recoveryLoaded = loaded.agentState !== null;
@@ -2556,6 +2556,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // roster (merge is idempotent).
       if (sid) void refreshSubagentHistory(sid);
       dispatch({ type: "end" });
+      if (transcriptRead) dispatch({ type: "settle" });
       runHadContentRef.current = false;
       lastQuotaErrorRef.current = null;
       lastRunErrorRef.current = null;
@@ -2724,23 +2725,21 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // streams in that case, so derive activity from the transcript tail and poll
   // the sync endpoint for the duration — otherwise the current turn sits folded
   // and frozen while the agent works (#136).
-  const externalRunActive = useMemo(
-    () => cacheState === "live" && !agentRunning && !bashRunning && looksLikeRunningTurn(messages),
-    [cacheState, agentRunning, bashRunning, messages],
-  );
-  // Wall-clock of the last transcript change; bounds the poll so a permanently
-  // "awaiting a tool result" tail (crashed foreign omp, interrupted run) does
-  // not re-read the session file forever.
-  const transcriptChangedAtRef = useRef(Date.now());
+  // The running look lasts only while the transcript still grows: a crashed foreign run must not look busy forever.
+  const [externalStale, setExternalStale] = useState(false);
   useEffect(() => {
-    transcriptChangedAtRef.current = Date.now();
+    setExternalStale(false);
+    const timer = setTimeout(() => setExternalStale(true), EXTERNAL_RUN_STALE_MS);
+    return () => clearTimeout(timer);
   }, [messages]);
+  const externalRunActive = useMemo(
+    () => cacheState === "live" && !agentRunning && !bashRunning && !externalStale && looksLikeRunningTurn(messages),
+    [cacheState, agentRunning, bashRunning, externalStale, messages],
+  );
   useEffect(() => {
     if (!externalRunActive) return;
     const timer = setInterval(() => {
-      const sid = sessionIdRef.current;
-      if (!hookAliveRef.current || !sid) return;
-      if (Date.now() - transcriptChangedAtRef.current >= EXTERNAL_RUN_STALE_MS) return;
+      if (!hookAliveRef.current || !sessionIdRef.current) return;
       void catchUp.request();
     }, EXTERNAL_RUN_POLL_MS);
     return () => clearInterval(timer);
@@ -2939,6 +2938,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         contextRequestSeqRef.current += 1;
         responseRunVersionRef.current += 1;
         interruptReplyPendingRef.current = false;
+        if (!agentRunningRef.current) setRunAttached(false);
         agentRunningRef.current = true;
         setAgentRunning(true);
         setAgentPhase({ kind: "waiting_model" });
@@ -3027,7 +3027,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         agentRunningRef.current = false;
         setAgentRunning(false);
         setAgentPhase(null);
-        clearLiveToolResults();
+        // Finished results stay until the transcript has them; only running ones are gone.
+        setLiveToolResults((current) => [...current.values()].some((result) => result.partial)
+          ? new Map([...current].filter(([, result]) => !result.partial)) : current);
         setRetryInfo(null);
         setSubagents([]);
         setAdvisorActiveAt(0);
@@ -3042,7 +3044,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         independentRunErrorRef.current = null;
         slashCommandRunRef.current = false;
         if (endedSid) {
-          void loadSession(endedSid, false, false, endedRunId);
+          void loadSession(endedSid, false, false, endedRunId).then((loaded) => {
+            if (loaded && hookAliveRef.current && sessionIdRef.current === endedSid && promptRunIdRef.current === endedRunId) dispatch({ type: "settle" });
+          });
           const endToken = beginAuthoritativeModelSync();
           const queueRevision = ++queueSeqRef.current;
           const goalRead = goalView.beginRead();
@@ -3254,7 +3258,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           runErrorAssistantRef.current = msg?.role === "assistant" && msg.errorMessage?.trim() === messageError
             && msg.timestamp !== undefined ? { error: messageError, timestamp: msg.timestamp } : null;
         }
+        // Neither prompts nor tool results stream as a message of their own.
         if (msg?.role === "user") {
+          break;
+        }
+        if (msg?.role === "toolResult") {
+          setAgentPhase(null);
           break;
         }
         if (msg?.role === "custom" && (msg as CustomMessage).customType === "advisor") {
@@ -3282,6 +3291,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         if (completed?.role === "user" && !event.clientMessageId && !catchUp.view().leafId
           && !confirmedMessagesRef.current.some((message) => isSameUserMessage(message, completed))) {
           setEchoedUserMessage(completed);
+          dispatch({ type: "prompt", timestamp: completed.timestamp });
         }
         const messageError = readAgentError(completed);
         if (messageError) {
@@ -3319,17 +3329,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
             }, 1000);
           }
         }
-        // A finished reply stays until the catch-up above commits its saved
-        // copy (history callback). Tool-call turns still clear at once: their
-        // rows and status line come from the live tool state instead. A
-        // past-branch view never receives the saved copy, so it never holds.
-        // Thinking-only replies hold too: their thinking row was on screen
-        // while streaming, so dropping it flickers just like a text reply.
-        const finishedReply = completed?.role === "assistant"
-          && !catchUp.view().leafId
-          && hasHoldableAssistantContent(completed)
-          && !(Array.isArray(completed.content) && completed.content.some((block) => block?.type === "toolCall"));
-        dispatch(finishedReply ? { type: "hold", message: normalizeToolCalls(completed) } : { type: "idle", streaming: false });
+        // A finished message stays on screen until the transcript shows its saved copy (streamReducer). A past-branch
+        // view never receives that copy, so it keeps nothing.
+        const keeps = !catchUp.view().leafId && completed !== undefined && ((completed.role === "assistant" && hasContentToHold(completed))
+          || (completed.role === "custom" && !event.clientMessageId
+            && !isMountNotice(completed as AgentMessage) && !isPassiveToolContext(completed)));
+        dispatch({ type: "finish", message: keeps ? normalizeToolCalls(completed) : null });
         setAgentPhase({ kind: "waiting_model" });
         break;
       }
@@ -3700,6 +3705,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           return;
         }
         if (promptBusy && !agentRunningRef.current) {
+          setRunAttached(true);
           agentRunningRef.current = true;
           setAgentRunning(true);
         }
@@ -3760,15 +3766,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
     if (hookAliveRef.current && sessionIdRef.current === sid) {
       // Follow the held bubble to the end of the transcript.
-      pendingScrollToUserRef.current = true;
-      completionScrollAllowedRef.current = true;
-      userScrollIntentUntilRef.current = 0;
-      // The worker may have published the held entry before its ACK: re-run the follow effect now, not on a later frame.
-      setHeldFollow((n) => n + 1);
+      resumeFollow();
       if (!eventSourceRef.current) void connectEvents(sid, "connected");
     }
     return true;
-  }, [addNotice, connectEvents, advisorEnabled]);
+  }, [addNotice, connectEvents, advisorEnabled, resumeFollow]);
 
   const snapshotRunEntries = useCallback(async (sid: string) => {
     // Read immediately before dispatch, not from React's last rendered state:
@@ -3857,6 +3859,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     runErrorAssistantRef.current = null;
     independentRunErrorRef.current = null;
     runPreviousEntryIdsRef.current = sessionIdRef.current ? null : [];
+    setRunAttached(false);
     agentRunningRef.current = true;
     slashCommandRunRef.current = isSlashCommandPrompt;
     // A new run starts fresh: drop any rescued in-flight reconcile state from
@@ -3867,11 +3870,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     setAgentPhase(isSlashCommandPrompt ? { kind: "running_command" } : { kind: "waiting_model" });
     setAdvisorActiveAt(0);
     dispatch({ type: "start" });
-    pendingScrollToUserRef.current = true;
-    completionScrollAllowedRef.current = true;
-    // The send click bubbles through the global pointer listener below. It is
-    // not a request to stop following the response that this prompt starts.
-    userScrollIntentUntilRef.current = 0;
+    resumeFollow();
 
     let recoveryKey = sessionIdRef.current ?? (pooled ? `new:pool:${newSessionPoolId}:${newSessionProjectId}` : newSessionCwd ? newChatDraftKey(newSessionCwd, newSessionHostId) : undefined);
     // Set just before the prompt goes out: a lost reply from any earlier command (get_state, set_model) ran no prompt.
@@ -3987,7 +3986,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       dispatch({ type: "end" });
       return mayHaveRun ? { status: "accepted" } : { status: "rejected", recoveryKey: sessionIdRef.current ?? recoveryKey };
     }
-  }, [catchUp, eventCoalescer, isNew, pooled, newSessionPoolId, newSessionProjectId, newSessionCwd, newSessionHostId, newSessionModel, session, ensureNewSession, ensureEventsConnected, promoteNewSession, onSessionCreated, waitForPromptSettlement, addNotice, refreshSubagentRoster, clearLiveToolResults, clearTerminalReconcileTimer, snapshotRunEntries, holdMessage, confirmBranchLiveThinking]);
+  }, [catchUp, eventCoalescer, isNew, pooled, newSessionPoolId, newSessionProjectId, newSessionCwd, newSessionHostId, newSessionModel, session, ensureNewSession, ensureEventsConnected, promoteNewSession, onSessionCreated, waitForPromptSettlement, addNotice, refreshSubagentRoster, clearLiveToolResults, clearTerminalReconcileTimer, snapshotRunEntries, holdMessage, confirmBranchLiveThinking, resumeFollow]);
 
   /** Abort the running agent and send the message as a fresh prompt
    * (abort_and_prompt). Only valid mid-run; the old turn's agent_end is
@@ -4024,9 +4023,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     catchUp.invalidate();
     eventCoalescer.reset();
     interruptReplyPendingRef.current = true;
-    pendingScrollToUserRef.current = true;
-    completionScrollAllowedRef.current = true;
-    userScrollIntentUntilRef.current = 0;
+    resumeFollow();
     try {
       await ensureEventsConnected(sid);
       void refreshSubagentRoster(sid);
@@ -4058,7 +4055,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (trimmedMessage) opts.chatInputRef?.current?.insertIfEmpty(trimmedMessage, { promptOnly: true });
       return false;
     }
-  }, [addNotice, catchUp, eventCoalescer, ensureEventsConnected, refreshSubagentRoster, clearTerminalReconcileTimer, opts.chatInputRef, snapshotRunEntries]);
+  }, [addNotice, catchUp, eventCoalescer, ensureEventsConnected, refreshSubagentRoster, clearTerminalReconcileTimer, opts.chatInputRef, snapshotRunEntries, resumeFollow]);
 
   const executeBash = useCallback(async (command: string, excludeFromContext: boolean) => {
     if (bashRunningRef.current || editInFlightRef.current) return;
@@ -5027,8 +5024,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const handleSteer = useCallback((message: string, images?: AttachedImage[], uploads?: string[], uploadProofs?: Record<string, string>) => handleQueued("steer", message, images, uploads, uploadProofs), [handleQueued]);
   const handleFollowUp = useCallback((message: string, images?: AttachedImage[], uploads?: string[], uploadProofs?: Record<string, string>) => handleQueued("followUp", message, images, uploads, uploadProofs), [handleQueued]);
 
-  // A held bubble that appears late (HeldMessageView's reveal delay) re-runs the follow-scroll effect.
-  const followHeldMessages = useCallback(() => setHeldFollow((n) => n + 1), []);
   const heldMessagesRef = useRef(heldMessages);
   heldMessagesRef.current = heldMessages;
   localOutboxRef.current = localOutbox;
@@ -5112,54 +5107,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [setToolPresetState, addNotice]);
 
-  const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
-    const container = scrollContainerRef.current;
-    const end = messagesEndRef.current;
-    if (!container || !end) return;
-    ignoreProgrammaticScrollUntilRef.current = Date.now() + PROGRAMMATIC_SCROLL_IGNORE_MS;
-    // `behavior: "auto"` falls back to the container's computed
-    // `scroll-behavior` (which inherits `html { scroll-behavior: smooth }`),
-    // so a per-frame live follow would restart an eased scroll animation
-    // every frame — an endless chase that lags the growing content. Callers
-    // pass "instant" for live follow; "smooth" stays for idle scrolls.
-    end.scrollIntoView({ block: "nearest", behavior: reducedMotion ? "instant" : behavior });
-  }, [reducedMotion]);
-
-  const markUserScrollIntent = useCallback((event: Event) => {
-    if (event instanceof KeyboardEvent) {
-      if (!SCROLL_KEYS.has(event.key)) return;
-      if (event.target instanceof Element && event.target.closest("input, textarea, [contenteditable='true']")) return;
-    }
-    userScrollIntentUntilRef.current = Date.now() + USER_SCROLL_INTENT_MS;
-  }, []);
-
-  const handleScrollPositionChange = useCallback(() => {
-    const userScrollIntent = Date.now() <= userScrollIntentUntilRef.current;
-    // A user wheel, keyboard, touch, or scrollbar scroll must win over the
-    // timer used to suppress our own scroll events. During a busy stream that
-    // timer is refreshed every frame, so checking it first would trap the user
-    // at the bottom.
-    if (!userScrollIntent && Date.now() < ignoreProgrammaticScrollUntilRef.current) return;
-    if (!userScrollIntent) return;
-    const container = scrollContainerRef.current;
-    const end = messagesEndRef.current;
-    if (!container || !end) return;
-    // Recompute even while idle: otherwise the flag stays false after a run
-    // ends while the user is scrolled up, and a message that arrives outside
-    // a run (queued follow-up, steering reply) would never auto-scroll.
-    completionScrollAllowedRef.current = end.getBoundingClientRect().bottom - container.getBoundingClientRect().bottom <= AT_BOTTOM_PX;
-  }, []);
-
-  // Opening a tool call, a thinking block or a long message pushes the end of the chat away without a scroll event:
-  // the reader is in what they opened, so the next update must not pull them to the bottom.
-  const handleExpandClick = useCallback((event: MouseEvent) => {
-    if (event.target instanceof Element && event.target.closest('[aria-expanded="false"]:not([aria-haspopup]), details:not([open]) > summary')) completionScrollAllowedRef.current = false;
-  }, []);
-
   // Apply a run omp has going for `sid` to this chat: its phase, bridges, roster and settlement waits.
   const applyLiveRun = useCallback((sid: string, agentState: { running?: boolean; state?: AgentStateResponse }, compactionGen: number) => {
     if (agentState.state?.isCompacting !== undefined) applyNativeCompacting(agentState.state.isCompacting, compactionGen);
     if (agentState.state?.isStreaming || agentState.state?.isPromptRunning) {
+      if (!agentRunningRef.current) setRunAttached(true);
       agentRunningRef.current = true;
       setAgentRunning(true);
       setAgentPhase(agentState.state.isStreaming ? { kind: "waiting_model" } : { kind: "running_command" });
@@ -5353,6 +5305,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           }
         }
         if (agentState) attachLiveRun(session.id, agentState, compactionGen);
+        setLiveStateKnown(true);
         if (agentState?.state) {
           // Model + thinking level are owned by loadSession (token-guarded);
           // re-applying this same snapshot here would mint a fresh token and
@@ -5386,84 +5339,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, [data?.tree, cacheState, activeLeafId, handleLeafChange, onBranchDataChange]);
 
   useEffect(() => {
-    window.addEventListener("keydown", markUserScrollIntent);
-    window.addEventListener("pointerdown", markUserScrollIntent, { passive: true });
-    return () => {
-      window.removeEventListener("keydown", markUserScrollIntent);
-      window.removeEventListener("pointerdown", markUserScrollIntent);
-    };
-  }, [markUserScrollIntent]);
-
-  useEffect(() => {
-    const container = scrollContainerRef.current;
-    if (!container) return;
-    container.addEventListener("wheel", markUserScrollIntent, { passive: true });
-    container.addEventListener("touchstart", markUserScrollIntent, { passive: true });
-    container.addEventListener("touchmove", markUserScrollIntent, { passive: true });
-    container.addEventListener("scroll", handleScrollPositionChange, { passive: true });
-    container.addEventListener("click", handleExpandClick);
-    return () => {
-      container.removeEventListener("wheel", markUserScrollIntent);
-      container.removeEventListener("touchstart", markUserScrollIntent);
-      container.removeEventListener("touchmove", markUserScrollIntent);
-      container.removeEventListener("scroll", handleScrollPositionChange);
-      container.removeEventListener("click", handleExpandClick);
-    };
-  }, [messages.length, loading, handleScrollPositionChange, handleExpandClick, markUserScrollIntent]);
-
-  // Follow the conversation: scroll to the user's latest message when they
-  // send one, then keep the newest content in view while the agent streams.
-  // `messages` identity changes on every message boundary and `streamState`
-  // on every streaming token batch, so the scroll is throttled to one frame
-  // during a run to avoid layout thrash. A manual scroll-up
-  // (completionScrollAllowedRef === false) disables following.
-  const followScrollFrameRef = useRef<number | null>(null);
-  // Reset scroll anchors when the active session changes. Not every navigation
-  // bumps ChatWindow's sessionKey (promoted new sessions, hydration), so a
-  // revisited compacted session would otherwise stay pinned at the top
-  // (compaction summary) instead of the latest turn.
-  const prevSessionIdForScrollRef = useRef<string | null>(null);
-  useEffect(() => {
-    const sid = session?.id ?? null;
-    if (prevSessionIdForScrollRef.current !== sid) {
-      prevSessionIdForScrollRef.current = sid;
-      initialScrollDoneRef.current = false;
-      completionScrollAllowedRef.current = true;
-      pendingScrollToUserRef.current = false;
-      if (followScrollFrameRef.current !== null) {
-        cancelAnimationFrame(followScrollFrameRef.current);
-        followScrollFrameRef.current = null;
-      }
-    }
-  }, [session?.id]);
-  useEffect(() => {
-    const hasContent = messages.length > 0 || streamState.isStreaming || heldMessages.length > 0;
-    if (!hasContent) return;
-    if (pendingScrollToUserRef.current) {
-      pendingScrollToUserRef.current = false;
-      initialScrollDoneRef.current = true;
-      scrollToBottom(streamState.isStreaming || agentRunningRef.current ? "instant" : "smooth");
-    } else if (!initialScrollDoneRef.current) {
-      // Wait for the message list to actually be mounted: while `loading` is
-      // true the scroll container does not exist, so scrolling now would
-      // no-op yet mark the initial scroll as done - leaving the viewport at
-      // the top (which then auto-loads the full history) after load ends.
-      // The `loading` dep re-runs this effect once the list is rendered.
-      if (loading) return;
-      initialScrollDoneRef.current = true;
-      scrollToBottom("instant");
-    } else if (completionScrollAllowedRef.current) {
-      if (followScrollFrameRef.current === null) {
-        followScrollFrameRef.current = requestAnimationFrame(() => {
-          followScrollFrameRef.current = null;
-          if (!completionScrollAllowedRef.current) return;
-          scrollToBottom(agentRunningRef.current || streamState.isStreaming ? "instant" : "smooth");
-        });
-      }
-    }
-  }, [messages, streamState, agentRunning, agentPhase, extensionWidgets, isCompacting, retryInfo, activeSubagentCount, todoPhases, scrollToBottom, loading, heldMessages, heldFollow]);
-
-  useEffect(() => {
     // This lifetime cleanup must survive the mount-load latch's early return
     // on StrictMode replay. The observer may attach after that first cleanup.
     hookAliveRef.current = true;
@@ -5490,7 +5365,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
       subagentVersionFlushRef.current = null;
       subagentActivityFlushRef.current = null;
-      if (followScrollFrameRef.current !== null) cancelAnimationFrame(followScrollFrameRef.current);
     };
   }, [catchUp, clearTerminalReconcileTimer]);
 
@@ -5569,14 +5443,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     goalControls, activePlan,
     isNew,
     // Refs
-    sessionIdRef, messagesEndRef, scrollContainerRef,
-    pendingScrollToUserRef, initialScrollDoneRef, holdScrollPosition,
+    sessionIdRef, scrollContainerRef, follow, liveStateKnown, runAttached,
     // Actions
     handleSend, handleAbort, handleFork, handleEdit, handleModelChange, handleFastModeChange, handleSlowModeChange, handleAutoRetryChange, handleInterruptModeChange, handleAutoCompactionChange, handleSteeringModeChange, handleFollowUpModeChange, handleCycleModel, handleCycleThinkingLevel, handleAbortRetry, handleInterruptAndReply,
     cancelScheduledPrompt, sendScheduledPromptNow,
     retrySession: () => { const sid = sessionIdRef.current; if (sid) void loadSession(sid, true, true); },
     handleCompact, handleHandoff, handleSteer, handleFollowUp, handleAbortCompaction,
-    heldMessages, deleteHeldMessage, retryHeldMessage, followHeldMessages,
+    heldMessages, deleteHeldMessage, retryHeldMessage,
     handleBuiltinSlashCommand, togglePreCompactionHistory,
     handleToolPresetChange, handleThinkingLevelChange: changeThinking, loadSlashCommands, removeQueuedMessage, promoteQueuedToSteer, setActiveLeafId, setData, setMessages,
     dispatch, setAgentRunning, setForkingEntryId,

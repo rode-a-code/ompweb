@@ -29,6 +29,7 @@ import {
   SidebarIconButton,
   SidebarPortalMenu,
 } from "./SessionSidebar-chrome";
+import { firstMessageLabel } from "@/lib/session-title";
 
 /** Where a row belongs, named beside it where the list mixes hosts or workspaces: its host's name (or its workspace's, with
  * `title` saying so), the host's status while not online and, while its link is down, why it cannot be used. */
@@ -1259,7 +1260,7 @@ const SessionItem = memo(function SessionItem({
   const inputRef = useRef<HTMLInputElement>(null);
   const contentButtonRef = useRef<HTMLButtonElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
-  const title = session.name || session.firstMessage.slice(0, 50) || session.id.slice(0, 12);
+  const title = session.name || firstMessageLabel(session.firstMessage).slice(0, 50) || session.id.slice(0, 12);
   const hostReasonId = useId();
   // A session's composer draft is keyed by its id (ChatWindow's `draftKey`).
   const hasUnsentDraft = useSyncExternalStore(subscribeDrafts, () => hasDraft(session.id), () => false);

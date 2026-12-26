@@ -4,6 +4,19 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ---
 
+## [v0.9.0-rode.16] - 2026-12-26
+
+### Added
+- **Agents can show you images** in the chat, from any folder of the session's machine. They stay visible when the turn folds; tap one to enlarge it. The Images button lists every image shown in the session.
+- **Pictures in questions:** an agent's question form can hold images, drawings and diagrams, also next to each option.
+- **Keep agent comments visible after a turn**, off by default, in Settings → Interface & Behavior.
+
+### Changed
+- **Calmer chat while agents work.** A running turn only grows at its end, with one status row that stays in place, and the chat no longer jumps between steps.
+- **A finished turn shows only its final reply** under one line with its steps, comments, time and tokens. Tap that line for the comments and steps. Errors and shown images always stay visible.
+- **Use saved resets before they expire** is now on by default.
+- **Sessions nobody wrote in** are left out of the session list after an hour. Sessions started from a file are listed by their text, not by the file tag.
+
 ## [v0.9.0-rode.15] - 2026-12-25
 
 ### Added

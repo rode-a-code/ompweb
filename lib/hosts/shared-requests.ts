@@ -1,4 +1,5 @@
 import { isRecord } from "../type-guards";
+import { conflictingHostToolName, SHOW_IMAGE_TOOL } from "../shown-images";
 import { HostOpError, type HostUriScheme } from "./link-protocol";
 import { requestKey, type WireFrame } from "./pending-requests";
 
@@ -9,8 +10,9 @@ type SharedRequestDeps = {
   members(): string[];
   isUp(id: string): boolean;
   deliver(id: string, lines: string[]): void;
-  /** Sends a daemon-owned `cmd`. `onReply`: omp read it (its successful reply arrived); called before any later output is handled. */
-  write(op: string, args: Record<string, unknown>, onReply?: () => void): void;
+  /** Sends a daemon-owned `cmd`. `onReply`: omp read it (its successful reply arrived); called before any later output is handled.
+   * `onError`: omp refused it (an extension name clash). */
+  write(op: string, args: Record<string, unknown>, onReply?: () => void, onError?: (error: unknown) => void): void;
 };
 
 export function validateHostTools(tools: unknown[], schemes: HostUriScheme[]): void {
@@ -33,6 +35,8 @@ export class SharedRequests {
   /** Name -> the definition (JSON) last advertised to omp, kept after a removal: a call omp made just before it was
    * withdrawn still names that definition. A call goes only to a server registering exactly the one it pinned. */
   private toolDefs = new Map<string, string>();
+  /** Tool names omp refused because an extension already registered one; never advertised again on this child. */
+  private conflictingTools = new Set<string>();
   private toolUnion = "[]";
   private schemeUnion = "[]";
 
@@ -103,7 +107,10 @@ export class SharedRequests {
     const tools = new Map<string, Record<string, unknown>>(), schemes = new Map<string, boolean>();
     for (const id of this.deps.members()) {
       const registration = this.registrations.get(id);
-      for (const tool of registration?.tools ?? []) if (!tools.has(tool.name as string)) tools.set(tool.name as string, tool);
+      for (const tool of registration?.tools ?? []) {
+        const name = tool.name as string;
+        if (!this.conflictingTools.has(name) && !tools.has(name)) tools.set(name, tool);
+      }
       for (const { scheme, writable } of registration?.schemes ?? []) schemes.set(scheme, (schemes.get(scheme) ?? false) || writable);
     }
     // omp's output is ordered: a call read before its reply to this union was made under the previous definitions.
@@ -112,7 +119,17 @@ export class SharedRequests {
     const mergedTools = [...tools.values()].sort((a, b) => String(a.name).localeCompare(String(b.name)));
     const mergedSchemes = [...schemes].sort(([a], [b]) => a.localeCompare(b)).map(([scheme, writable]) => ({ scheme, writable }));
     const toolUnion = JSON.stringify(mergedTools), schemeUnion = JSON.stringify(mergedSchemes);
-    if (toolUnion !== this.toolUnion) { this.toolUnion = toolUnion; this.deps.write("set_host_tools", { tools: mergedTools }, confirm); }
+    if (toolUnion !== this.toolUnion) {
+      this.toolUnion = toolUnion;
+      const retryWithoutShowImage = (error: unknown) => {
+        if (conflictingHostToolName(error) !== SHOW_IMAGE_TOOL) return;
+        if (!mergedTools.some((tool) => tool.name === SHOW_IMAGE_TOOL) || this.conflictingTools.has(SHOW_IMAGE_TOOL)) return;
+        // An extension already defines show_image: omp refused the whole registration, so retry with the rest.
+        this.conflictingTools.add(SHOW_IMAGE_TOOL);
+        this.updateUnion();
+      };
+      this.deps.write("set_host_tools", { tools: mergedTools }, confirm, retryWithoutShowImage);
+    }
     if (schemeUnion !== this.schemeUnion) { this.schemeUnion = schemeUnion; this.deps.write("set_host_uri_schemes", { schemes: mergedSchemes }); }
   }
 

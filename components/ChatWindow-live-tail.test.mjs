@@ -2,47 +2,37 @@ import assert from "node:assert/strict";
 import "../tests/setup-dom.mjs";
 import test, { afterEach } from "node:test";
 import React from "react";
-const { cleanup, render } = await import("@testing-library/react/pure.js");
+const { act, cleanup, render } = await import("@testing-library/react/pure.js");
 
 const { ChatLiveTail } = await import("./ChatWindow-live-tail.tsx");
 afterEach(cleanup);
 
-const reply = {
-  role: "assistant",
-  provider: "p",
-  model: "m",
-  timestamp: 1_700_000_000_000,
-  content: [{ type: "text", text: "Hello from the live reply" }],
-};
-
-function renderTail(isStreaming) {
-  return render(React.createElement(ChatLiveTail, {
-    streamingMessage: reply,
-    isStreaming,
-    liveTokensPerSecond: isStreaming ? 42 : undefined,
-    pendingToolHeaders: [],
+test("the status line names the activity, counts steps and ticks, after a prompt omp has not echoed yet", (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "Date"], now: 10_000_000 });
+  const { container } = render(React.createElement(ChatLiveTail, {
+    status: { label: "Running bash: npm test", steps: 14, startedAt: 10_000_000 - 190_000, extras: [] },
+    held: React.createElement("div", { "data-held-message": "sending" }, "prompt"),
     deferredBash: [],
     pendingBash: null,
-    toolResults: new Map(),
-    modelNames: {},
-    cwd: undefined,
     sessionId: "s",
-    toolCallsDefaultCollapsed: true,
-    expandThinkingByDefault: false,
-    hideThinking: false,
   }));
-}
-
-test("a reply omp is still generating renders as live: speed shown, finished-reply actions hidden", () => {
-  const { container } = renderTail(true);
-  assert.ok(container.querySelector('[data-live="true"]'), "the live reply is marked live");
-  assert.match(container.textContent, /42\.0 t\/s/);
-  assert.equal(container.querySelector(".message-assistant-footer"), null);
+  const row = container.querySelector("[data-status-row]");
+  assert.equal(row.textContent, "Running bash: npm test14 steps · 3m 10s");
+  assert.ok(container.querySelector("[data-held-message]").compareDocumentPosition(row) & 4, "the held prompt precedes the status line");
+  act(() => t.mock.timers.tick(2_000));
+  assert.equal(row.textContent, "Running bash: npm test14 steps · 3m 12s");
 });
 
-test("a finished reply held until its saved row appears renders as finished", () => {
-  const { container } = renderTail(false);
-  assert.equal(container.querySelector('[data-live="true"]'), null);
-  assert.doesNotMatch(container.textContent, /t\/s/);
-  assert.ok(container.querySelector(".message-assistant-footer"), "copy actions are available once the reply finished");
+test("no status line when nothing runs; !command output follows the run", () => {
+  const { container, rerender } = render(React.createElement(ChatLiveTail, { status: null, deferredBash: [], pendingBash: null, sessionId: "s" }));
+  assert.equal(container.querySelector("[data-status-row]"), null);
+  rerender(React.createElement(ChatLiveTail, {
+    status: { label: "Thinking", steps: 0, startedAt: null, extras: ["2 subagents"] },
+    deferredBash: [],
+    pendingBash: { command: "ls -a", excludeFromContext: false },
+    sessionId: "s",
+  }));
+  const row = container.querySelector("[data-status-row]");
+  assert.equal(row.textContent, "Thinking · 2 subagents");
+  assert.match(container.textContent.slice(row.textContent.length), /ls -a/);
 });

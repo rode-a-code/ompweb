@@ -20,6 +20,7 @@ import type {
 } from "@/lib/subagent-types";
 import { translate } from "@/lib/i18n";
 import { isLocalUri } from "@/lib/local-uri";
+import { unsavedMessages, type PromptArrival } from "@/lib/chat-run";
 import type { SessionStreamCursor } from "@/lib/session-sync";
 import type { ChatDraft } from "@/lib/draft-store";
 
@@ -33,47 +34,66 @@ export interface SessionData {
 
 export interface StreamingState {
   isStreaming: boolean;
+  /** The message omp is generating. */
   streamingMessage: Partial<AgentMessage> | null;
+  /** Finished messages of the run the saved transcript does not hold yet, oldest first. */
+  unsaved: AgentMessage[];
+  /** The prompts omp took while some of `unsaved` were already finished. */
+  prompts: readonly PromptArrival[];
+  /** `unsaved` as the last read of an ended run left it: nothing waits for those to be saved. */
+  settled: AgentMessage[] | null;
 }
 
 export type StreamAction =
   | { type: "start" }
   | { type: "update"; message: Partial<AgentMessage> }
-  /** A finished reply stays on screen until the saved transcript shows it:
-   * dropping it first empties that space for a moment, so the chat jumps up
-   * and back down. `release`, a new stream (`start`, `update`) or `reset`
-   * takes it away; `end` and `idle` leave it. */
-  | { type: "hold"; message: Partial<AgentMessage> }
+  /** A message ended. It stays on screen until the saved transcript shows it: dropping it first empties that space
+   * for a moment, so the chat jumps up and back down. `message` is null when it has no row. */
+  | { type: "finish"; message: AgentMessage | null }
+  /** omp took a prompt: what is unsaved now finished before it. */
+  | { type: "prompt"; timestamp: number | undefined }
+  /** The saved transcript changed: finished messages it holds are its rows now. */
   | { type: "release"; committed: readonly AgentMessage[] }
-  /** No message is streaming now (a message ended, a live snapshot has none). */
+  /** The transcript was read after the run ended. */
+  | { type: "settle" }
+  /** No message is streaming now (a live snapshot has none). */
   | { type: "idle"; streaming: boolean }
   | { type: "end" }
   | { type: "reset" };
 
+export const INITIAL_STREAMING_STATE: StreamingState = { isStreaming: false, streamingMessage: null, unsaved: [], prompts: [], settled: null };
+
 export function streamReducer(state: StreamingState, action: StreamAction): StreamingState {
   switch (action.type) {
     case "start":
-      return { isStreaming: true, streamingMessage: null };
+      return { ...state, isStreaming: true, streamingMessage: null };
     case "update":
-      return { isStreaming: true, streamingMessage: action.message };
-    case "hold":
-      return { isStreaming: false, streamingMessage: action.message };
+      return { ...state, isStreaming: true, streamingMessage: action.message };
+    case "finish": {
+      const { message } = action;
+      if (!message) return { ...state, isStreaming: false, streamingMessage: null };
+      // A replayed frame replaces its own message.
+      const rest = state.unsaved.filter((held) => held.role !== message.role || held.timestamp !== message.timestamp);
+      return { ...state, isStreaming: false, streamingMessage: null, unsaved: [...rest, message] };
+    }
+    case "prompt": {
+      const { timestamp } = action;
+      // The first arrival counts: a replayed frame must not move the prompt behind later replies.
+      if (timestamp === undefined || state.unsaved.length === 0 || state.prompts.some((prompt) => prompt.timestamp === timestamp)) return state;
+      return { ...state, prompts: [...state.prompts, { timestamp, after: state.unsaved }] };
+    }
     case "release": {
-      const held = state.isStreaming ? null : state.streamingMessage;
-      if (!held) return state;
-      // No timestamp to match: drop it now, as before holding existed.
-      const saved = held.timestamp === undefined
-        || action.committed.some((message) => message.role === "assistant" && message.timestamp === held.timestamp);
-      return saved ? { isStreaming: false, streamingMessage: null } : state;
+      const unsaved = unsavedMessages(state.unsaved, action.committed);
+      if (unsaved === state.unsaved) return state;
+      return { ...state, unsaved, prompts: unsaved.length > 0 ? state.prompts : [], settled: state.settled === state.unsaved ? unsaved : state.settled };
     }
+    case "settle":
+      return { ...state, settled: state.unsaved };
     case "idle":
-    case "end": {
-      const held = !state.isStreaming && state.streamingMessage;
-      if (held) return state;
-      return { isStreaming: action.type === "idle" && action.streaming, streamingMessage: null };
-    }
+    case "end":
+      return { ...state, isStreaming: action.type === "idle" && action.streaming, streamingMessage: null };
     case "reset":
-      return { isStreaming: false, streamingMessage: null };
+      return INITIAL_STREAMING_STATE;
     default:
       return state;
   }
@@ -246,8 +266,6 @@ export type BuiltinSlashCommandResult =
 
 export type ThinkingLevelOption = string;
 
-export const PROGRAMMATIC_SCROLL_IGNORE_MS = 700;
-export const USER_SCROLL_INTENT_MS = 1200;
 export const PROMPT_SETTLE_INITIAL_DELAY_MS = 800;
 export const PROMPT_SETTLE_POLL_MS = 600;
 export const PROMPT_SETTLE_MAX_MS = 20_000;
@@ -279,7 +297,6 @@ export const EVENT_STREAM_SLOW_CONNECT_MS = 4_000;
 export const EVENT_STREAM_RETRY_MIN_MS = 1_000;
 export const EVENT_STREAM_RETRY_MAX_MS = 30_000;
 
-export const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " ", "Space", "Spacebar"]);
 export function isQuotaLikeError(text: string): boolean {
   return /429|quota|RESOURCE_EXHAUSTED|Cloud Code Assist/i.test(text);
 }

@@ -15,6 +15,12 @@ export function sanitizeSessionTitle(value: string | undefined): string | undefi
   return stripped.length > 0 ? stripped : undefined;
 }
 
+/** What a session without a name is listed as: its first message, without the `<file name="…">` tags around a message read from a file. */
+export function firstMessageLabel(firstMessage: string): string {
+  const text = firstMessage.trimStart();
+  return text.replace(/^(?:<file\b[^<>\n]*>\s*)+/i, "") || text;
+}
+
 /**
  * Derive a fallback title from a session's first user message: first line,
  * truncated to ~60 characters by code points. Returns null when the message
@@ -22,7 +28,7 @@ export function sanitizeSessionTitle(value: string | undefined): string | undefi
  */
 export function deriveSessionTitleFromFirstMessage(firstMessage: string | undefined): string | null {
   if (!firstMessage || firstMessage === "(no messages)") return null;
-  const sanitized = sanitizeSessionTitle(firstMessage);
+  const sanitized = sanitizeSessionTitle(firstMessageLabel(firstMessage));
   if (!sanitized || !/[\p{L}\p{N}]/u.test(sanitized)) return null;
 
   const characters = Array.from(sanitized);

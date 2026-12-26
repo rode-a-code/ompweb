@@ -1,17 +1,17 @@
 "use client";
 import { sendAgentCommand } from "@/lib/agent-client";
 import { registerAbortHandler } from "@/hooks/useKeyboardShortcuts";
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { ArrowDown, ChevronsDown, ChevronUp, Paperclip, Square } from "lucide-react";
-import type { AgentMessage, AssistantMessage, SessionInfo, SessionTreeNode, ToolResultMessage, UiCustomFrame } from "@/lib/types";
+import type { AgentMessage, SessionInfo, SessionTreeNode, ToolResultMessage, UiCustomFrame } from "@/lib/types";
 import { translate, useI18n } from "@/lib/i18n";
-import { collectToolResults, isGroupAnchor, planTranscriptRows, type TranscriptRow } from "@/lib/chat-transcript-plan";
-import { isReplyBlock } from "@/lib/message-display";
-import { resolveForkTargets } from "@/lib/chat-fork";
-import { renderTranscriptGroupRow, type RenderMessage } from "./ChatWindow-transcript-group-row";
+import { assignTurnKeys, collectToolResults, isPrelude, isUnfinishedTurn, planTranscriptRows, planTurnFold, planTurnSegments, splitTurns, type Turn, type TurnKey } from "@/lib/chat-transcript-plan";
+import { currentRunStart, INITIAL_FOLD_STATE, nextFoldState, sendingSince, withLiveMessages } from "@/lib/chat-run";
+import { resolveForkTargets, type ForkTarget } from "@/lib/chat-fork";
+import { segmentKeys, TurnView, type TurnContext } from "./ChatWindow-turn";
 import { useAttachmentOverlay } from "./ChatWindow-attachment-overlay";
-import { ChatLiveTail } from "./ChatWindow-live-tail";
-import { HeldMessageView, MessageView } from "./MessageView";
+import { ChatLiveTail, type RunStatus } from "./ChatWindow-live-tail";
+import { HeldMessageView } from "./MessageView";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import { GoalIconButton } from "./ChatInput-banners";
 import { SelectionMenu, buildQuotedDraft } from "./SelectionMenu";
@@ -36,13 +36,13 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 import { useSoftKeyboardOpen } from "@/hooks/useSoftKeyboardOpen";
 import { useModalDialog } from "@/hooks/useModalDialog";
 import type { SessionStatsInfo, GenerationSpeedInfo } from "@/lib/pi-types";
+import { collectShownImageGallery, type ShownImageGalleryItem } from "@/lib/shown-images";
 import type { ProviderUsageContext } from "@/lib/provider-usage-types";
 import { normalizeCustomPanelLines, parseAnsiLine } from "@/lib/ansi";
 import { resolveAvailableThinkingLevels } from "@/lib/thinking-levels";
 import { asBracketedPaste, toTerminalKeyData } from "@/lib/terminal-input";
 import { AgentLinkContext, agentLinkTarget } from "@/lib/agent-links";
 import {
-  AT_BOTTOM_PX,
   captureScrollDistance,
   getNextVisibleCount,
   INITIAL_VISIBLE_COUNT,
@@ -82,6 +82,8 @@ interface Props {
   neverFoldActivity?: boolean;
   /** UI `showToolCallsUnfolded`: tool call rows stay out of Process details. */
   showToolCallsUnfolded?: boolean;
+  /** UI `keepAgentComments`: a finished turn starts with its header open. */
+  keepAgentComments?: boolean;
   /** "Expand thinking blocks by default": open each thinking block on mount. */
   expandThinkingByDefault?: boolean;
   /** omp `hideThinkingBlock`: omit thinking from the transcript. */
@@ -101,6 +103,8 @@ interface Props {
   onSystemPromptChange?: (prompt: string | null) => void;
   onSystemPromptLoaderChange?: (loader: (() => Promise<void>) | null) => void;
   onSessionStatsChange?: (stats: SessionStatsInfo | null) => void;
+  /** Shown images parsed from the loaded transcript (newest first); the gallery fetches full history when opened. */
+  onShownImagesChange?: (images: ShownImageGalleryItem[] | null) => void;
   onSessionStatsPanelOpen?: () => void;
   onProviderUsageContextChange?: (context: ProviderUsageContext | null) => void;
   onOpenFile?: (filePath: string, name: string, source: WorkspaceFileSource) => void;
@@ -127,6 +131,44 @@ function phaseLabel(phase: AgentPhase): string {
   if (phase?.kind === "waiting_model") return translate("chatWindow.waitingModel");
   if (phase?.kind === "running_command") return translate("chatWindow.runningCommand");
   return translate("chatWindow.thinking");
+}
+
+/** A tool call's one-line subject, for the status line. */
+function toolSubject(messages: AgentMessage[], toolCallId: string): string | null {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.role !== "assistant") continue;
+    const call = message.content.find((block) => block.type === "toolCall" && block.toolCallId === toolCallId);
+    if (call?.type !== "toolCall") continue;
+    const input = call.input as Record<string, unknown> | undefined;
+    const subject = [input?.command, input?.path, input?.file_path, input?.pattern, input?.url].find((value) => typeof value === "string" && value.trim());
+    return typeof subject === "string" ? subject.trim().split("\n")[0].slice(0, 200) : null;
+  }
+  return null;
+}
+
+/** What the run is doing, in one line: a running tool, the streaming block, else the phase. */
+function runLabel(phase: AgentPhase, streaming: AgentMessage | null, messages: AgentMessage[]): string {
+  if (phase?.kind === "running_tools" && phase.tools.length === 1) {
+    const [tool] = phase.tools;
+    const detail = toolSubject(messages, tool.id);
+    if (detail) return translate("chatWindow.runningToolDetail", { name: tool.name, detail });
+  }
+  if (phase?.kind !== "running_tools" && streaming?.role === "assistant" && Array.isArray(streaming.content)) {
+    const block = streaming.content.at(-1);
+    if (block?.type === "text" && block.text.trim()) return translate("chatWindow.writing");
+    if (block?.type === "thinking") return translate("chatWindow.thinking");
+    if (block?.type === "toolCall") return translate("chatWindow.runningNamed", { names: block.toolName });
+  }
+  return phaseLabel(phase);
+}
+
+/** A finished message omp never saves must not hold the run open. */
+const UNSAVED_SETTLE_MS = 5_000;
+
+function hasSelectionIn(element: HTMLElement | null): boolean {
+  const selection = window.getSelection();
+  return !!element && !!selection && !selection.isCollapsed && !!selection.anchorNode && element.contains(selection.anchorNode);
 }
 
 const CHAT_COLUMN_PADDING = 16;
@@ -228,19 +270,32 @@ export function OmpRuntimeVersion() {
   );
 }
 
-interface CommittedTranscriptProps {
+interface TranscriptProps {
+  /** The saved transcript with the run's unsaved and streaming messages. */
   messages: AgentMessage[];
   entryIds: string[];
-  conversationMeta: { toolResultsMap: Map<string, ToolResultMessage>; lastAnchorIdx: number; visibleRefIndexByMessage: Map<number, number> };
+  /** The saved transcript alone: navigation, search and fork points index it. */
+  saved: AgentMessage[];
+  savedEntryIds: string[];
+  turns: Turn[];
+  turnKeys: TurnKey[];
+  /** First turn of the run that is on; the turn count when none is. */
+  runStart: number;
+  /** Turns that start open: their run ended while the reader was elsewhere. */
+  keptOpen: ReadonlySet<string>;
+  /** Headers the reader opened or closed, by turn key. */
+  openTurns: Record<string, boolean>;
+  openRows: ReadonlySet<string>;
+  keepAgentComments: boolean;
+  onToggleTurn: (turnKey: string, open: boolean) => void;
+  onToggleActivity: (activityKey: string) => void;
+  toolResults: Map<string, ToolResultMessage>;
+  visibleRefIndexByMessage: Map<number, number>;
   messageRefs: React.RefObject<(HTMLDivElement | null)[]>;
-  isStreaming: boolean;
+  streaming: AgentMessage | null;
+  tokensPerSecond: number | null;
   sessionBusy: boolean;
   isCompacting: boolean;
-  /** A run started outside this UI looks active from the transcript tail (see
-   *  `looksLikeRunningTurn`). Without it the newest turn of a session driven by
-   *  another `omp` process would never get a live tail; the transcript-tail
-   *  heuristic supplies that missing case. */
-  externalRunActive: boolean;
   isNew: boolean;
   forkingEntryId: string | null;
   editingEntryId: string | null;
@@ -251,154 +306,74 @@ interface CommittedTranscriptProps {
   onOpenFile?: (filePath: string) => void;
   sessionId: string | undefined;
   toolCallsDefaultCollapsed: boolean;
-  /** Fold a running turn's tool calls; off restores the flat live tail. */
+  /** Fold a running turn's tool calls; off shows the running turn flat. */
   hideToolActivity: boolean;
   neverFoldActivity: boolean;
   showToolCallsUnfolded: boolean;
   expandThinkingByDefault: boolean;
   hideThinkingBlock: boolean;
   visibleCount: number;
-  /** True while the viewport is near the bottom of the conversation. When
-   *  false (user is reading history), the render window anchors its top so
-   *  messages appended by a running agent cannot slide the viewed messages
-   *  out of the window. */
-  nearBottom: boolean;
+  /** While the reader is away from the end, the render window anchors its top so messages appended by a running
+   *  agent cannot slide the viewed messages out of the window. */
+  following: boolean;
   sentinelRef: React.RefObject<HTMLButtonElement | null>;
   handleLoadMoreClick: () => void;
 }
 
 /**
- * The committed (non-streaming) transcript. Extracted from ChatWindow and
- * memoized over the committed messages so token-streaming updates (which only
- * change `streamingMessage`, rendered separately) do not re-run the O(history)
- * grouping/splitting work at display-frame cadence.
+ * The transcript, one TurnView per row. Each turn is memoized, so a token streaming into the last one does not re-run
+ * the grouping and splitting of the whole history.
  */
-const CommittedTranscript = memo(function CommittedTranscript({
-  messages, entryIds, conversationMeta, messageRefs, isStreaming, sessionBusy, isCompacting, externalRunActive, isNew, forkingEntryId, editingEntryId,
-  handleFork, handleEdit, modelNames, messageCwd, onOpenFile, sessionId,
-  toolCallsDefaultCollapsed, hideToolActivity, neverFoldActivity, showToolCallsUnfolded, expandThinkingByDefault, hideThinkingBlock, visibleCount, nearBottom, sentinelRef, handleLoadMoreClick,
-}: CommittedTranscriptProps) {
+const Transcript = memo(function Transcript({
+  messages, entryIds, saved, savedEntryIds, turns, turnKeys, runStart, keptOpen, openTurns, openRows, keepAgentComments, onToggleTurn, onToggleActivity,
+  toolResults, visibleRefIndexByMessage, messageRefs, streaming, tokensPerSecond, sessionBusy, isCompacting, isNew, forkingEntryId, editingEntryId,
+  handleFork, handleEdit, modelNames, messageCwd, onOpenFile, sessionId, toolCallsDefaultCollapsed, hideToolActivity, neverFoldActivity,
+  showToolCallsUnfolded, expandThinkingByDefault, hideThinkingBlock, visibleCount, following, sentinelRef, handleLoadMoreClick,
+}: TranscriptProps) {
   const { t } = useI18n();
-  const { toolResultsMap, lastAnchorIdx, visibleRefIndexByMessage } = conversationMeta;
+  const refByMessage = useMemo(() => {
+    const map = new Map<AgentMessage, { index: number; ref: number }>();
+    saved.forEach((message, index) => {
+      const ref = visibleRefIndexByMessage.get(index);
+      if (ref !== undefined) map.set(message, { index, ref });
+    });
+    return map;
+  }, [saved, visibleRefIndexByMessage]);
   // omp's `branch` command accepts a user entry only; see lib/chat-fork.ts.
-  const forkTargets = useMemo(() => resolveForkTargets(messages, entryIds), [messages, entryIds]);
+  const forkByMessage = useMemo(() => {
+    const map = new Map<AgentMessage, ForkTarget>();
+    resolveForkTargets(saved, savedEntryIds).forEach((target, index) => {
+      if (target) map.set(saved[index], target);
+    });
+    return map;
+  }, [saved, savedEntryIds]);
+  const ctx = useMemo<TurnContext>(() => ({
+    modelNames, cwd: messageCwd, onOpenFile, sessionId, toolCallsDefaultCollapsed, expandThinkingByDefault, hideThinking: hideThinkingBlock,
+    showToolCalls: showToolCallsUnfolded, hideToolActivity, neverFold: neverFoldActivity, isNew, sessionBusy, isCompacting, forkingEntryId,
+    editingEntryId, handleFork, handleEdit, refByMessage, forkByMessage, messageRefs, onToggleTurn, onToggleActivity,
+  }), [modelNames, messageCwd, onOpenFile, sessionId, toolCallsDefaultCollapsed, expandThinkingByDefault, hideThinkingBlock, showToolCallsUnfolded,
+    hideToolActivity, neverFoldActivity, isNew, sessionBusy, isCompacting, forkingEntryId, editingEntryId, handleFork, handleEdit, refByMessage,
+    forkByMessage, messageRefs, onToggleTurn, onToggleActivity]);
 
-  const attachVisibleRef = (idx: number, refIndex: number) => (el: HTMLDivElement | null) => {
-    messageRefs.current[refIndex] = el;
-  };
+  // Rows are plain descriptors: history outside the window allocates no elements.
+  const rows = useMemo(() => planTranscriptRows(messages, turns, neverFoldActivity), [messages, turns, neverFoldActivity]);
 
-  const renderMessage: RenderMessage = (idx, options = {}) => {
-    const msg = options.messageOverride ?? messages[idx];
-    const isVisible = msg.role === "user" || msg.role === "assistant";
-    const currentRefIdx = visibleRefIndexByMessage.get(idx);
-    const keyPrefix = options.keyPrefix ?? "message";
-    let showTimestamp = false;
-    if (msg.role === "assistant") {
-      showTimestamp = true;
-      for (let j = idx + 1; j < messages.length; j++) {
-        const r = messages[j].role;
-        if (r === "user") break;
-        if (r === "assistant") { showTimestamp = false; break; }
-      }
-      // Hide on the currently-streaming tail (the streaming bubble owns the live timestamp)
-      if (showTimestamp && isStreaming && idx === messages.length - 1) {
-        showTimestamp = false;
-      }
-    }
-    if (options.showTimestamp !== undefined) showTimestamp = options.showTimestamp;
-    const forkTarget = forkTargets[idx];
-    // Assistant rows fork from reply text or a visible error, not from each thinking/tool step:
-    // every row of a turn forks at the same prompt, so the extra buttons were only clutter.
-    const forkableRow = msg.role !== "assistant" || !!msg.errorMessage?.trim() || (Array.isArray(msg.content) && msg.content.some(isReplyBlock));
-    const canOfferFork = !sessionBusy && !isNew && !!forkTarget && forkableRow;
-    const canOfferEdit = !sessionBusy && !isCompacting && !isNew && msg.role === "user" && !msg.branchSummary && !!entryIds[idx];
-    const historyMutationPending = forkingEntryId !== null || editingEntryId !== null;
-    const view = (
-      <MessageView
-        key={`${keyPrefix}-view-${idx}`}
-        message={msg}
-        toolResults={toolResultsMap}
-        modelNames={modelNames}
-        cwd={messageCwd}
-        onOpenFile={onOpenFile}
-        entryId={entryIds[idx]}
-        forkEntryId={forkTarget?.entryId}
-        forkEditsPrompt={forkTarget?.editPrompt}
-        forkClonesSession={forkTarget?.clone}
-        onFork={canOfferFork ? handleFork : undefined}
-        forking={forkingEntryId === forkTarget?.entryId}
-        forkDisabled={historyMutationPending}
-        onEdit={canOfferEdit ? handleEdit : undefined}
-        editing={editingEntryId === entryIds[idx]}
-        editDisabled={historyMutationPending}
-        showTimestamp={showTimestamp}
-        prevTimestamp={idx > 0 ? (messages[idx - 1] as AgentMessage & { timestamp?: number }).timestamp : undefined}
-        hideModelLabel={options.hideModelLabel}
-        revealActions={options.revealActions}
-        sessionId={sessionId}
-        toolCallsDefaultCollapsed={toolCallsDefaultCollapsed}
-        expandThinkingByDefault={expandThinkingByDefault}
-        hideThinking={hideThinkingBlock}
-        sourceBlockIndices={options.sourceBlockIndices}
-      />
-    );
-    if (!isVisible || options.attachRef === false || currentRefIdx === undefined) return view;
-    return (
-      <div key={`${keyPrefix}-${idx}`} data-message-index={idx} ref={attachVisibleRef(idx, currentRefIdx)}>
-        {view}
-      </div>
-    );
-  };
-
-  // Rows are plain descriptors; element creation below only happens for the
-  // visible window. Invisible history never allocates React elements, so long
-  // sessions pay element cost proportional to the visible window instead of
-  // the whole transcript.
-  // Expanded-by-default thinking, and tool calls when asked, stay out of the
-  // fold: folding on commit would hide the block the preference just opened.
-  const rows = useMemo<TranscriptRow[]>(
-    () => planTranscriptRows(messages, { hideThinking: hideThinkingBlock, showThinking: expandThinkingByDefault, showToolCalls: showToolCallsUnfolded, neverFold: neverFoldActivity }),
-    [messages, hideThinkingBlock, expandThinkingByDefault, showToolCallsUnfolded, neverFoldActivity],
-  );
-  const rendersFlat = (row: TranscriptRow): boolean => {
-    if (row.kind !== "group") return false;
-    // With "Hide tool activity while working" on (the default) the running turn
-    // folds like a finished one; off restores the flat tail.
-    if (hideToolActivity) return false;
-    // `sessionBusy` only goes true for a run omp-web owns, so a session driven
-    // by another `omp` process would never get a live tail; the transcript-tail
-    // heuristic supplies that missing case.
-    return (sessionBusy || externalRunActive || isStreaming) && row.endIndex === messages.length && row.userIndex === lastAnchorIdx;
-  };
-
-  // Anchor the render window while the user is reading history: the plain
-  // end-anchored window (total - visibleCount) slides forward as a running
-  // agent appends messages, silently pushing the viewed messages out of the
-  // window with no scroll correction. While not near the bottom, keep the
-  // window's top at the last end-anchored position and let the appended tail
-  // grow into the window; returning to the bottom re-engages the end anchor.
+  // Anchor the render window while the user is reading history: the plain end-anchored window (total - visibleCount)
+  // slides forward as a running agent appends rows, pushing the viewed ones out with no scroll correction. Following
+  // again re-engages the end anchor.
   const anchorStartIndexRef = useRef<number | null>(null);
   const { startIndex, hasMore } = useMemo(() => {
-    const total = rows.length;
-    const endAnchored = Math.max(0, total - visibleCount);
-    if (nearBottom || anchorStartIndexRef.current === null) {
+    const endAnchored = Math.max(0, rows.length - visibleCount);
+    if (following || anchorStartIndexRef.current === null) {
       anchorStartIndexRef.current = endAnchored;
       return { startIndex: endAnchored, hasMore: endAnchored > 0 };
     }
     const anchored = Math.min(anchorStartIndexRef.current, endAnchored);
     anchorStartIndexRef.current = anchored;
     return { startIndex: anchored, hasMore: anchored > 0 };
-  }, [rows.length, visibleCount, nearBottom]);
+  }, [rows.length, visibleCount, following]);
 
-  const rendered: ReactNode[] = [];
-  for (let rowIdx = startIndex; rowIdx < rows.length; rowIdx++) {
-    const row = rows[rowIdx];
-    if (row.kind === "message") {
-      rendered.push(renderMessage(row.index));
-      continue;
-    }
-    rendered.push(...renderTranscriptGroupRow(row, { messages, renderMessage, flat: rendersFlat(row), messageRefs, visibleRefIndexByMessage }));
-  }
+  const streamingIndex = streaming ? messages.lastIndexOf(streaming) : -1;
   return (
     <>
       {hasMore && (
@@ -411,12 +386,36 @@ const CommittedTranscript = memo(function CommittedTranscript({
           {t("chatWindow.scrollUpToLoad", { count: startIndex })}
         </button>
       )}
-      {rendered}
+      {rows.slice(startIndex).map((row) => {
+        const turn = turns[row.turn];
+        const turnKey = turnKeys[row.turn].key;
+        const override = openTurns[turnKey];
+        const writing = streamingIndex >= turn.start && streamingIndex < turn.end;
+        return (
+          <TurnView
+            key={row.start === turn.start && row.end === turn.end ? turnKey : `${turnKey}:${row.start - turn.start}`}
+            ctx={ctx}
+            messages={messages}
+            entryIds={entryIds}
+            toolResults={toolResults}
+            turn={turn}
+            start={row.start}
+            end={row.end}
+            turnKey={turnKey}
+            live={row.turn >= runStart}
+            open={override ?? (keepAgentComments || keptOpen.has(turnKey))}
+            opened={override === true}
+            openActivity={openRows.size === 0 ? "" : [...openRows].filter((key) => key.startsWith(`${turnKey}/`)).join("\n")}
+            streaming={writing ? streaming : null}
+            tokensPerSecond={writing ? tokensPerSecond : undefined}
+          />
+        );
+      })}
     </>
   );
 });
 
-export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSubagentsChange, newSessionCwd, newSessionHostId, newSessionCreationId, newSessionPoolId, newSessionProjectId, newSessionInitialization, onNewSessionInitialization, hostStatus: channelHostStatus, hostLabel, newSessionWorkspace, toolCallsDefaultCollapsed = true, hideToolActivity = true, neverFoldActivity = false, showToolCallsUnfolded = false, expandThinkingByDefault = false, hideThinkingBlock = false, advisorDefault = false, onAgentEnd, onSessionCreated, onSessionForked, onSessionMoved, onSessionGone, modelsRefreshKey, chatInputRef, sessionInfoContainer, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onProviderUsageContextChange, onGenerationSpeedChange, onOpenFile: onOpenWorkspaceFile, onOpenUrl, onOpenProviders, searchQuery = "", searchTarget = null, onSearchTargetHandled, covered = false }: Props) {
+export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSubagentsChange, newSessionCwd, newSessionHostId, newSessionCreationId, newSessionPoolId, newSessionProjectId, newSessionInitialization, onNewSessionInitialization, hostStatus: channelHostStatus, hostLabel, newSessionWorkspace, toolCallsDefaultCollapsed = true, hideToolActivity = true, neverFoldActivity = false, showToolCallsUnfolded = false, keepAgentComments = false, expandThinkingByDefault = false, hideThinkingBlock = false, advisorDefault = false, onAgentEnd, onSessionCreated, onSessionForked, onSessionMoved, onSessionGone, modelsRefreshKey, chatInputRef, sessionInfoContainer, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsChange, onShownImagesChange, onSessionStatsPanelOpen, onProviderUsageContextChange, onGenerationSpeedChange, onOpenFile: onOpenWorkspaceFile, onOpenUrl, onOpenProviders, searchQuery = "", searchTarget = null, onSearchTargetHandled, covered = false }: Props) {
   const { t, tn } = useI18n();
   const fileSource = useMemo<WorkspaceFileSource>(() => ({
     hostId: session?.hostId ?? newSessionHostId ?? "local",
@@ -481,10 +480,10 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
     liveToolResults,
     subagents, subagentEvents, subagentTranscriptVersions, activeSubagentCount, currentTodoPhase, todoPhases,
     isNew, hostStatus: frameHostStatus,
-    sessionIdRef, messagesEndRef, scrollContainerRef, holdScrollPosition,
+    sessionIdRef, scrollContainerRef, follow, liveStateKnown, runAttached,
     handleSend, handleAbort, handleFork, handleEdit, handleModelChange, retrySession,
     handleSteer, handleFollowUp, handleAbortCompaction, handleCompact,
-    heldMessages, deleteHeldMessage, retryHeldMessage, followHeldMessages,
+    heldMessages, deleteHeldMessage, retryHeldMessage,
     removeQueuedMessage, promoteQueuedToSteer,
     handleBuiltinSlashCommand, togglePreCompactionHistory,
     handleThinkingLevelChange, handleFastModeChange, handleSlowModeChange, handleCycleModel, handleCycleThinkingLevel, handleAbortRetry, cancelScheduledPrompt, sendScheduledPromptNow, loadSlashCommands,
@@ -499,9 +498,9 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
   });
   useEffect(() => {
     if (!autoplayPendingRef.current) return;
-    // A held reply is about to become its saved row: speak that one, so the
+    // A finished reply is about to become its saved row: speak that one, so the
     // row's own speaker button shows it playing and can stop it.
-    if (!streamState.isStreaming && streamState.streamingMessage) return;
+    if (!streamState.isStreaming && streamState.unsaved.length > 0 && streamState.settled !== streamState.unsaved) return;
     autoplayPendingRef.current = false;
     const speech = assistantSpeech(messages, entryIds, streamState.streamingMessage);
     if (speech) ttsRef.current.speak(speech.id, speech.text);
@@ -673,73 +672,12 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
   }, [openSubagent]);
   const [composerMinimized, setComposerMinimized] = useState(false);
   const minimizedExpandRef = useRef<HTMLButtonElement | null>(null);
-  // True while the viewport is at/near the conversation bottom. Drives the
-  // anchored render window in CommittedTranscript.
-  const [nearBottom, setNearBottom] = useState(true);
   // The empty new-session screen has its own scroller, so the conversation's
   // scroller mounts after the first send without a remount or a load.
   const isEmptyNew = isNew && messages.length === 0 && !streamState.isStreaming && !sessionBusy;
-  // Widen the lazy render window until it includes the message's transcript row.
-  const revealMessage = useCallback((messageIndex: number) => {
-    const rows = planTranscriptRows(messages, { hideThinking: hideThinkingBlock, showThinking: expandThinkingByDefault, showToolCalls: showToolCallsUnfolded, neverFold: neverFoldActivity });
-    const rowIndex = rows.findIndex((row) => (row.kind === "message" ? row.index === messageIndex : messageIndex >= row.userIndex && messageIndex < row.endIndex));
-    const needed = rows.length - Math.max(0, rowIndex);
-    if (needed <= visibleCount) return true;
-    setVisibleCount(needed);
-    return false;
-  }, [messages, hideThinkingBlock, expandThinkingByDefault, showToolCallsUnfolded, neverFoldActivity, visibleCount]);
-  useChatSearchHighlights({
-    container: scrollContainerRef,
-    query: searchQuery,
-    target: searchTarget,
-    ready: !loading && !isEmptyNew,
-    entryIds,
-    revealMessage,
-    holdScrollPosition,
-    onTargetHandled: onSearchTargetHandled,
-  });
   // The hosts channel is the source of truth; a frame only speaks before its first snapshot.
   const currentHostStatus = channelHostStatus ?? frameHostStatus;
   const hostBanner = currentHostStatus && !isLinkUp(currentHostStatus) ? <HostOfflineBanner host={hostLabel ?? ""} /> : null;
-  useEffect(() => {
-    if (loading || isEmptyNew) return;
-    const el = scrollContainerRef.current;
-    if (!el) return;
-    let raf: number | null = null;
-    const update = () => {
-      raf = null;
-      const next = el.scrollTop + el.clientHeight >= el.scrollHeight - 96;
-      setNearBottom((prev) => (prev === next ? prev : next));
-    };
-    const onScroll = () => {
-      if (raf === null) raf = requestAnimationFrame(update);
-    };
-    // A scroller that shrinks (the phone keyboard opening, the composer or an
-    // ask panel growing) keeps its top edge, so the newest messages slide
-    // under the composer. Keep a reader whose old view reached the bottom there;
-    // one who scrolled up, however little, keeps the lines they are reading.
-    let height = el.clientHeight;
-    const resize = new ResizeObserver(() => {
-      const wasAtBottom = el.scrollTop + height >= el.scrollHeight - AT_BOTTOM_PX;
-      height = el.clientHeight;
-      if (wasAtBottom) el.scrollTop = el.scrollHeight;
-    });
-    update();
-    el.addEventListener("scroll", onScroll, { passive: true });
-    resize.observe(el);
-    return () => {
-      el.removeEventListener("scroll", onScroll);
-      resize.disconnect();
-      if (raf !== null) cancelAnimationFrame(raf);
-    };
-  }, [loading, isEmptyNew, scrollContainerRef]);
-  const scrollToBottom = useCallback(() => {
-    const el = scrollContainerRef.current;
-    if (!el) return;
-    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    el.scrollTo({ top: el.scrollHeight, behavior: reduceMotion ? "auto" : "smooth" });
-    setNearBottom(true);
-  }, [scrollContainerRef]);
   const sentinelRef = useRef<HTMLButtonElement>(null);
   const prevScrollDistanceRef = useRef<number | null>(null);
   // "auto" (observer fired while scrolling) anchors the viewport to the old
@@ -779,7 +717,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
 
   // After visibleCount increases (more messages prepended), restore the
   // scroll position so the viewport doesn't jump.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (prevScrollDistanceRef.current == null) return;
     const container = scrollContainerRef.current;
     if (!container) return;
@@ -852,6 +790,19 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
   }, [statsKey, onSessionStatsChange]);
   useEffect(() => () => { onSessionStatsChange?.(null); }, [onSessionStatsChange]);
 
+  // Shown images from the loaded transcript the client already has; no extra server read here.
+  // The gallery fetches the full session history once when it opens.
+  const shownImages = useMemo(() => collectShownImageGallery(messages, entryIds), [messages, entryIds]);
+  const shownImagesKey = shownImages
+    .map((image) => `${image.toolCallId}:${image.src}:${image.name}:${image.caption ?? ""}`)
+    .join("|");
+  const shownImagesRef = useRef(shownImages);
+  shownImagesRef.current = shownImages;
+  useEffect(() => {
+    onShownImagesChange?.(shownImagesRef.current);
+  }, [shownImagesKey, onShownImagesChange]);
+  useEffect(() => () => { onShownImagesChange?.(null); }, [onShownImagesChange]);
+
 
   const onDrop = useCallback((files: File[]) => {
     composerRef.current?.addFiles(files);
@@ -873,17 +824,15 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
   }, [messages]);
   const conversationMeta = useMemo(() => {
     const toolResultsMap = collectToolResults(messages);
-    let lastAnchorIdx = -1;
     let hasCompaction = false;
     const visibleRefIndexByMessage = new Map<number, number>();
     let refIdx = 0;
 
     messages.forEach((message, index) => {
       if (message.role === "custom" && message.customType === "compaction") hasCompaction = true;
-      if (isGroupAnchor(message)) lastAnchorIdx = index;
       if (message.role === "user" || message.role === "assistant") visibleRefIndexByMessage.set(index, refIdx++);
     });
-    return { toolResultsMap, lastAnchorIdx, hasCompaction, visibleRefIndexByMessage };
+    return { toolResultsMap, hasCompaction, visibleRefIndexByMessage };
   }, [messages]);
   // Runtime tool results span committed messages plus the tool calls omp is
   // still executing. A committed result always wins; the live snapshot only
@@ -896,39 +845,114 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
     for (const [toolCallId, result] of conversationMeta.toolResultsMap) merged.set(toolCallId, result);
     return merged;
   }, [liveToolResults, conversationMeta]);
-  const conversationMetaWithLive = useMemo(
-    () => (toolResultsWithLive === conversationMeta.toolResultsMap
-      ? conversationMeta
-      : { ...conversationMeta, toolResultsMap: toolResultsWithLive }),
-    [conversationMeta, toolResultsWithLive],
-  );
   // The ref array is sized by the count of user/assistant messages — exactly
   // what conversationMeta's visibleRefIndexByMessage already tallies, so no
   // separate filter pass (which would re-run on every streaming frame).
   const messageRefs = useMessageRefs(conversationMeta.visibleRefIndexByMessage.size);
-  // Tool-call ids already rendered by COMMITTED messages — memoized away from
-  // the streaming path so a per-token update only re-scans the live bubble.
-  const committedToolCallIds = useMemo(() => {
-    const renderedIds = new Set<string>();
-    for (const message of messages) {
-      if (message?.role !== "assistant") continue;
-      for (const block of (message as Partial<AssistantMessage>).content ?? []) {
-        if (block.type === "toolCall") renderedIds.add(block.toolCallId);
-      }
+  // ---- The running turn ----
+  const streaming = streamState.streamingMessage as AgentMessage | null;
+  // The prompt this tab showed before omp echoed it: nothing is placed before it.
+  const barrier = messages.length > 0 && messages[messages.length - 1].role === "user" && !entryIds[messages.length - 1]
+    ? messages[messages.length - 1]
+    : null;
+  const finished = useMemo(
+    () => withLiveMessages(messages, entryIds, streamState.unsaved, null, barrier, streamState.prompts),
+    [messages, entryIds, streamState.unsaved, streamState.prompts, barrier],
+  );
+  const shown = useMemo(
+    () => (streaming ? withLiveMessages(finished.messages, finished.entryIds, [], streaming, barrier) : finished),
+    [finished, streaming, barrier],
+  );
+  const turns = useMemo(() => splitTurns(shown.messages), [shown]);
+  const turnKeysRef = useRef<TurnKey[]>([]);
+  const mintedKeysRef = useRef(0);
+  const turnKeys = useMemo(() => {
+    turnKeysRef.current = assignTurnKeys(turnKeysRef.current, turns, shown.messages, shown.entryIds, () => `t${++mintedKeysRef.current}`);
+    return turnKeysRef.current;
+  }, [turns, shown]);
+  const keys = useMemo(() => turnKeys.map((entry) => entry.key), [turnKeys]);
+
+  // omp reports the run over before its last reply is saved: the run stays on until the transcript has it.
+  const [settledUnsaved, setSettledUnsaved] = useState<AgentMessage[] | null>(null);
+  const waitingOnSave = !agentRunning && !streamState.isStreaming && finished.messages !== messages && streamState.settled !== streamState.unsaved;
+  useEffect(() => {
+    if (!waitingOnSave) return;
+    const timer = setTimeout(() => setSettledUnsaved(streamState.unsaved), UNSAVED_SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [waitingOnSave, streamState.unsaved]);
+  const runActive = agentRunning || externalRunActive || streamState.isStreaming || (waitingOnSave && settledUnsaved !== streamState.unsaved);
+  // Until the live state is known, a turn without its reply may still be running.
+  const runOpen = runActive || ((cacheState !== "live" || !liveStateKnown) && turns.length > 0 && isUnfinishedTurn(shown.messages, turns[turns.length - 1]));
+
+  const foldOwner = session?.id ?? sessionIdRef.current ?? "";
+  const [foldStored, setFoldStored] = useState(() => ({ owner: foldOwner, state: INITIAL_FOLD_STATE }));
+  const foldBefore = foldStored.owner === foldOwner ? foldStored.state : INITIAL_FOLD_STATE;
+  const barrierTurn = barrier ? turns.findIndex((turn) => shown.messages[turn.start] === barrier) : -1;
+  const fold = nextFoldState(foldBefore, {
+    open: runOpen,
+    turnKeys: keys,
+    attached: runAttached || cacheState !== "live" || !liveStateKnown,
+    isUnfinished: (turn) => turn >= barrierTurn && isUnfinishedTurn(shown.messages, turns[turn]),
+    isAwaitingReply: (turn) => shown.messages[turns[turn].end - 1].role === "user",
+    readerAway: () => !follow.isFollowing() || hasSelectionIn(scrollContainerRef.current),
+  });
+  if (fold !== foldStored.state && (fold !== foldBefore || foldStored.owner !== foldOwner)) setFoldStored({ owner: foldOwner, state: fold });
+  const runStart = currentRunStart(fold, keys);
+
+  const [openTurns, setOpenTurns] = useState<Record<string, boolean>>({});
+  const [openRows, setOpenRows] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleTurn = useCallback((turnKey: string, open: boolean) => setOpenTurns((previous) => ({ ...previous, [turnKey]: open })), []);
+  const toggleActivity = useCallback((activityKey: string) => setOpenRows((previous) => {
+    const next = new Set(previous);
+    if (!next.delete(activityKey)) next.add(activityKey);
+    return next;
+  }), []);
+
+  // Widen the lazy render window until it includes the message's row, and open whatever folds it away. False while
+  // that is pending.
+  const revealMessage = useCallback((messageIndex: number) => {
+    const index = shown.messages.indexOf(messages[messageIndex]);
+    const turnIndex = turns.findIndex((turn) => index >= turn.start && index < turn.end);
+    if (turnIndex < 0) return true;
+    const rows = planTranscriptRows(shown.messages, turns, neverFoldActivity);
+    const needed = rows.length - Math.max(0, rows.findIndex((row) => index >= row.start && index < row.end));
+    if (needed > visibleCount) {
+      setVisibleCount(needed);
+      return false;
     }
-    return renderedIds;
-  }, [messages]);
-  const pendingToolHeaders = useMemo(() => {
-    if (agentPhase?.kind !== "running_tools") return [];
-    const renderedIds = new Set(committedToolCallIds);
-    const streaming = streamState.streamingMessage;
-    if (streaming?.role === "assistant") {
-      for (const block of (streaming as Partial<AssistantMessage>).content ?? []) {
-        if (block.type === "toolCall") renderedIds.add(block.toolCallId);
-      }
+    const turn = turns[turnIndex];
+    const live = turnIndex >= runStart;
+    if (neverFoldActivity || isPrelude(turn) || (live && !hideToolActivity) || (turn.anchored && index === turn.start)) return true;
+    const segments = planTurnSegments(shown.messages, turn, { hideThinking: hideThinkingBlock, showThinking: expandThinkingByDefault, showToolCalls: showToolCallsUnfolded });
+    let at = segments.findIndex((segment) => segment.kind !== "activity" && segment.index === index);
+    if (at < 0) at = segments.findIndex((segment) => segment.kind === "activity" && segment.pieces.some((piece) => piece.index === index));
+    if (at < 0) return true;
+    const turnKey = keys[turnIndex];
+    const turnFold = planTurnFold(shown.messages, segments);
+    const open = openTurns[turnKey] ?? (keepAgentComments || fold.kept.has(turnKey));
+    if (!live && turnFold.foldable && !open && turnFold.closed[at] !== segments[at]) {
+      toggleTurn(turnKey, true);
+      return false;
     }
-    return agentPhase.tools.filter((tool) => !renderedIds.has(tool.id));
-  }, [agentPhase, committedToolCallIds, streamState.streamingMessage]);
+    if (segments[at].kind !== "activity") return true;
+    // An opened header without comments shows its one run of steps as it is.
+    if (!live && openTurns[turnKey] === true && turnFold.comments === 0 && segments.filter((segment) => segment.kind === "activity").length === 1) return true;
+    const rowKey = `${turnKey}/${segmentKeys(shown.messages, turn, segments)[at]}`;
+    if (openRows.has(rowKey)) return true;
+    toggleActivity(rowKey);
+    return false;
+  }, [messages, shown, turns, keys, runStart, visibleCount, neverFoldActivity, hideToolActivity, hideThinkingBlock, expandThinkingByDefault, showToolCallsUnfolded,
+    keepAgentComments, fold.kept, openTurns, openRows, toggleTurn, toggleActivity]);
+  useChatSearchHighlights({
+    container: scrollContainerRef,
+    query: searchQuery,
+    target: searchTarget,
+    ready: !loading && !isEmptyNew,
+    entryIds,
+    revealMessage,
+    holdScrollPosition: follow.hold,
+    onTargetHandled: onSearchTargetHandled,
+  });
 
   // Reset minimized state on session switch (session-scoped)
   useEffect(() => { setComposerMinimized(false); }, [sessionKeyForPaging]);
@@ -1030,26 +1054,36 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
     /* Focus the textarea after React commits the visibility change */
     requestAnimationFrame(() => composerRef.current?.focus());
   }, [composerRef]);
-  const composerStatusText = useMemo(() => {
-    if (bashRunning && !pendingBash) {
-      return t("chatWindow.runningCommand");
-    }
-    if (isCompacting || (agentRunning && !streamState.streamingMessage && pendingToolHeaders.length === 0)) {
-      return [
-        phaseLabel(agentPhase),
-        activeSubagentCount > 0 ? tn("chatWindow.subagentCount", activeSubagentCount) : null,
-        isCompacting ? t("chatWindow.compactingContext") : null,
-        currentTodoPhase
-          ? t("chatWindow.todoPhaseStatus", {
-              name: currentTodoPhase.name,
-              done: currentTodoPhase.done,
-              total: currentTodoPhase.total,
-            })
-          : null,
-      ].filter(Boolean).join(" · ");
-    }
-    return null;
-  }, [bashRunning, pendingBash, isCompacting, agentRunning, streamState.streamingMessage, pendingToolHeaders.length, agentPhase, activeSubagentCount, currentTodoPhase, t, tn]);
+  // What the run is doing: the status row under the running turn, and the composer's status outside agent runs.
+  const extras = [
+    activeSubagentCount > 0 ? tn("chatWindow.subagentCount", activeSubagentCount) : null,
+    currentTodoPhase
+      ? t("chatWindow.todoPhaseStatus", { name: currentTodoPhase.name, done: currentTodoPhase.done, total: currentTodoPhase.total })
+      : null,
+  ].filter((part): part is string => part !== null);
+  const statusLabel = isCompacting ? t("chatWindow.compactingContext") : runLabel(agentPhase, streaming, shown.messages);
+  const composerStatusText = bashRunning && !pendingBash
+    ? t("chatWindow.runningCommand")
+    : isCompacting || agentRunning ? [statusLabel, ...extras].join(" · ") : null;
+
+  // When the run began, if its turn carries no time.
+  const [runOpenedAt, setRunOpenedAt] = useState<number | null>(null);
+  useEffect(() => setRunOpenedAt(runOpen ? Date.now() : null), [runOpen]);
+  // A prompt Send has stored counts as a run already: omp's `agent_start` follows.
+  const sentAt = runActive ? null : sendingSince(heldMessages);
+  const runStatus: RunStatus | null = runActive
+    ? {
+        label: statusLabel,
+        extras,
+        steps: turns.slice(runStart).reduce((steps, turn) => steps + planTurnFold(shown.messages, planTurnSegments(shown.messages, turn, { hideThinking: hideThinkingBlock })).steps, 0),
+        startedAt: shown.messages[turns[runStart]?.start]?.timestamp ?? runOpenedAt,
+      }
+    : sentAt === null ? null : { label: t("chatWindow.waitingModel"), extras: [], steps: 0, startedAt: sentAt };
+  // A prompt omp has not echoed yet has no turn: its bubble comes before the status line.
+  const promptPending = runStatus !== null && runStart >= turns.length;
+  const renderHeld = (held: (typeof heldMessages)[number]) => (
+    <HeldMessageView key={held.id} held={held} hostLabel={hostLabel} onDelete={deleteHeldMessage} onRetry={retryHeldMessage} />
+  );
 
   // omp's ask tool uses formDialog whenever the UI has one; askDialog is its per-question fallback.
   // Like omp's TUI, which swaps its editor for the ask, nothing is sent while either is open:
@@ -1087,7 +1121,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
   // The composer's attachment chips lie over the transcript's bottom edge while the composer shows; the transcript
   // keeps room for them (the spacer above its end sentinel, and the jump-to-bottom button moves up as well). A
   // hidden composer hands out no layer, so its chips neither stay over the transcript nor reserve room there.
-  const attachmentOverlay = useAttachmentOverlay(scrollContainerRef, !composerMinimized && !askCoversComposer);
+  const attachmentOverlay = useAttachmentOverlay(follow.sync, !composerMinimized && !askCoversComposer);
   const chatInputElement = (
     <ChatInput
       draftIdentityMove={composerIdentityMove}
@@ -1167,7 +1201,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
          accept Escape-to-minimize in the fresh-chat branch where there is
          nothing to collapse. */
       onMinimize={isEmptyNew ? undefined : handleMinimize}
-      statusText={hasStatusHostRow ? null : composerStatusText}
+      statusText={hasStatusHostRow || runActive ? null : composerStatusText}
       onOpenProviders={onOpenProviders}
       attachmentLayer={attachmentOverlay.layer}
     />
@@ -1357,7 +1391,8 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
             position indicator there, but on mobile there is no minimap and
             users need the scrollbar (Chrome's overlay scrollbar still shows). */}
         <div ref={scrollContainerRef} data-selection-scope="chat" tabIndex={-1} role="log" aria-live={streamState.isStreaming ? "off" : "polite"} aria-busy={streamState.isStreaming || undefined} aria-relevant="additions text" aria-label={t("chatWindow.conversation")} className={`flex-1 overflow-y-auto pt-6` + (isMobile ? "" : " scrollbar-none [&::-webkit-scrollbar]:hidden")} style={{ minHeight: 0, scrollPaddingBottom: attachmentOverlay.height }}>
-          <div style={{ padding: `0 ${CHAT_COLUMN_PADDING}px` }}>
+          {/* Its height is what following watches: flow-root keeps the children's margins inside it. */}
+          <div style={{ padding: `0 ${CHAT_COLUMN_PADDING}px`, display: "flow-root" }}>
             <div style={{ maxWidth: isMobile ? CHAT_COLUMN_MAX_WIDTH : CHAT_COLUMN_MAX_WIDTH_DESKTOP, margin: "0 auto" }}>
               <ExtensionStatusBar statuses={extensionStatuses} />
               <ExtensionWidgets widgets={aboveEditorWidgets} />
@@ -1394,15 +1429,27 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
                 </button>
               </div>
             )}
-            <CommittedTranscript
-              messages={messages}
-              entryIds={entryIds}
-              conversationMeta={conversationMetaWithLive}
+            <Transcript
+              messages={shown.messages}
+              entryIds={shown.entryIds}
+              saved={messages}
+              savedEntryIds={entryIds}
+              turns={turns}
+              turnKeys={turnKeys}
+              runStart={runStart}
+              keptOpen={fold.kept}
+              openTurns={openTurns}
+              openRows={openRows}
+              keepAgentComments={keepAgentComments}
+              onToggleTurn={toggleTurn}
+              onToggleActivity={toggleActivity}
+              toolResults={toolResultsWithLive}
+              visibleRefIndexByMessage={conversationMeta.visibleRefIndexByMessage}
               messageRefs={messageRefs}
-              isStreaming={streamState.isStreaming}
+              streaming={streaming}
+              tokensPerSecond={tokensPerSecond}
               sessionBusy={sessionBusy}
               isCompacting={isCompacting}
-              externalRunActive={externalRunActive}
               isNew={isNew}
               forkingEntryId={forkingEntryId}
               editingEntryId={editingEntryId}
@@ -1419,42 +1466,30 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
               expandThinkingByDefault={expandThinkingByDefault}
               hideThinkingBlock={hideThinkingBlock}
               visibleCount={visibleCount}
-              nearBottom={nearBottom}
+              following={follow.following}
               sentinelRef={sentinelRef}
               handleLoadMoreClick={handleLoadMoreClick}
             />
             <ChatLiveTail
-              streamingMessage={streamState.streamingMessage}
-              isStreaming={streamState.isStreaming}
-              liveTokensPerSecond={streamState.isStreaming ? tokensPerSecond : undefined}
-              pendingToolHeaders={pendingToolHeaders}
+              status={runStatus}
+              held={promptPending ? heldMessages.filter((held) => held.mode === "prompt").map(renderHeld) : null}
               deferredBash={deferredBash}
               pendingBash={pendingBash}
-              toolResults={toolResultsWithLive}
-              modelNames={modelNames}
-              cwd={messageCwd}
-              onOpenFile={onOpenFile}
               sessionId={session?.id ?? sessionIdRef.current ?? undefined}
-              toolCallsDefaultCollapsed={toolCallsDefaultCollapsed}
-              expandThinkingByDefault={expandThinkingByDefault}
-              hideThinking={hideThinkingBlock}
             />
 
             {/* After the live turn, in submission order: what omp does not have yet. */}
-            {heldMessages.map((held) => (
-              <HeldMessageView key={held.id} held={held} hostLabel={hostLabel} onDelete={deleteHeldMessage} onRetry={retryHeldMessage} onReveal={followHeldMessages} />
-            ))}
+            {(promptPending ? heldMessages.filter((held) => held.mode !== "prompt") : heldMessages).map(renderHeld)}
 
             {/* Room for the attachment chips over the transcript's bottom edge: the last line ends above them. */}
             <div data-attachment-room style={{ height: attachmentOverlay.height }} />
-            <div ref={messagesEndRef} />
             </div>
           </div>
         </div>
-        {!nearBottom && (
+        {!follow.nearBottom && (
           <button
             type="button"
-            onClick={scrollToBottom}
+            onClick={follow.jump}
             title={t("chatWindow.scrollToBottom")}
             aria-label={t("chatWindow.scrollToBottom")}
             className="chat-scroll-bottom ui-focus-ring"
@@ -1555,7 +1590,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
               subagents={subagents}
               onSelectSubagent={openSubagent}
               btw={btwPanel}
-              liveStatus={composerStatusText}
+              liveStatus={runActive ? null : composerStatusText}
               onMinimize={softKeyboardOpen ? undefined : handleMinimize}
               onShowGoal={showGoal}
             />

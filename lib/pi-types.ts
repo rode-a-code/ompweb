@@ -305,7 +305,7 @@ export interface HostToolDefinition {
   description: string;
   parameters: Record<string, unknown>;
   hidden?: boolean;
-  loadMode?: "always" | "discoverable" | "explicit";
+  loadMode?: "essential" | "discoverable";
 }
 
 export interface HostToolCallFrame {

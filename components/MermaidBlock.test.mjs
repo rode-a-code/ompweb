@@ -19,6 +19,8 @@ test("MermaidBlock renders source by default", () => {
   assert.match(html, />(Preview|mermaidBlock\.preview)</);
   assert.match(html, /Alice/);
   assert.doesNotMatch(html, /mermaid-block-loading/);
+  // Inside an ask form, Copy must not submit the form.
+  assert.match(html, /<button[^>]*type="button"[^>]*>copy<\/button>/);
 });
 
 test("MermaidBlock can render preview by default", () => {

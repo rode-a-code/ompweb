@@ -43,7 +43,7 @@ export interface WebServerSettings {
   uploadRetentionDays: number | null;
   /** Install a newer omp on every host as soon as one is published (lib/hosts/omp-auto-update.ts). */
   ompAutoUpdate: boolean;
-  /** Spend a saved limit reset by itself when it would expire unused (lib/expiring-resets.ts). */
+  /** Spend a saved limit reset by itself when it would expire unused (lib/expiring-resets.ts). On unless the file says `false`. */
   autoUseExpiringResets: boolean;
 }
 
@@ -58,7 +58,7 @@ const DEFAULTS: WebServerSettings = {
   browserTransport: "ws",
   uploadRetentionDays: DEFAULT_UPLOAD_RETENTION_DAYS,
   ompAutoUpdate: false,
-  autoUseExpiringResets: false,
+  autoUseExpiringResets: true,
 };
 
 /** What every hello and `transport` frame tells the browser. */
@@ -115,7 +115,7 @@ function normalizeSettings(raw: Record<string, unknown>): WebServerSettings {
     browserTransport: BROWSER_TRANSPORTS.find((transport) => transport === raw.browserTransport) ?? "ws",
     uploadRetentionDays: isUploadRetentionDays(raw.uploadRetentionDays) ? raw.uploadRetentionDays : DEFAULT_UPLOAD_RETENTION_DAYS,
     ompAutoUpdate: raw.ompAutoUpdate === true,
-    autoUseExpiringResets: raw.autoUseExpiringResets === true,
+    autoUseExpiringResets: raw.autoUseExpiringResets !== false,
   };
 }
 
@@ -175,9 +175,14 @@ export function readGithubWritesUnaskedFromDisk(): boolean {
   return freshSettingsRecord()?.githubWritesUnasked === true;
 }
 
-/** Two ompweb servers may share the setting: each reads the switch from disk before it spends a reset by itself. */
+/** Two ompweb servers may share the setting: each reads the switch from disk before it spends a reset by itself.
+ *  Settings that cannot be read may hold an "off", so nothing is spent then. */
 export function readAutoUseExpiringResetsFromDisk(): boolean {
-  return freshSettingsRecord()?.autoUseExpiringResets === true;
+  try {
+    return readWebServerSettingsFromDisk().autoUseExpiringResets;
+  } catch {
+    return false;
+  }
 }
 
 export function readGithubActionsPermissionFromDisk(operation: GithubActionsOperation): GithubActionsPermission {

@@ -1535,7 +1535,7 @@ test("a finished reply stays on screen until its saved copy replaces it", async 
   await act(async () => { es.emit({ type: "agent_start" }); await Promise.resolve(); });
   await act(async () => { es.emit({ type: "message_update", message: reply }); await Promise.resolve(); });
   await settle(90);
-  const shown = () => w.latest.streamState.streamingMessage?.content?.[0]?.text === "hello world";
+  const shown = () => w.latest.streamState.unsaved.some((m) => m.content?.[0]?.text === "hello world");
   const saved = () => w.latest.messages.filter((m) => m.timestamp === 42).length;
   // The first read after message_end races omp's write: the reply is not
   // saved yet, and the server's live state has no message any more.
@@ -1558,7 +1558,51 @@ test("a finished reply stays on screen until its saved copy replaces it", async 
   await act(async () => { es.emit({ type: "message_end", message: userMsg("u2", "unrelated") }); });
   await settle();
   assert.equal(saved(), 1, "the saved copy is shown once");
-  assert.equal(w.latest.streamState.streamingMessage, null, "the held reply gives way to its saved copy");
+  assert.deepEqual(w.latest.streamState.unsaved, [], "the held reply gives way to its saved copy");
+});
+
+test("a reply the last read of a run did not have stays on screen and is not waited for", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "loaded question")]);
+  const { w, es } = await startRun("s1", "hello agent");
+  const reply = { ...assistantMsg("a1", "I cannot help with that."), timestamp: 42 };
+  await act(async () => { es.emit({ type: "message_end", message: reply }, { persist: false }); });
+  await settle();
+  assert.equal(w.latest.streamState.settled, null, "the run is still on");
+  world.agents.set("s1", { running: false, state: { isStreaming: false } });
+  await act(async () => { es.emit({ type: "agent_end", isTerminal: true }); });
+  await settle();
+  assert.equal(w.latest.agentRunning, false);
+  assert.equal(w.latest.streamState.unsaved.length, 1);
+  assert.equal(w.latest.streamState.settled, w.latest.streamState.unsaved);
+});
+
+test("a delivered steer leaves the queue in the same render as its echo", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "loaded question")]);
+  const { w, es } = await startRun("s1", "hello agent");
+  await act(async () => {
+    es.emit({ type: "queue_update", steering: ["go left"], followUp: ["later"], clientMessageIds: { steering: ["id-steer"], followUp: ["id-later"] } });
+  });
+  assert.deepEqual(w.latest.queuedMessages.steering, ["go left"]);
+  // omp's queue_update comes after the echo: the chip must not outlast the bubble that replaces it.
+  await act(async () => {
+    es.emit({ type: "message_start", clientMessageId: "id-steer", message: { ...userMsg("u2", "go left"), timestamp: 50 } });
+  });
+  assert.deepEqual(w.latest.queuedMessages.steering, []);
+  assert.deepEqual(w.latest.queuedMessages.followUp, ["later"]);
+});
+
+test("an error with nothing else to show is not held: omp never saves the ones it retries", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "loaded question")]);
+  const { w, es } = await startRun("s1", "hello agent");
+  world.agents.set("s1", { running: true, state: { isStreaming: true } });
+  const failed = { ...assistantMsg("a1", ""), content: [], stopReason: "error", errorMessage: "429 rate limit exceeded", timestamp: 44 };
+  await act(async () => { es.emit({ type: "agent_start" }); await Promise.resolve(); });
+  await act(async () => { es.emit({ type: "message_end", message: failed }); await Promise.resolve(); });
+  await settle();
+  assert.deepEqual(w.latest.streamState.unsaved, []);
 });
 
 test("a thinking-only finished reply stays on screen until its saved copy replaces it", async () => {
@@ -1577,10 +1621,10 @@ test("a thinking-only finished reply stays on screen until its saved copy replac
   await act(async () => { es.emit({ type: "message_end", message: reply }); await Promise.resolve(); });
   // Like a text reply, a thinking row the user was watching must be held,
   // not unmounted before the catch-up reload delivers the saved copy.
-  assert.equal(w.latest.streamState.streamingMessage?.content?.[0]?.thinking, "Let me think through the options.");
+  assert.equal(w.latest.streamState.unsaved[0]?.content?.[0]?.thinking, "Let me think through the options.");
   await act(async () => { releaseSync(); });
   await settle();
-  assert.equal(w.latest.streamState.streamingMessage?.content?.[0]?.thinking, "Let me think through the options.", "a read without the saved reply keeps it on screen");
+  assert.equal(w.latest.streamState.unsaved[0]?.content?.[0]?.thinking, "Let me think through the options.", "a read without the saved reply keeps it on screen");
 });
 
 test("provider error on the assistant message is shown instead of ending silently", async () => {
@@ -5119,7 +5163,8 @@ test("Edit rewinds and resends in the same persisted session while retaining the
   await act(async () => { await reopened.changeLeaf(null); });
   assert.deepEqual(reopened.latest.messages, revised.messages);
   assert.equal(native.jsonl, persisted, "neither reopen nor read-only browsing rewrites the session file");
-  assert.ok(world.calls.slice(branchReadsStart).every((call) => call.method === "GET"));
+  // Load timings are posted on a timer of their own, whatever the reader does.
+  assert.deepEqual(world.calls.slice(branchReadsStart).filter((call) => call.method !== "GET" && call.url !== "/api/load-timings"), []);
   assert.deepEqual([...world.sessions.keys()], [sid], "Edit never creates another session");
   assert.equal(world.calls.some((call) => call.body?.type === "fork" || call.url === "/api/agent/new" || call.body?.type === "new_session"), false);
   assert.deepEqual(forked, []);
@@ -9580,50 +9625,53 @@ test("Retry of a native-settled server copy waits for lineage reconciliation bef
   assert.equal(w.latest.heldMessages.some((held) => held.id === root.id), false, "the browser-only O is no longer actionable");
 });
 
+/** A scroller that counts how often the chat sets its position. */
+function scroller() {
+  const element = document.createElement("div");
+  element.pins = 0;
+  Object.defineProperty(element, "scrollTop", { get: () => 0, set: () => { element.pins++; }, configurable: true });
+  return element;
+}
+
 test("an offline send follows its held bubble when the worker list arrives before the commit ACK", async () => {
   resetWorld();
   const sid = "held-scroll";
   primeSession(sid, [userMsg("before", "before")]);
   world.outboxHold = true;
   const w = await mountSession(sid);
-  const container = document.createElement("div");
-  const end = document.createElement("div");
-  let followed = 0;
-  Object.defineProperty(end, "scrollIntoView", { value: () => { followed++; }, configurable: true });
-  w.latest.scrollContainerRef.current = container;
-  w.latest.messagesEndRef.current = end;
-  w.latest.holdScrollPosition();
+  const container = scroller();
+  await act(() => { w.latest.scrollContainerRef.current = container; });
+  act(() => w.latest.follow.hold());
+  container.pins = 0;
   world.outboxCommit = () => {};
   let send;
   await act(async () => { send = w.latest.handleSend("held while scrolled up"); await sleep(20); });
   const { n, entry } = world.lastOutboxAdd;
   await act(() => workerPort.onmessage({ data: { outbox: [{ ...entry, state: "sending" }] } }));
   assert.equal(w.latest.heldMessages.length, 1);
-  assert.equal(followed, 0, "manual scroll remains respected before the submission is accepted");
+  assert.equal(container.pins, 0, "manual scroll remains respected before the submission is accepted");
   await act(async () => { workerPort.onmessage({ data: { outboxAdded: n } }); await send; await sleep(40); });
-  assert.ok(followed > 0, "a committed Send follows the held bubble without waiting for another server frame");
+  assert.ok(container.pins > 0, "a committed Send follows the held bubble without waiting for another server frame");
+  assert.equal(w.latest.follow.following, true);
 });
 
 test("an update does not pull a reader to the bottom after they opened a tool call there", async () => {
   resetWorld();
   primeSession("expand-scroll", [userMsg("before", "before")]);
   const { w, es } = await startRun("expand-scroll", "go");
-  const container = document.createElement("div");
+  const container = scroller();
   const toggle = document.createElement("button");
   toggle.setAttribute("aria-expanded", "false");
   container.append(toggle);
-  const end = document.createElement("div");
-  let followed = 0;
-  Object.defineProperty(end, "scrollIntoView", { value: () => { followed++; }, configurable: true });
-  w.latest.scrollContainerRef.current = container;
-  w.latest.messagesEndRef.current = end;
   const reply = (id) => act(async () => { es.emit({ type: "message_end", message: assistantMsg(id, `answer ${id}`) }); await sleep(60); });
+  await act(() => { w.latest.scrollContainerRef.current = container; });
   await reply("a1");
-  assert.ok(followed > 0, "a reader at the bottom follows the reply");
-  toggle.click();
-  followed = 0;
+  assert.ok(container.pins > 0, "a reader at the bottom follows the reply");
+  act(() => toggle.click());
+  container.pins = 0;
+  assert.equal(w.latest.follow.following, false);
   await reply("a2");
-  assert.equal(followed, 0);
+  assert.equal(container.pins, 0);
 });
 
 test("a model list request lost to a dropped connection shows no error and is asked again", async () => {

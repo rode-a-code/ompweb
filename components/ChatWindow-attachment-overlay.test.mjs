@@ -32,29 +32,11 @@ function strip(height) {
   return element;
 }
 
-/** A transcript scroller as the hook reads it. `rooms` is the spacer's height at each of its next reads, in
- *  order: the measure sees the room the spacer has, the pin the room React just committed for it (the last value
- *  then holds until the test queues the next pair). */
-function scroller({ top, height, content }, rooms = [0]) {
-  const element = document.createElement("div");
-  Object.defineProperties(element, {
-    scrollTop: { value: top, writable: true, configurable: true },
-    clientHeight: { value: height, configurable: true },
-    scrollHeight: { get: () => content + (rooms.length > 1 ? rooms.shift() : rooms[0]), configurable: true },
-  });
-  return {
-    element,
-    next(before, after) {
-      rooms.splice(0, rooms.length, before, after);
-    },
-  };
-}
-
 test("the transcript keeps exactly the room the chips strip takes, and none without it", async () => {
   const observers = resizeObservers();
   let chips = 0;
   const layer = strip(() => chips);
-  const hook = renderHook(() => useAttachmentOverlay({ current: null }));
+  const hook = renderHook(() => useAttachmentOverlay(() => {}));
   assert.equal(hook.result.current.height, 0, "nothing is measured before there is a strip");
 
   act(() => hook.result.current.setLayer(layer));
@@ -78,54 +60,33 @@ test("the transcript keeps exactly the room the chips strip takes, and none with
   assert.equal(observers[0].disconnected, true);
 });
 
-test("a reader at the bottom of the transcript is kept there as the strip appears, changes and goes", async () => {
+test("the follow owner is told of each new room once it is in the page", async () => {
   const observers = resizeObservers();
   let chips = 0;
   const layer = strip(() => chips);
-  // 600 px of transcript in a 500 px window, scrolled to its end.
-  const transcript = scroller({ top: 100, height: 500, content: 600 });
-  const hook = renderHook(() => useAttachmentOverlay({ current: transcript.element }));
+  const seen = [];
+  let committed = 0;
+  const onRoomChange = () => seen.push(committed);
+  const hook = renderHook(() => {
+    const overlay = useAttachmentOverlay(onRoomChange);
+    committed = overlay.height;
+    return overlay;
+  });
   act(() => hook.result.current.setLayer(layer));
-
-  transcript.next(0, 62);
-  chips = 62;
-  await act(async () => observers[0].callback());
-  assert.equal(transcript.element.scrollTop, 662, "the strip appears: the reader is carried to the new end");
-  transcript.next(62, 98);
-  chips = 98;
-  await act(async () => observers[0].callback());
-  assert.equal(transcript.element.scrollTop, 698, "it grows: carried on");
-  transcript.next(98, 0);
-  chips = 0;
-  await act(async () => observers[0].callback());
-  assert.equal(transcript.element.scrollTop, 600, "it goes: back at the end, with nothing hidden under it");
-});
-
-test("a reader above the bottom is not moved by the strip", async () => {
-  const observers = resizeObservers();
-  let chips = 0;
-  const layer = strip(() => chips);
-  // 60 px short of the end: past the 24 px that still counts as "at the bottom".
-  const transcript = scroller({ top: 40, height: 500, content: 600 });
-  const hook = renderHook(() => useAttachmentOverlay({ current: transcript.element }));
-  act(() => hook.result.current.setLayer(layer));
-
-  let before = 0;
+  seen.length = 0;
   for (const next of [62, 98, 0]) {
-    transcript.next(before, next);
-    before = next;
     chips = next;
     await act(async () => observers[0].callback());
-    assert.equal(transcript.element.scrollTop, 40, `strip at ${next}px: the lines being read stay put`);
   }
+  assert.deepEqual(seen, [62, 98, 0]);
 });
 
 test("with the composer hidden the hook hands out no layer and keeps no room, and both return when it shows", async () => {
   const observers = resizeObservers();
   let chips = 62;
   const layer = strip(() => chips);
-  const scrollRef = { current: null };
-  const hook = renderHook(({ active }) => useAttachmentOverlay(scrollRef, active), { initialProps: { active: true } });
+  const onRoomChange = () => {};
+  const hook = renderHook(({ active }) => useAttachmentOverlay(onRoomChange, active), { initialProps: { active: true } });
   act(() => hook.result.current.setLayer(layer));
   assert.equal(hook.result.current.layer, layer);
   assert.equal(hook.result.current.height, 62);

@@ -24,7 +24,7 @@ async function renderSystemTab(t, { appUpdate = null, onRequestAppUpdate = noop 
     root.render(createElement(SettingsConfig, {
       activeTab: "system",
       toolCallsDefaultCollapsed: false, onToolCallsDefaultCollapsedChange: noop,
-      hideToolActivity: false, onHideToolActivityChange: noop,
+      hideToolActivity: false, onHideToolActivityChange: noop, keepAgentComments: false, onKeepAgentCommentsChange: noop,
       expandThinkingByDefault: false, onExpandThinkingByDefaultChange: noop, onHideThinkingBlockChange: noop,
       providerUsageVisible: false, onProviderUsageVisibleChange: noop,
       scopeNativeSelectAll: false, onScopeNativeSelectAllChange: noop,

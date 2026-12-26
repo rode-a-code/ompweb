@@ -1023,7 +1023,9 @@ export function scanSessionInfo(
       firstMessage = scanFirstUserMessage(filePath).slice(0, SESSION_LIST_PREFIX_BYTES);
     }
     firstMessage ||= extractFirstDisplayMessageFromPrefix(content) ?? "";
-    const messageCount = Math.max(parsedMessageCount, countMessageMarkers(content));
+    const readWhole = size <= SESSION_LIST_PREFIX_BYTES;
+    // 0 means "never used" to the session list: a file longer than what was read holds more than its header.
+    const messageCount = Math.max(parsedMessageCount, countMessageMarkers(content), readWhole ? 0 : 1);
     const tail = withStatus ? scanTailMessage(suffix) : undefined;
     return {
       path: filePath,

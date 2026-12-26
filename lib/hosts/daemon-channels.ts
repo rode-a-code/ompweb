@@ -337,7 +337,7 @@ export class ChannelTable {
       if (preparingLinkId) channel.lifecycle.setPreparing(preparingLinkId, true);
       channel.shared = new SharedRequests({ members: () => [...channel.members.keys()], isUp: id => channel.members.get(id)?.link.isUp() ?? false,
         deliver: (id, lines) => { const member = channel.members.get(id); if (member) for (const line of lines) this.deliver(channel, member, { type: "stdout", ch, line }); },
-        write: (op, args, onReply) => { void this.command(channel, op, args, onReply).catch(error => this.deps.log(`channel ${ch}: ${String(error)}`)); } });
+        write: (op, args, onReply, onError) => { void this.command(channel, op, args, onReply).catch(error => { onError?.(error); this.deps.log(`channel ${ch}: ${String(error)}`); }); } });
       spawned.transport.onLine(line => this.stdout(channel, line));
       // The last 500 bytes omp writes before startup settles, for the daemon's own log if it exits meanwhile; never sent on.
       let startupStderr: Buffer | null = Buffer.alloc(0);

@@ -1,20 +1,13 @@
 import { isRecord } from "./type-guards";
 
 /**
- * Whether a finished reply must be held on screen until its saved copy
- * lands (see the message_end handler in hooks/useAgentSession.ts). This is
- * hasVisibleAssistantContent plus non-empty thinking: a thinking row was
- * visible while streaming, so dropping it would flicker exactly like
- * dropping a text reply. Other call sites keep the stricter predicate —
- * a thinking-only run is not "content" for run-had-content purposes.
+ * Whether a finished message has anything to keep on screen until its saved copy lands. An error alone does not:
+ * omp never saves the ones it retries, and it saves the others a moment later.
  */
-export function hasHoldableAssistantContent(value: unknown): boolean {
-  if (hasVisibleAssistantContent(value)) return true;
-  if (!isRecord(value) || value.role !== "assistant" || !Array.isArray(value.content)) return false;
-  return value.content.some((block) => isRecord(block)
-    && block.type === "thinking"
-    && typeof block.thinking === "string"
-    && block.thinking.trim().length > 0);
+export function hasContentToHold(value: unknown): boolean {
+  if (!isRecord(value) || value.role !== "assistant" || hasVisibleAssistantContent(value)) return true;
+  return Array.isArray(value.content) && value.content.some((block) => isRecord(block)
+    && (block.type === "toolCall" || (block.type === "thinking" && typeof block.thinking === "string" && block.thinking.trim().length > 0)));
 }
 
 /** Tool calls and empty assistant envelopes are not a response. */

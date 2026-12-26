@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 const { HeldMessageView, MessageView, SafeMarkdownBody, TaskResultPanel, isInterruptedMessage, areMessageViewPropsEqual, haveSameRelevantToolResults, isControlTap } = await import("./MessageView.tsx");
 const { CodeBlock } = await import("./MermaidBlock.tsx");
 const { buildSessionContext } = await import("../lib/session-reader.ts");
-const { collectToolResults, planTranscriptRows } = await import("../lib/chat-transcript-plan.ts");
+const { collectToolResults, splitTurns, planTurnSegments } = await import("../lib/chat-transcript-plan.ts");
 afterEach(cleanup);
 
 test("held messages name every delivery leg and only offer Delete before dispatch", () => {
@@ -81,8 +81,7 @@ test("a queued message on its way stays hidden for a second; known-unqueued ones
   }
   assert.equal(shown({ ...base, mode: "prompt", state: "sending" }), 1);
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  let reveals = 0;
-  const props = { held: { ...base, mode: "followUp", state: "sending" }, onReveal: () => { reveals += 1; } };
+  const props = { held: { ...base, mode: "followUp", state: "sending" } };
   const view = render(React.createElement(HeldMessageView, props));
   const count = () => view.container.querySelectorAll("[data-held-message]").length;
   act(() => t.mock.timers.tick(999));
@@ -90,7 +89,6 @@ test("a queued message on its way stays hidden for a second; known-unqueued ones
   act(() => view.rerender(React.createElement(HeldMessageView, { ...props, held: { ...props.held, state: "delivering" } })));
   act(() => t.mock.timers.tick(1));
   assert.equal(count(), 1, "the timer survives state changes along the way");
-  assert.equal(reveals, 1, "the chat is told so it can follow the late bubble");
   act(() => view.rerender(React.createElement(HeldMessageView, { ...props, held: { ...props.held, state: "held" } })));
   assert.equal(count(), 1, "a shown bubble stays shown");
   view.unmount();
@@ -877,7 +875,7 @@ test("passive tool context from a session file renders on the batch's last tool 
   assert.equal(messages[5].display, true);
   assert.match(html(messages[5]), /Unmarked steering note\./);
   assert.deepEqual(
-    planTranscriptRows(messages)[0].segments.map((segment) => segment.kind === "text" ? "text" : segment.pieces.map((piece) => piece.index)),
+    planTurnSegments(messages, splitTurns(messages)[0]).map((segment) => segment.kind === "text" ? "text" : segment.pieces.map((piece) => piece.index)),
     [[1, 5], "text"],
   );
 });
@@ -1066,48 +1064,6 @@ test("a tap that dismisses a text selection, or ends one it made, leaves a waiti
   fireEvent.pointerDown(reply);
   await act(async () => { fireEvent.click(reply); });
   assert.equal(reply.dataset.actions, "open");
-});
-
-test("opening or closing an action bar keeps a reader at the bottom of the transcript pinned and one scrolled up in place", async (t) => {
-  stubTouchOnly(t);
-  const scroller = document.body.appendChild(document.createElement("div"));
-  t.after(() => scroller.remove());
-  scroller.setAttribute("data-selection-scope", "chat");
-  const view = render(React.createElement(MessageView, {
-    message: { role: "assistant", provider: "t", model: "m", content: [{ type: "text", text: "Toggle me." }] },
-    revealActions: true,
-  }), { container: scroller });
-  const reply = view.container.querySelector(".chat-message");
-  // jsdom lays nothing out: the transcript is 600 px tall, plus the 31 px the bar takes while shown.
-  Object.defineProperties(scroller, {
-    scrollTop: { value: 100, writable: true, configurable: true },
-    clientHeight: { value: 500, configurable: true },
-    scrollHeight: { get: () => 600 + (reply.dataset.actions === "open" ? 31 : 0), configurable: true },
-  });
-  const tap = async () => act(async () => { fireEvent.click(reply); });
-
-  // At the bottom (100 + 500 >= 600 - 24): the bar opens 31 px below the line being read, the reader follows.
-  await tap();
-  assert.equal(reply.dataset.actions, "open");
-  assert.equal(scroller.scrollTop, 631, "pinned at the new bottom");
-  await tap();
-  assert.equal(reply.dataset.actions, "demand");
-  assert.equal(scroller.scrollTop, 600, "and at the bottom it closes back to");
-
-  // Within the 24 px that still count as the bottom.
-  scroller.scrollTop = 80;
-  await tap();
-  assert.equal(scroller.scrollTop, 631);
-
-  // A reader scrolled up is not moved either way.
-  scroller.scrollTop = 40;
-  await tap();
-  assert.equal(reply.dataset.actions, "demand");
-  assert.equal(scroller.scrollTop, 40);
-  await tap();
-  assert.equal(reply.dataset.actions, "open");
-  assert.equal(scroller.scrollTop, 40);
-  view.unmount();
 });
 
 test("a tap is a control tap for links, form fields, disclosures, widget roles and focusable rows, and for nothing else", () => {
