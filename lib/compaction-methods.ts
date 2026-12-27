@@ -1,10 +1,10 @@
 /** omp's `compaction.methodOrder` choices, in its settings-menu order
- * (coding-agent session/compaction-methods.ts COMPACTION_METHOD_CHOICES). */
-export const COMPACTION_METHODS = ["remote", "snapcompact", "handoff", "soft", "shake"] as const;
+ * (coding-agent session/compaction/registry.ts COMPACTION_METHOD_CHOICES). */
+export const COMPACTION_METHODS = ["remote", "snapcompact", "handoff", "spotlight", "shake", "smolscan", "soft"] as const;
 export type CompactionMethod = (typeof COMPACTION_METHODS)[number];
 
 /** omp's DEFAULT_COMPACTION_METHOD_ORDER, in effect while config.yml leaves the key unset. */
-export const DEFAULT_COMPACTION_METHOD_ORDER: readonly CompactionMethod[] = ["remote", "snapcompact", "handoff", "shake", "soft"];
+export const DEFAULT_COMPACTION_METHOD_ORDER: readonly CompactionMethod[] = COMPACTION_METHODS;
 
 function isCompactionMethod(value: unknown): value is CompactionMethod {
   return (COMPACTION_METHODS as readonly unknown[]).includes(value);

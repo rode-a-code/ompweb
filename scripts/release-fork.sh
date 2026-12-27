@@ -23,7 +23,7 @@ trap 'rm -rf "$out"' EXIT
 npm pack --pack-destination "$out" >/dev/null # its prepack step builds the client
 mv "$out"/*.tgz "$out/ompweb.tgz"
 (cd "$out" && sha256sum ompweb.tgz > ompweb.tgz.sha256)
-printf '# ompweb fork: built package\n\nVersion %s (tag `%s`). Install or update:\n\n```bash\nnpm install -g https://github.com/rode-a-code/ompweb/raw/releases/ompweb.tgz\n```\n\nSource and notes: branch `owner/main`, `docs/FORK.md`.\n' \
+printf '# ompweb fork: built package\n\nVersion %s (tag `%s`). Install or update:\n\n```bash\nnpm install -g --allow-remote=all https://github.com/rode-a-code/ompweb/raw/releases/ompweb.tgz\n```\n\nSource and notes: branch `owner/main`, `docs/FORK.md`.\n' \
   "$version" "$tag" > "$out/README.md"
 
 tree="$(for file in README.md ompweb.tgz ompweb.tgz.sha256; do

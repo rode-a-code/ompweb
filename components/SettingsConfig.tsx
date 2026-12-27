@@ -20,6 +20,7 @@ import { isAgentToolChainDepth, MAX_AGENT_TOOL_CHAIN_DEPTH, MIN_AGENT_TOOL_CHAIN
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { SettingsTabs, type SettingsTab, SETTINGS_CATEGORIES, getNormalizedActive } from "./SettingsTabs";
 import { copyText } from "@/lib/clipboard";
+import { installCommand } from "@/lib/release-repo";
 import type { AppUpdateInfo } from "./AppUpdateDialog";
 import { useFontSize, type FontSizePreference } from "@/hooks/useFontSize";
 import { useUiScale, type UiScalePreference } from "@/hooks/useUiScale";
@@ -79,9 +80,9 @@ type NativeSettings = {
   textVerbosity?: "low" | "medium" | "high";
   personality?: "default" | "friendly" | "pragmatic" | "none";
   advisor?: { enabled?: boolean; subagents?: boolean; syncBacklog?: "off" | "1" | "3" | "5"; immuneTurns?: number };
-  tools?: { approvalMode?: "always-ask" | "write" | "yolo"; approval?: { bash?: "allow" | "prompt" | "deny"; extension?: "allow" | "prompt" } };
+  tools?: { approvalMode?: "always-ask" | "always-ask-cached" | "write" | "yolo"; approval?: { bash?: "allow" | "prompt" | "deny"; extension?: "allow" | "prompt" } };
   compaction?: { enabled?: boolean; midTurnEnabled?: boolean; methodOrder?: CompactionMethod[]; autoContinue?: boolean; keepRecentTokens?: number };
-  memory?: { backend?: "off" | "local" | "mnemopi" | "hindsight" };
+  memory?: { backend?: "off" | "local" | "hindsight" | "mnemopi" | "mnemosyne-oss" | "sharpshooter" };
   autolearn?: { enabled?: boolean; autoContinue?: boolean; minToolCalls?: number };
   mnemopi?: { scoping?: "global" | "per-project" | "per-project-tagged"; autoRecall?: boolean; autoRetain?: boolean; noEmbeddings?: boolean };
   mcp?: { enableProjectConfig?: boolean; renderMarkdownResults?: boolean; notifications?: boolean; notificationDebounceMs?: number };
@@ -1809,9 +1810,10 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
                     <ThemedSelect
                       style={nativeSelectStyle}
                       value={nativeSettings?.tools?.approvalMode ?? "yolo"}
-                      onChange={(nextValue) => patchSection("tools", { approvalMode: nextValue as "always-ask" | "write" | "yolo" })}
+                      onChange={(nextValue) => patchSection("tools", { approvalMode: nextValue as NonNullable<NativeSettings["tools"]>["approvalMode"] })}
                       options={[
                         { value: "always-ask", label: t("settingsConfig.alwaysAsk") },
+                        { value: "always-ask-cached", label: t("settingsConfig.alwaysAskCached") },
                         { value: "write", label: t("settingsConfig.allowWrites") },
                         { value: "yolo", label: t("settingsConfig.autoApproveYolo") },
                       ]}
@@ -1820,7 +1822,7 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
                   <NativeSetting searchId="bash-override" label={t("settingsConfig.bashOverride")} description={t("settingsConfig.bashOverrideDesc")} scope="Native OMP">
                     <ThemedSelect
                       style={nativeSelectStyle}
-                      value={nativeSettings?.tools?.approval?.bash ?? "prompt"}
+                      value={nativeSettings?.tools?.approval?.bash ?? ((nativeSettings?.tools?.approvalMode ?? "yolo") === "yolo" ? "allow" : "prompt")}
                       onChange={(nextValue) => patchApproval({ bash: nextValue as "allow" | "prompt" | "deny" })}
                       options={[
                         { value: "allow", label: t("settingsConfig.allow") },
@@ -1881,7 +1883,7 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
                   <NativeSetting searchId="verbosity" label={t("settingsConfig.verbosity")} description={t("settingsConfig.verbosityDesc")} scope="Native OMP">
                     <ThemedSelect
                       style={nativeSelectStyle}
-                      value={nativeSettings?.textVerbosity ?? "medium"}
+                      value={nativeSettings?.textVerbosity ?? "low"}
                       onChange={(nextValue) => patchSettings({ textVerbosity: nextValue as NativeSettings["textVerbosity"] })}
                       options={[
                         { value: "low", label: t("settingsConfig.verbosityLow") },
@@ -2011,25 +2013,27 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
                     <NativeSetting searchId="memory-backend" label={t("settingsConfig.memoryBackend")} description={t("settingsConfig.memoryBackendDesc")} scope="Native OMP">
                       <ThemedSelect
                         style={nativeSelectStyle}
-                        value={nativeSettings?.memory?.backend ?? "mnemopi"}
+                        value={nativeSettings?.memory?.backend ?? "off"}
                         onChange={(nextValue) => patchSection("memory", { backend: nextValue as NonNullable<NativeSettings["memory"]>["backend"] })}
                         options={[
                           { value: "off", label: t("settingsConfig.memoryBackendOff") },
                           { value: "local", label: t("settingsConfig.memoryBackendLocal") },
                           { value: "mnemopi", label: t("settingsConfig.memoryBackendMnemopi") },
                           { value: "hindsight", label: t("settingsConfig.memoryBackendHindsight") },
+                          { value: "mnemosyne-oss", label: "Mnemosyne OSS" },
+                          { value: "sharpshooter", label: "Sharpshooter" },
                         ]}
                       />
                     </NativeSetting>
                     <NativeSetting searchId="enable-auto-learn" label={t("settingsConfig.enableAutoLearn")} description={t("settingsConfig.enableAutoLearnDesc")} scope="Native OMP">
                       <ToggleSwitch
-                        checked={nativeSettings?.autolearn?.enabled ?? true}
+                        checked={nativeSettings?.autolearn?.enabled ?? false}
                         onChange={(checked) => patchSection("autolearn", { enabled: checked })}
                       />
                     </NativeSetting>
                     <NativeSetting searchId="private-capture-turn" label={t("settingsConfig.privateCaptureTurn")} description={t("settingsConfig.privateCaptureTurnDesc")} scope="Native OMP">
                       <ToggleSwitch
-                        checked={nativeSettings?.autolearn?.autoContinue ?? true}
+                        checked={nativeSettings?.autolearn?.autoContinue ?? false}
                         onChange={(checked) => patchSection("autolearn", { autoContinue: checked })}
                       />
                     </NativeSetting>
@@ -2074,14 +2078,14 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
                     <NativeSetting searchId="max-attempts" label={t("settingsConfig.maxAttempts")} description={t("settingsConfig.maxAttemptsDesc")} scope="Native OMP">
                       <ThemedSelect
                         style={nativeSelectStyle}
-                        value={String(nativeSettings?.retry?.maxRetries ?? 2)}
+                        value={String(nativeSettings?.retry?.maxRetries ?? 10)}
                         onChange={(nextValue) => patchSection("retry", { maxRetries: Number(nextValue) })}
-                        options={[0, 1, 2, 3, 4, 5].map((n) => (({ value: n, label: n })))}
+                        options={[0, 1, 2, 3, 4, 5, 10, 20].map((n) => (({ value: n, label: n })))}
                       />
                     </NativeSetting>
                     <NativeSetting searchId="model-fallback" label={t("settingsConfig.modelFallback")} description={t("settingsConfig.modelFallbackDesc")} scope="Native OMP">
                       <ToggleSwitch
-                        checked={nativeSettings?.retry?.modelFallback ?? false}
+                        checked={nativeSettings?.retry?.modelFallback ?? true}
                         onChange={(checked) => patchSection("retry", { modelFallback: checked })}
                       />
                     </NativeSetting>
@@ -2269,11 +2273,11 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
                             <a href={appUpdate.updateCommand} target="_blank" rel="noopener noreferrer" style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--accent)", wordBreak: "break-all" }}>{appUpdate.updateCommand}</a>
                           ) : (
                             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                              <code style={{ flex: 1, fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--accent)", wordBreak: "break-all" }}>{appUpdate.updateCommand || "npm install -g @kahme247/ompweb"}</code>
+                              <code style={{ flex: 1, fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--accent)", wordBreak: "break-all" }}>{appUpdate.updateCommand || installCommand()}</code>
                               <button
                                 type="button"
                                 onClick={() => {
-                                  void copyText(appUpdate.updateCommand || "npm install -g @kahme247/ompweb")
+                                  void copyText(appUpdate.updateCommand || installCommand())
                                     .then(() => toast.success(t("appShell.commandCopied")))
                                     .catch(() => toast.error(t("appShell.commandCopyFailed")));
                                 }}

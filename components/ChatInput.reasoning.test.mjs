@@ -35,13 +35,24 @@ for (const [configuredThinkingLevel, observedThinkingLevel, label] of [
   });
 }
 
-for (const locked of ["thinkingLevelDisabled", "isStreaming"]) {
-  test(`reasoning picker cannot submit while ${locked}`, (t) => {
-    t.after(cleanup);
-    const view = render(React.createElement(ChatInput, { onSend() {}, onThinkingLevelChange() {}, [locked]: true }));
-    assert.equal(view.container.querySelector(".composer-thinking-control > button").disabled, true);
-  });
-}
+test("reasoning picker cannot submit while thinkingLevelDisabled", (t) => {
+  t.after(cleanup);
+  const view = render(React.createElement(ChatInput, { onSend() {}, onThinkingLevelChange() {}, thinkingLevelDisabled: true }));
+  assert.equal(view.container.querySelector(".composer-thinking-control > button").disabled, true);
+});
+
+test("reasoning can change during a run and says when it applies", (t) => {
+  t.after(cleanup);
+  const changes = [];
+  const props = { onSend() {}, configuredThinkingLevel: "low", onThinkingLevelChange: level => changes.push(level) };
+  const view = render(React.createElement(ChatInput, { ...props, isStreaming: false }));
+  fireEvent.click(view.container.querySelector(".composer-thinking-control > button"));
+  assert.ok(view.getByText("Applies to next prompt"));
+  view.rerender(React.createElement(ChatInput, { ...props, isStreaming: true }));
+  assert.ok(view.getByText("Applies from next step"), "a run that starts leaves the open picker usable");
+  fireEvent.click(view.getByRole("menuitemradio", { name: "high" }));
+  assert.deepEqual(changes, ["high"]);
+});
 
 for (const [mode, observed, useDraftThinkingDefault, label, selected] of [
   ["medium", "low", false, "Fixed: medium", "medium → low"],

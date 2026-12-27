@@ -74,7 +74,9 @@ jobs:
             console.error(`CHANGELOG.md section for ${tag} is empty`);
             process.exit(1);
           }
-          fs.writeFileSync("release-notes.md", `${body}\n`);
+          // The in-app updater pins the runner this line names (lib/upgrade-plan.ts), as in upstream's publish.yml.
+          const runner = JSON.parse(fs.readFileSync("omp-runner.json", "utf8"));
+          fs.writeFileSync("release-notes.md", `${body}\n\nomp: ${runner.repo} ${runner.tag}\n`);
           NODE
 
       - name: Create GitHub Release

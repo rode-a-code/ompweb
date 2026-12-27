@@ -1,11 +1,10 @@
 import packageJson from "../package.json";
-import { releaseRepo } from "./release-repo";
+import { installCommand, releaseRepo, releaseTag } from "./release-repo";
 import { isUpdateDisabled } from "./update-policy";
 import { isNewerVersion } from "./version-compare";
 import { homedir } from "os";
 import { join, normalize, sep } from "path";
 
-const NPM_PACKAGE = "@kahme247/ompweb";
 const CHECK_TTL_MS = 60 * 60 * 1000;
 
 export interface NpmUpdateStatus {
@@ -21,11 +20,14 @@ export interface NpmUpdateStatus {
 
 let cached: { checkedAt: number; status: NpmUpdateStatus } | null = null;
 
+export const updateCommandFor = (installMethod: NpmUpdateStatus["installMethod"]): string =>
+  installMethod === "binary" ? `https://github.com/${releaseRepo()}/releases/latest` : installCommand(installMethod);
+
 export async function checkNpmUpdate(force = false): Promise<NpmUpdateStatus> {
   const currentVersion = packageJson.version;
   const packageDir = process.env.OMP_WEB_PACKAGE_DIR ?? process.cwd();
   const installMethod = typeof Bun !== "undefined" && Bun.isStandaloneExecutable ? "binary" : detectInstallMethod(packageDir);
-  const updateCommand = installMethod === "binary" ? `https://github.com/${releaseRepo()}/releases/latest` : installMethod === "bun" ? "bun add -g @kahme247/ompweb" : "npm install -g @kahme247/ompweb";
+  const updateCommand = updateCommandFor(installMethod);
 
   if (isUpdateDisabled()) {
     return { currentVersion, availableVersion: null, updateAvailable: false, installMethod, updateCommand, updatesDisabled: true };
@@ -33,12 +35,17 @@ export async function checkNpmUpdate(force = false): Promise<NpmUpdateStatus> {
   if (!force && cached && Date.now() - cached.checkedAt < CHECK_TTL_MS) return cached.status;
 
   try {
-    const response = await fetch(`https://registry.npmjs.org/${encodeURIComponent(NPM_PACKAGE)}/latest`, {
+    // This fork's packages are its GitHub releases; npm holds the original ompweb, which must never replace it.
+    const response = await fetch(`https://api.github.com/repos/${releaseRepo()}/releases/latest`, {
       cache: "no-store",
+      headers: { Accept: "application/vnd.github+json", "User-Agent": "ompweb" },
       signal: AbortSignal.timeout(5_000),
     });
-    const data = response.ok ? await response.json() as { version?: unknown } : null;
-    const availableVersion = typeof data?.version === "string" ? data.version : null;
+    // Not cached: GitHub also refuses an address that asked too often, and that passes.
+    if (!response.ok) throw new Error(`Release check failed (${response.status})`);
+    const data = await response.json() as { tag_name?: unknown };
+    const tag = typeof data.tag_name === "string" ? data.tag_name : "";
+    const availableVersion = tag.startsWith(releaseTag("")) ? tag.slice(releaseTag("").length) : null;
     const status: NpmUpdateStatus = {
       currentVersion,
       availableVersion,

@@ -4,6 +4,7 @@ import test from "node:test";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { SettingsConfig } from "./SettingsConfig";
+import { installCommand } from "../lib/release-repo.ts";
 
 const noop = () => {};
 
@@ -59,7 +60,9 @@ test("System keeps web-server updates but never checks or updates the host runti
 });
 
 test("a binary install's ompweb update links the release page instead of showing a command", async (t) => {
-  const releases = "https://github.com/ompweb-dev/ompweb/releases/latest";
+  const releases = "https://github.com/rode-a-code/ompweb/releases/latest";
+  const npmCommand = installCommand("npm");
+  assert.ok(npmCommand.includes("https://github.com/rode-a-code/ompweb/raw/releases/ompweb.tgz"), npmCommand);
   const appUpdate = { currentVersion: "0.6.0", availableVersion: "0.7.0", updateAvailable: true, selfUpdateSupported: false };
   const { container: binary } = await renderSystemTab(t, { appUpdate: { ...appUpdate, installMethod: "binary", updateCommand: releases } });
   const link = binary.querySelector(`a[href="${releases}"]`);
@@ -68,12 +71,13 @@ test("a binary install's ompweb update links the release page instead of showing
   assert.match(link.rel, /\bnoopener\b/);
   assert.ok(![...binary.querySelectorAll("code")].some((code) => code.textContent === releases), "the release page is shown as a command");
 
-  const { container: npm } = await renderSystemTab(t, { appUpdate: { ...appUpdate, installMethod: "npm", updateCommand: "npm install -g @kahme247/ompweb" } });
-  assert.ok([...npm.querySelectorAll("code")].some((code) => code.textContent === "npm install -g @kahme247/ompweb"), "the npm command is gone");
+  const { container: npm } = await renderSystemTab(t, { appUpdate: { ...appUpdate, installMethod: "npm", updateCommand: npmCommand } });
+  assert.ok([...npm.querySelectorAll("code")].some((code) => code.textContent === npmCommand), "the npm command is gone");
+  assert.ok(!npm.textContent.includes("npm install -g @kahme247/ompweb"));
 });
 
 test("a supported binary install gets the in-app Update action, not a download link, and clicking it only opens the review", async (t) => {
-  const releases = "https://github.com/ompweb-dev/ompweb/releases/latest";
+  const releases = "https://github.com/rode-a-code/ompweb/releases/latest";
   let requested = 0;
   const { container, requests } = await renderSystemTab(t, {
     appUpdate: { currentVersion: "0.7.0", availableVersion: "0.8.0", updateAvailable: true, selfUpdateSupported: true, installMethod: "binary", updateCommand: releases },
@@ -91,7 +95,7 @@ test("a host's omp row shows the omp its ompweb shipped and offers no update of 
   const { HostUpdates } = await import("./HostUpdates");
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => Response.json({
-    ompweb: { currentVersion: "0.6.0", availableVersion: "0.7.0", updateAvailable: true, canUpdate: true, blockedReason: null, updateCommand: "npm install -g @kahme247/ompweb", installMethod: "npm", protocolVersion: 10 },
+    ompweb: { currentVersion: "0.6.0", availableVersion: "0.7.0", updateAvailable: true, canUpdate: true, blockedReason: null, updateCommand: installCommand("npm"), installMethod: "npm", protocolVersion: 10 },
     omp: { currentVersion: "18.20.0-int.202611130355.gd2c2eff" },
     operation: null,
   });

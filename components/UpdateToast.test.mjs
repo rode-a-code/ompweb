@@ -6,8 +6,10 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { toast } from "./ui/toast";
 import { UpdateToastBody } from "./UpdateToast";
+import { installCommand } from "../lib/release-repo.ts";
 
-const RELEASES = "https://github.com/ompweb-dev/ompweb/releases/latest";
+const RELEASES = "https://github.com/rode-a-code/ompweb/releases/latest";
+const NPM_COMMAND = installCommand("npm");
 
 test("an update toast links the release page instead of showing it as a command", () => {
   const html = renderToStaticMarkup(createElement(UpdateToastBody, { currentVersion: "0.6.0", availableVersion: "0.7.0", target: RELEASES, link: true }));
@@ -16,15 +18,17 @@ test("an update toast links the release page instead of showing it as a command"
 });
 
 test("an update toast shows a command with Copy, and the action when given", () => {
+  assert.ok(NPM_COMMAND.includes("https://github.com/rode-a-code/ompweb/raw/releases/ompweb.tgz"), NPM_COMMAND);
   const html = renderToStaticMarkup(createElement(UpdateToastBody, {
     currentVersion: "0.6.0",
     availableVersion: "0.7.0",
-    target: "npm install -g @kahme247/ompweb",
+    target: NPM_COMMAND,
     link: false,
     action: { label: "Update and restart", onClick: () => {} },
   }));
   assert.match(html, /v0\.6\.0 → v0\.7\.0/);
-  assert.match(html, /<code[^>]*>npm install -g @kahme247\/ompweb<\/code>/);
+  assert.ok(html.includes(`>${NPM_COMMAND}</code>`), html);
+  assert.ok(!html.includes("@kahme247/ompweb"), html);
   assert.deepEqual([...html.matchAll(/<button[^>]*>([^<]*)<\/button>/g)].map((match) => match[1]), ["Copy", "Update and restart"]);
 });
 

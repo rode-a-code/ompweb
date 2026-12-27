@@ -433,6 +433,14 @@ export async function extractHostReleaseArchive(archive: string, root: string, s
   }
 }
 
+/** The package a fork release attaches (docs/FORK.md). Spelled out here: this file runs without its siblings. */
+export const packageTarball = (repo: string, version: string): string => `https://github.com/${repo}/releases/download/rode-v${version}/ompweb.tgz`;
+/** The pin of `version`'s package from its GitHub release's `assets`; undefined unless exactly one is listed with a digest. */
+export function packagePin(repo: string, version: string, assets: unknown[]): ApprovedReleasePin["npm"] {
+  const digests = (assets as { name?: unknown; digest?: unknown }[]).filter((asset) => asset?.name === "ompweb.tgz").map((asset) => /^sha256:([a-f0-9]{64})$/.exec(String(asset.digest))?.[1]);
+  return digests.length === 1 && digests[0] ? { tarball: packageTarball(repo, version), integrity: `sha256-${Buffer.from(digests[0], "hex").toString("base64")}` } : undefined;
+}
+
 /** Validate at every process boundary and return one canonical representation for persisted evidence. */
 export function validateApprovedReleasePin(value: unknown, version?: string, repo?: string): ApprovedReleasePin {
   const record = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -454,9 +462,9 @@ export function validateApprovedReleasePin(value: unknown, version?: string, rep
   const runner = value.runner === undefined ? undefined : { repo: (value.runner as Record<string, unknown>).repo as string, tag: (value.runner as Record<string, unknown>).tag as string };
   if (value.npm === undefined) return { version: value.version, releaseRepo: value.releaseRepo, assets, ...(runner ? { runner } : {}) };
   const { tarball, integrity } = value.npm as Record<string, unknown>;
-  if (tarball !== `https://registry.npmjs.org/@kahme247/ompweb/-/ompweb-${value.version}.tgz`
-    || typeof integrity !== "string" || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(integrity)
-    || `sha512-${Buffer.from(integrity.slice(7), "base64").toString("base64")}` !== integrity) return invalid();
+  if (tarball !== packageTarball(value.releaseRepo, value.version)
+    || typeof integrity !== "string" || !/^sha256-[A-Za-z0-9+/]{43}=$/.test(integrity)
+    || `sha256-${Buffer.from(integrity.slice(7), "base64").toString("base64")}` !== integrity) return invalid();
   return { version: value.version, releaseRepo: value.releaseRepo, assets, npm: { tarball: tarball as string, integrity }, ...(runner ? { runner } : {}) };
 }
 
@@ -494,30 +502,33 @@ export async function stageBinary(source: HostReleaseSource, staging: string): P
 }
 export interface HostPackageSource {
   version: string;
+  /** `owner/repository` of the GitHub release. */
+  releaseRepo: string;
   installMethod: "npm" | "bun";
   /** The package manager's absolute path; absent, `installMethod` is looked up on PATH. */
   managerPath?: string;
   releasePin?: ApprovedReleasePin;
   requireReleasePin?: boolean;
 }
-/** Installs the pinned package `source` with its manager into the owned directory `staging`; returns the staged release directory with its `node_modules` moved inside. */
+/** Downloads the package `source` names, verifies it (against its pin, else against the digest its GitHub release lists) and installs that file with its manager into the owned directory `staging`; returns the staged release directory with its `node_modules` moved inside. */
 export async function stagePackage(d: HostPackageSource, staging: string): Promise<string> {
   if (d.requireReleasePin !== undefined && typeof d.requireReleasePin !== "boolean") throw new Error("Invalid approved release pin requirement");
   if (d.requireReleasePin && !d.releasePin) throw new Error("Missing approved release pin");
-  const pin = d.releasePin === undefined ? undefined : validateApprovedReleasePin(d.releasePin, d.version);
+  const pin = d.releasePin === undefined ? undefined : validateApprovedReleasePin(d.releasePin, d.version, d.releaseRepo);
   if (pin && !pin.npm) throw new Error("Approved npm tarball integrity is missing");
+  let npm = pin?.npm;
+  if (!npm) {
+    const metadata = JSON.parse((await fetchHostUpdateBytes(`https://api.github.com/repos/${d.releaseRepo}/releases/tags/rode-v${d.version}`, 2 * 1024 * 1024)).toString("utf8")) as { tag_name?: string; assets?: unknown[] };
+    if (metadata.tag_name === `rode-v${d.version}`) npm = packagePin(d.releaseRepo, d.version, metadata.assets ?? []);
+    if (!npm) throw new Error("Official release package digest is unavailable");
+  }
   const prefix = join(staging, "fetch");
   mkdirSync(prefix, { mode: 0o700 });
   writeFileSync(join(prefix, "package.json"), '{"private":true}', { mode: 0o600 });
-  let packageName = `@kahme247/ompweb@${d.version}`;
-  if (pin) {
-    packageName = join(staging, "approved-package.tgz");
-    const fd = openSync(packageName, "wx", 0o600);
-    const hash = createHash("sha512");
-    try { await readHostUpdate(pin.npm!.tarball, HOST_RELEASE_MAX_ARCHIVE, DOWNLOAD_TIMEOUT_MS, (chunk) => { writeSync(fd, chunk); hash.update(chunk); }); }
-    finally { closeSync(fd); }
-    if (`sha512-${hash.digest("base64")}` !== pin.npm!.integrity) throw new Error("Approved npm tarball integrity mismatch");
-  }
+  // Always a local file: npm 12 refuses to install from a URL.
+  const packageName = join(staging, "approved-package.tgz");
+  const digest = `sha256:${Buffer.from(npm.integrity.slice(7), "base64").toString("hex")}`;
+  if (await downloadHostUpdateFile(npm.tarball, packageName, HOST_RELEASE_MAX_ARCHIVE) !== digest) throw new Error("Approved npm tarball integrity mismatch");
   const args = d.installMethod === "bun" ? ["add", "--cwd", prefix, "--production", "--exact", "--registry=https://registry.npmjs.org", packageName] : ["install", "--prefix", prefix, "--omit=dev", "--no-audit", "--no-fund", "--registry=https://registry.npmjs.org", packageName];
   const command = d.managerPath || d.installMethod;
   const windows = process.platform === "win32" && /\.(cmd|bat)$/i.test(command);
@@ -961,7 +972,7 @@ export async function runHostUpdateWorker(path: string): Promise<number> {
       if (!d.releaseRepo) throw new Error("The host update has no verified release repository");
       release = d.installMethod === "binary"
         ? await stageBinary({ version: d.version, releaseRepo: d.releaseRepo, releasePin: d.releasePin, requireReleasePin: d.requireReleasePin }, staging)
-        : await stagePackage({ version: d.version, installMethod: d.installMethod, managerPath: d.managerPath, releasePin: d.releasePin, requireReleasePin: d.requireReleasePin }, staging);
+        : await stagePackage({ version: d.version, releaseRepo: d.releaseRepo, installMethod: d.installMethod, managerPath: d.managerPath, releasePin: d.releasePin, requireReleasePin: d.requireReleasePin }, staging);
       const sharingAfterStage = await sharedHostInstallReason(d.installDir, [process.pid], plan.current.pid === d.daemonPid ? [d.daemonPid] : []);
       if (sharingAfterStage) throw new Error(sharingAfterStage);
     }

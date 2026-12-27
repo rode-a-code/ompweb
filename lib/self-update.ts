@@ -443,7 +443,7 @@ async function coordinate(job: CommitJob): Promise<void> {
       mkdirSync(staging, { mode: 0o700 });
       release = install.method === "binary"
         ? await stageBinary({ version: targetVersion, releaseRepo: releaseRepo(), releasePin: job.releasePin, requireReleasePin: true }, staging)
-        : await stagePackage({ version: targetVersion, installMethod: install.method, managerPath: resolveManager(install.method), releasePin: job.releasePin, requireReleasePin: true }, staging);
+        : await stagePackage({ version: targetVersion, releaseRepo: releaseRepo(), installMethod: install.method, managerPath: resolveManager(install.method), releasePin: job.releasePin, requireReleasePin: true }, staging);
     }
     renewLease(attemptId);
     await preflightHostRelease({ installMethod: install.method, version: targetVersion, runtime: install.runtime, releasePin: job.releasePin, requireReleasePin: true }, release);

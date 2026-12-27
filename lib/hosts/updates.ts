@@ -3,13 +3,13 @@ import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep 
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import packageJson from "../../package.json";
-import { checkNpmUpdate, detectInstallMethod } from "../npm-update";
+import { checkNpmUpdate, detectInstallMethod, updateCommandFor } from "../npm-update";
 import { getOmpVersion } from "../omp/omp-cli";
 import { installOmpRunner, latestOmpRunnerRelease } from "../omp/runner-fetch";
 import { createChildProcessEnvironment } from "../project-command-env";
-import { isOmpUpdateDisabled, isUpdateDisabled } from "../update-policy";
+import { isUpdateDisabled } from "../update-policy";
 import { isNewerVersion } from "../version-compare";
-import { releaseRepo } from "../release-repo";
+import { releaseRepo, releaseTag } from "../release-repo";
 import { assertUpgradeProcessControl, inspectUpgradeProcess, launchDetachedUpgrade, type UpgradeProcess } from "../upgrade-process";
 import { processStartIdentity, isProcessAlive } from "../process-identity";
 import { isRecord } from "../type-guards";
@@ -107,7 +107,7 @@ export async function candidateProtocol(version: string, refresh: boolean): Prom
   if (!refresh && cached && Date.now() - cached.checkedAt < (cached.value === null ? 30000 : 5 * 60 * 1000)) return cached.value;
   let value: number | null = null;
   try {
-    const source = (await fetchHostUpdateBytes(`https://raw.githubusercontent.com/${releaseRepo()}/v${version}/lib/hosts/link-protocol.ts`, 128 * 1024)).toString("utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+    const source = (await fetchHostUpdateBytes(`https://raw.githubusercontent.com/${releaseRepo()}/${releaseTag(version)}/lib/hosts/link-protocol.ts`, 128 * 1024)).toString("utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
     const declarations = [...source.matchAll(/^export const LINK_PROTOCOL_VERSION\s*=\s*([1-9]\d*)\s*;\s*$/gm)];
     if (declarations.length === 1 && [...source.matchAll(/export\s+const\s+LINK_PROTOCOL_VERSION\b/g)].length === 1) {
       const parsed = Number(declarations[0][1]);
@@ -203,7 +203,7 @@ async function evaluateHostUpdate(compatibility: HostUpdateCompatibility, refres
   base.supportsReleasePin = true;
   base.supportsTwoPhaseUpdate = true;
   const installMethod = typeof Bun !== "undefined" && Bun.isStandaloneExecutable ? "binary" : detectInstallMethod(installDirectory());
-  const ompweb: HostUpdateInfo["ompweb"] = { ...base, ...npm, currentVersion: packageJson.version, installMethod, protocolVersion: null, activeSessions: safetyState.sessions(), updateCommand: installMethod === "binary" ? `https://github.com/${releaseRepo()}/releases/latest` : installMethod === "bun" ? "bun add -g @kahme247/ompweb" : "npm install -g @kahme247/ompweb" };
+  const ompweb: HostUpdateInfo["ompweb"] = { ...base, ...npm, currentVersion: packageJson.version, installMethod, protocolVersion: null, activeSessions: safetyState.sessions(), updateCommand: updateCommandFor(installMethod) };
   // Only the running version here; checkHostUpdates adds the runner channel's update status (evaluateOmpUpdate).
   const runtime: HostUpdateInfo["omp"] = { currentVersion: ompVersion?.replace(/^omp\//, "") ?? null };
   const blockers: HostUpdateBlocker[] = [];
@@ -297,7 +297,7 @@ export function getOmpUpdateOperation(): HostUpdateOperation | null {
 
 /** Why an omp update cannot start now: the disable switch, another omp install, or an ompweb update (any live claim or unsettled operation that is not `ownClaim`). */
 function ompUpdateBlocker(ownClaim?: string): HostUpdateBlocker | null {
-  if (isOmpUpdateDisabled()) return { code: "updates_disabled", message: "Updates are disabled by OMP_WEB_DISABLE_AUTOUPDATE", forceable: false };
+  if (isUpdateDisabled()) return { code: "updates_disabled", message: "Updates are disabled by OMP_WEB_DISABLE_AUTOUPDATE", forceable: false };
   const claim = liveClaim();
   if (getOmpUpdateOperation()?.state === "running" || (claim?.target === "omp" && claim.id !== ownClaim)) return { code: "omp_install_active", message: "An omp update is already installing on this host", forceable: false };
   if (getHostUpdateOperation()?.state === "running" || (claim && claim.id !== ownClaim)) return { code: "ompweb_update_active", message: "An ompweb update is active on this host; update omp once it has settled", forceable: false };

@@ -7,3 +7,11 @@ export function releaseRepo(): string {
   if (!match) throw new Error(`package.json's repository (${packageJson.repository?.url}) is not a GitHub repository`);
   return match[1];
 }
+
+/** This fork's release tag of `version`; upstream's `v*` tags are never pushed here (docs/FORK.md). */
+export const releaseTag = (version: string): string => `rode-v${version}`;
+
+/** The terminal command that installs the newest release over any install, npm's or bun's. npm 12 refuses a URL without
+ * the flag; npm 11 only warns about it. */
+export const installCommand = (manager: "npm" | "bun" = "npm"): string =>
+  `${manager === "bun" ? "bun add -g" : "npm install -g --allow-remote=all"} https://github.com/${releaseRepo()}/raw/releases/ompweb.tgz`;

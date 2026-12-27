@@ -39,6 +39,7 @@ import { formatGenerationSpeed } from "@/lib/generation-speed";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useIsCompactOverlay } from "@/hooks/useIsCompactOverlay";
 import { copyText } from "@/lib/clipboard";
+import { installCommand } from "@/lib/release-repo";
 import { getFileApiUrl, getFileName, getRelativeFilePath, joinFilePath } from "@/lib/file-paths";
 import { normalizeLocalPath } from "@/lib/file-links";
 import type { WorkspaceFileSource } from "@/lib/workspace-types";
@@ -520,7 +521,7 @@ export function AppShell({ appName }: { appName: string }) {
           <UpdateToastBody
             currentVersion={data.currentVersion}
             availableVersion={version}
-            target={data.updateCommand || "npm install -g @kahme247/ompweb"}
+            target={data.updateCommand || installCommand()}
             link={binary}
             action={binary ? undefined : {
               label: translate("settingsConfig.appUpdateAction"),

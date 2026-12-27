@@ -13,7 +13,7 @@ export type NativeSettings = {
   textVerbosity?: "low" | "medium" | "high";
   personality?: "default" | "friendly" | "pragmatic" | "none";
   advisor?: { enabled?: boolean; subagents?: boolean; syncBacklog?: "off" | "1" | "3" | "5"; immuneTurns?: number };
-  tools?: { approvalMode?: "always-ask" | "write" | "yolo"; approval?: { bash?: "allow" | "prompt" | "deny"; extension?: "allow" | "prompt" } };
+  tools?: { approvalMode?: "always-ask" | "always-ask-cached" | "write" | "yolo"; approval?: { bash?: "allow" | "prompt" | "deny"; extension?: "allow" | "prompt" } };
   enabledModels?: string[];
   disabledProviders?: string[];
   modelProviderOrder?: string[];
@@ -27,7 +27,7 @@ export type NativeSettings = {
     continueAfterUsageReset?: boolean;
   };
   compaction?: { enabled?: boolean; midTurnEnabled?: boolean; methodOrder?: CompactionMethod[]; autoContinue?: boolean; keepRecentTokens?: number };
-  memory?: { backend?: "off" | "local" | "mnemopi" | "hindsight" };
+  memory?: { backend?: "off" | "local" | "hindsight" | "mnemopi" | "mnemosyne-oss" | "sharpshooter" };
   autolearn?: { enabled?: boolean; autoContinue?: boolean; minToolCalls?: number };
   mnemopi?: { scoping?: "global" | "per-project" | "per-project-tagged"; autoRecall?: boolean; autoRetain?: boolean; noEmbeddings?: boolean };
   mcp?: { enableProjectConfig?: boolean; renderMarkdownResults?: boolean; notifications?: boolean; notificationDebounceMs?: number };
@@ -39,10 +39,10 @@ const THINKING_LEVELS = new Set(["auto", "minimal", "low", "medium", "high", "xh
 const TEXT_VERBOSITIES = new Set(["low", "medium", "high"]);
 const PERSONALITIES = new Set(["default", "friendly", "pragmatic", "none"]);
 const BACKLOGS = new Set(["off", "1", "3", "5"]);
-const APPROVAL_MODES = new Set(["always-ask", "write", "yolo"]);
+const APPROVAL_MODES = new Set(["always-ask", "always-ask-cached", "write", "yolo"]);
 const APPROVAL_POLICIES = new Set(["allow", "prompt", "deny"]);
 const FALLBACK_REVERT_POLICIES = new Set(["cooldown-expiry", "never"]);
-const MEMORY_BACKENDS = new Set(["off", "local", "mnemopi", "hindsight"]);
+const MEMORY_BACKENDS = new Set(["off", "local", "hindsight", "mnemopi", "mnemosyne-oss", "sharpshooter"]);
 const MEMORY_SCOPES = new Set(["global", "per-project", "per-project-tagged"]);
 
 function configPath(): string {
@@ -133,7 +133,7 @@ export function readNativeSettings(): { path: string; settings: NativeSettings }
         },
       } : {}),
       ...(Object.keys(tools).length ? { tools: {
-        ...(APPROVAL_MODES.has(tools.approvalMode as string) ? { approvalMode: tools.approvalMode as "always-ask" | "write" | "yolo" } : {}),
+        ...(APPROVAL_MODES.has(tools.approvalMode as string) ? { approvalMode: tools.approvalMode as NonNullable<NativeSettings["tools"]>["approvalMode"] } : {}),
         ...(APPROVAL_POLICIES.has(approval.bash as string) || approval.extension === "allow" || approval.extension === "prompt" ? { approval: {
           ...(APPROVAL_POLICIES.has(approval.bash as string) ? { bash: approval.bash as "allow" | "prompt" | "deny" } : {}),
           ...(approval.extension === "allow" || approval.extension === "prompt" ? { extension: approval.extension } : {}),
@@ -158,7 +158,7 @@ export function readNativeSettings(): { path: string; settings: NativeSettings }
         ...(typeof compaction.autoContinue === "boolean" ? { autoContinue: compaction.autoContinue } : {}),
         ...(typeof compaction.keepRecentTokens === "number" && Number.isInteger(compaction.keepRecentTokens) ? { keepRecentTokens: compaction.keepRecentTokens } : {}),
       } } : {}),
-      ...(Object.keys(memory).length ? { memory: { ...(MEMORY_BACKENDS.has(memory.backend as string) ? { backend: memory.backend as "off" | "local" | "mnemopi" | "hindsight" } : {}) } } : {}),
+      ...(Object.keys(memory).length ? { memory: { ...(MEMORY_BACKENDS.has(memory.backend as string) ? { backend: memory.backend as NonNullable<NativeSettings["memory"]>["backend"] } : {}) } } : {}),
       ...(Object.keys(autolearn).length ? { autolearn: {
         ...(typeof autolearn.enabled === "boolean" ? { enabled: autolearn.enabled } : {}),
         ...(typeof autolearn.autoContinue === "boolean" ? { autoContinue: autolearn.autoContinue } : {}),

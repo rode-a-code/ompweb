@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 "use strict";
 
+module.require("./legacy-update-default");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 require("./node-version").exitIfUnsupportedNode();
 
@@ -8,7 +9,8 @@ require("./node-version").exitIfUnsupportedNode();
 //
 // Usage (installed as the `ompweb-launchd` bin, or run via npx / node directly):
 //   ompweb-launchd [install [package-spec]|uninstall|status]
-//   npx -p @kahme247/ompweb@latest ompweb-launchd install
+//
+// Without a package-spec the services run this installation, so they keep the version its updater installs.
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { spawnSync } = require("node:child_process");
@@ -104,8 +106,10 @@ function buildHostEnv({ svcPath, ompBin, agentDir }) {
 
 function install(pkgArg) {
   const nodeBin = process.execPath;
+  const pkg = pkgArg ?? process.env.OMP_WEB_PKG;
   const siblingNpx = path.join(path.dirname(nodeBin), "npx");
-  const npxBin = isExecutableFile(siblingNpx) ? siblingNpx : (which("npx") ?? fail("npx not found on PATH"));
+  const npxBin = !pkg ? null : isExecutableFile(siblingNpx) ? siblingNpx : (which("npx") ?? fail("npx not found on PATH"));
+  const command = npxBin ? [npxBin, "--yes", pkg] : [nodeBin, path.join(__dirname, "omp-web.js")];
 
   // Only an explicit override: ompweb runs its own omp (ompweb-omp). A stock omp on PATH cannot run its sessions.
   const ompBin = process.env.OMP_WEB_OMP_BIN || null;
@@ -117,7 +121,6 @@ function install(pkgArg) {
     }
   }
 
-  const pkg = pkgArg ?? process.env.OMP_WEB_PKG ?? "@kahme247/ompweb@latest";
   const port = process.env.PORT ?? "30177";
   const hostname = process.env.OMP_WEB_HOSTNAME ?? "127.0.0.1";
   const noOpen = process.env.OMP_WEB_NO_OPEN ?? "1";
@@ -138,7 +141,7 @@ function install(pkgArg) {
   const svcPath = [
     ...(ompBin ? [path.dirname(ompBin)] : []),
     ...(asdfBin ? [path.dirname(asdfBin)] : []),
-    path.dirname(npxBin),
+    ...(npxBin ? [path.dirname(npxBin)] : []),
     path.dirname(nodeBin),
     "/usr/bin",
     "/bin",
@@ -152,17 +155,16 @@ function install(pkgArg) {
     OMP_WEB_HOSTNAME: hostname,
     OMP_WEB_NO_OPEN: noOpen,
     ...(disableAutoUpdate ? { OMP_WEB_DISABLE_AUTOUPDATE: disableAutoUpdate } : {}),
-    ...(process.env.OMP_WEB_ALLOW_OMP_UPDATE ? { OMP_WEB_ALLOW_OMP_UPDATE: process.env.OMP_WEB_ALLOW_OMP_UPDATE } : {}),
     ...(installName ? { OMP_WEB_NAME: installName } : {}),
     ...(passwordHash ? { OMP_WEB_PASSWORD_HASH: passwordHash } : {}),
     ...(trustedHeaderDigest ? { OMP_WEB_TRUSTED_HEADER_SHA256: trustedHeaderDigest } : {}),
     ...(ompBin ? { OMP_WEB_OMP_BIN: ompBin } : {}),
     ...(agentDir ? { PI_CODING_AGENT_DIR: agentDir } : {}),
   };
-  const web = buildPlist({ label: LABEL, args: [npxBin, "--yes", pkg], env, logName: "ompweb" });
+  const web = buildPlist({ label: LABEL, args: command, env, logName: "ompweb" });
   const host = buildPlist({
     label: HOST_LABEL,
-    args: [npxBin, "--yes", pkg, "host"],
+    args: [...command, "host"],
     env: buildHostEnv({ svcPath, ompBin, agentDir }),
     logName: "ompweb-host",
     // host.json does not exist until the web server first starts; the daemon exits until then.
@@ -183,7 +185,7 @@ function install(pkgArg) {
 
   console.log(`installed: ${PLIST}`);
   console.log(`installed: ${HOST_PLIST}`);
-  console.log(`package:   ${pkg} (via npx --yes)`);
+  console.log(`runs:      ${pkg ? `${pkg} (via npx --yes)` : command[1]}`);
   console.log(`url:       http://${hostname}:${port}`);
   console.log(`logs:      ${path.join(LOG_DIR, "ompweb.log")}, ${path.join(LOG_DIR, "ompweb-host.log")}`);
   if (passwordHash) console.log("note:      the password hash is stored in the plist (mode 600)");

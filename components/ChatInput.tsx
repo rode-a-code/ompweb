@@ -2337,7 +2337,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const activeToolCount = getToolPresetToolCount(activeToolPreset);
   const toolsetBadgeLabel = `tools: ${activeToolPreset}${activeToolCount === null ? "" : ` (${activeToolCount})`}`;
   const restrictedToolPreset = toolPresetKnown && activeToolPreset !== "full" ? activeToolPreset : null;
-  const thinkingDisabled = isStreaming || !!thinkingLevelDisabled;
+  const thinkingDisabled = !!thinkingLevelDisabled;
   const autoOptionLabel = useDraftThinkingDefault ? t("chatInput.thinkingAuto") : t("chatInput.reasoningAuto");
   const thinkingDisplayLabel = (() => {
     if (configuredThinkingLevel === "auto") {
@@ -2353,7 +2353,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     () => selectableThinkingLevels(availableThinkingLevels),
     [availableThinkingLevels],
   );
-  // A run or a pending change can lock an already open picker.
+  // A pending change or an earlier branch can lock an already open picker.
   useEffect(() => {
     if (thinkingDisabled) setThinkingDropdownOpen(false);
   }, [thinkingDisabled]);
@@ -3836,7 +3836,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                       })}
                     </div>
                     <div className="picker-panel-footer">
-                      <span>{t("chatInput.appliesNextPrompt")}</span>
+                      <span>{t(isStreaming ? "chatInput.appliesNextStep" : "chatInput.appliesNextPrompt")}</span>
                       <span style={{ fontWeight: 600, color: "var(--text-muted)", textTransform: "capitalize" }}>{thinkingDisplayLabel}</span>
                     </div>
                   </div>

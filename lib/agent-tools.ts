@@ -30,7 +30,7 @@ export const AGENT_TOOL_DEFINITIONS: HostToolDefinition[] = [
   {
     name: "list_sessions",
     description:
-      "List omp-web sessions on every host (ID, name, working directory, host, running or idle) so send_to_session can address one without the user copying IDs.",
+      "List omp-web sessions on every host (ID, name, working directory, host, running or idle) so send_to_session can address one by name or folder, without the user copying IDs.",
     parameters: { type: "object", properties: {} },
   },
   {
@@ -54,7 +54,7 @@ export const AGENT_TOOL_DEFINITIONS: HostToolDefinition[] = [
   {
     name: "send_to_session",
     description:
-      "Send a message to another omp-web session by ID. If the target is not running it is resumed first, as when a user opens it. An idle target starts a new turn with it; a running target gets it as a steer of its current turn. Delivered messages carry trusted source metadata and explicitly tell the receiving agent they were not typed by the user.",
+      "Tell, ask or hand something to another omp-web session yourself; never give the user text to paste there. Takes a session ID (list_sessions). If the target is not running it is resumed first, as when a user opens it. An idle target starts a new turn with it; a running target gets it as a steer of its current turn. Say who you are and what you need back: the target does not see this chat. Each message counts towards a chain limit until the user writes again. Delivered messages carry trusted source metadata and explicitly tell the receiving agent they were not typed by the user.",
     parameters: {
       type: "object",
       properties: {

@@ -1,6 +1,6 @@
 // "Update omp automatically" (web setting `ompAutoUpdate`): presses each host's "Update omp" button on a timer. The
 // install is the button's own: no restart, running sessions keep their omp. No `next/*` or `@/` imports.
-import { isOmpUpdateDisabled } from "../update-policy";
+import { isUpdateDisabled } from "../update-policy";
 import { loadWebServerSettings } from "../web-settings";
 import { getHostSoftwareUpdates, listHosts, updateHostSoftware } from "./hub";
 import { LOCAL_HOST_ID } from "./registry";
@@ -10,7 +10,7 @@ const FIRST_CHECK_MS = 2 * 60_000;
 const CHECK_EVERY_MS = 6 * 60 * 60_000;
 
 const DEPS = {
-  enabled: () => !isOmpUpdateDisabled() && loadWebServerSettings().ompAutoUpdate,
+  enabled: () => !isUpdateDisabled() && loadWebServerSettings().ompAutoUpdate,
   hostIds: () => [LOCAL_HOST_ID, ...listHosts().map((host) => host.id)],
   check: getHostSoftwareUpdates,
   update: updateHostSoftware,

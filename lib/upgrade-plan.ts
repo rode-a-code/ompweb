@@ -4,12 +4,12 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { getAgentDir } from "./omp/paths";
 import { isRecord } from "./type-guards";
-import { releaseRepo } from "./release-repo";
+import { releaseRepo, releaseTag } from "./release-repo";
 import { checkNpmUpdate, detectInstallMethod } from "./npm-update";
 import { isUpdateDisabled } from "./update-policy";
 import { requestHostControl } from "./hosts/host-control";
 import { getHostSoftwareUpdates, getHostUpgradeInventory, updateHostSoftware, type HostUpgradeInventory } from "./hosts/hub";
-import { assertOwnedPath, fetchHostUpdateBytes, HOST_VERSION_PATTERN, replaceFileSync, validateApprovedReleasePin } from "./hosts/update-worker";
+import { assertOwnedPath, fetchHostUpdateBytes, HOST_VERSION_PATTERN, packagePin, replaceFileSync, validateApprovedReleasePin } from "./hosts/update-worker";
 import { HostOpError } from "./hosts/link-protocol";
 import type { ApprovedReleasePin, HostUpdateCompatibility } from "./hosts/update-types";
 import type { UpgradeApproval, UpgradeParticipant, UpgradePlan } from "./upgrade-types";
@@ -43,13 +43,13 @@ export function parseReleaseCompatibility(source: string): HostUpdateCompatibili
 async function candidateIdentity(version: string, includeNpm = true): Promise<{ compatibility: HostUpdateCompatibility; fingerprint: string; pin: ApprovedReleasePin }> {
   if (!HOST_VERSION_PATTERN.test(version)) throw new UpgradePlanError("invalid_version", "Invalid server update version", 400);
   const repo = releaseRepo();
-  const [source, bytes, npmBytes] = await Promise.all([
-    fetchHostUpdateBytes(`https://raw.githubusercontent.com/${repo}/v${version}/lib/hosts/link-protocol.ts`, 128 * 1024),
-    fetchHostUpdateBytes(`https://api.github.com/repos/${repo}/releases/tags/v${version}`, 2 * 1024 * 1024),
-    includeNpm ? fetchHostUpdateBytes(`https://registry.npmjs.org/${encodeURIComponent("@kahme247/ompweb")}/${version}`, 2 * 1024 * 1024).catch(() => null) : Promise.resolve(null),
+  const tag = releaseTag(version);
+  const [source, bytes] = await Promise.all([
+    fetchHostUpdateBytes(`https://raw.githubusercontent.com/${repo}/${tag}/lib/hosts/link-protocol.ts`, 128 * 1024),
+    fetchHostUpdateBytes(`https://api.github.com/repos/${repo}/releases/tags/${tag}`, 2 * 1024 * 1024),
   ]);
   const release: unknown = JSON.parse(bytes.toString("utf8"));
-  if (!isRecord(release) || release.tag_name !== `v${version}` || release.draft === true || !Array.isArray(release.assets)) {
+  if (!isRecord(release) || release.tag_name !== tag || release.draft === true || !Array.isArray(release.assets)) {
     throw new UpgradePlanError("unpublished_release", "The candidate server has no matching published release");
   }
   const assets: Record<string, string> = {};
@@ -83,14 +83,9 @@ async function candidateIdentity(version: string, includeNpm = true): Promise<{ 
   }
   // No `omp:` line and no attached runner: an operator-runner override (OMP_WEB_OMP_BIN) needs no runner pin, and
   // preflight still refuses a pinned candidate whose runner it cannot verify, so the plan is not refused here.
-  let pin = validateApprovedReleasePin({ version, releaseRepo: repo, assets, ...(runner ? { runner } : {}) }, version, repo);
-  if (npmBytes !== null) {
-    try {
-      const npm: unknown = JSON.parse(npmBytes.toString("utf8"));
-      if (!isRecord(npm) || npm.name !== "@kahme247/ompweb" || npm.version !== version || !isRecord(npm.dist)) throw new Error("Unverified npm publication");
-      pin = validateApprovedReleasePin({ ...pin, npm: { tarball: npm.dist.tarball, integrity: npm.dist.integrity } }, version, repo);
-    } catch { /* Package participants below require a valid npm publication; binary-only plans do not. */ }
-  }
+  // Package participants below refuse a release without a verified package; binary-only plans do not need one.
+  const npm = includeNpm ? packagePin(repo, version, release.assets) : undefined;
+  const pin = validateApprovedReleasePin({ version, releaseRepo: repo, assets, ...(npm ? { npm } : {}), ...(runner ? { runner } : {}) }, version, repo);
   const compatibility = parseReleaseCompatibility(source.toString("utf8"));
   return {
     compatibility,
@@ -233,7 +228,7 @@ export async function prepareUpgradePlan(attemptId: string, targetVersion: strin
   }
   const [candidate, inventory] = await Promise.all([candidateIdentity(targetVersion), getHostUpgradeInventory()]);
   const serverMethod = typeof Bun !== "undefined" && Bun.isStandaloneExecutable ? "binary" : detectInstallMethod(resolve(process.env.OMP_WEB_PACKAGE_DIR || process.cwd()));
-  if (serverMethod !== "binary" && !candidate.pin.npm) throw new UpgradePlanError("release_integrity", "The official npm release required by this server could not be pinned");
+  if (serverMethod !== "binary" && !candidate.pin.npm) throw new UpgradePlanError("release_integrity", "The release's package (ompweb.tgz) could not be verified");
   let needsNpm = serverMethod !== "binary";
   let sharedLocal = false, localMissing = false;
   try {
@@ -255,7 +250,7 @@ export async function prepareUpgradePlan(attemptId: string, targetVersion: strin
       const status = await getHostSoftwareUpdates(host.id, true, plan.compatibility, candidate.pin, true);
       if (status.ompweb.installMethod !== "binary") needsNpm = true;
       if (status.ompweb.installMethod !== "binary" && !candidate.pin.npm) {
-        host.blockedReason = "The official npm release required by this host could not be pinned";
+        host.blockedReason = "The release's package (ompweb.tgz) could not be verified";
         return;
       }
       if (!status.ompweb.updateAvailable || status.ompweb.availableVersion !== targetVersion || !status.ompweb.canUpdate && !status.ompweb.canForceUpdate) {

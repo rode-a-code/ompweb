@@ -1,4 +1,4 @@
-import { releaseRepo } from "./release-repo";
+import { releaseRepo, releaseTag } from "./release-repo";
 
 const RELEASES_API_URL = `https://api.github.com/repos/${releaseRepo()}/releases/tags/`;
 const FETCH_TIMEOUT_MS = 5_000;
@@ -20,7 +20,7 @@ export function isSafeReleaseUrl(url: string): boolean {
 }
 
 export async function getGitHubReleaseNotes(version: string): Promise<GitHubReleaseNotes | null> {
-  const tag = `v${version}`;
+  const tag = releaseTag(version);
   let response: Response;
   try {
     response = await fetch(`${RELEASES_API_URL}${encodeURIComponent(tag)}`, {

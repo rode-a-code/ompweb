@@ -7,7 +7,7 @@ import { copyText } from "@/lib/clipboard";
 import { toast } from "@/components/ui/toast";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/primitives";
 import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
-import { releaseRepo } from "@/lib/release-repo";
+import { installCommand, releaseRepo, releaseTag } from "@/lib/release-repo";
 import { Check } from "@/components/ui/field";
 import type { UpgradeApproval, UpgradeParticipant, UpgradePlan } from "@/lib/upgrade-types";
 import { MarkdownBody } from "./MarkdownBody";
@@ -73,7 +73,7 @@ function isSafeReleaseUrl(value: string, version: string): boolean {
       && url.password === ""
       && url.search === ""
       && url.hash === ""
-      && url.pathname === `/${releaseRepo()}/releases/tag/v${version}`;
+      && url.pathname === `/${releaseRepo()}/releases/tag/${releaseTag(version)}`;
   } catch {
     return false;
   }
@@ -291,7 +291,7 @@ export function AppUpdateDialog({ open, update, phase, visibleStage, error, plan
   // The server's live plan supersedes the reviewed one once it reports the same plan; a stale earlier plan never replaces it.
   const progressPlan = plan !== null && update?.upgradePlan?.id !== plan.id ? plan : update?.upgradePlan ?? plan;
   const busy = phase === "preparing" || phase === "restarting" || phase === "completed";
-  const command = update?.updateCommand || "npm install -g @kahme247/ompweb";
+  const command = update?.updateCommand || installCommand();
   const completedVersion = update?.selfUpdateStatus?.targetVersion ?? update?.availableVersion ?? update?.currentVersion ?? "?";
   const versionTransition = reviewing
     ? { fromVersion: plan.fromVersion, targetVersion: plan.targetVersion }

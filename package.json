@@ -1,11 +1,11 @@
 {
   "name": "@kahme247/ompweb",
-  "version": "0.9.0-rode.18",
+  "version": "0.9.0-rode.19",
   "description": "Web UI for the oh-my-pi (omp) coding agent",
   "homepage": "https://github.com/ompweb-dev/ompweb#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ompweb-dev/ompweb.git"
+    "url": "git+https://github.com/rode-a-code/ompweb.git"
   },
   "bugs": {
     "url": "https://github.com/ompweb-dev/ompweb/issues"

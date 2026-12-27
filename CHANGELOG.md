@@ -4,6 +4,20 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ---
 
+## [v0.9.0-rode.19] - 2026-12-27
+
+### Added
+- **Update ompweb from inside ompweb.** Settings → System offers this fork's newest release with "Update and restart", and a notice appears when one is out. If the new version does not start, the old one comes back. To get this, update once with the install command: `npm install -g --allow-remote=all https://github.com/rode-a-code/ompweb/raw/releases/ompweb.tgz`
+
+### Changed
+- The thinking level can be changed while a turn is running, like the model. It applies from the next step.
+- `ompweb-launchd install` runs the ompweb you installed instead of downloading the original from npm.
+- `OMP_WEB_DISABLE_AUTOUPDATE` is no longer set for you. Setting it to `1` turns off updates of both ompweb and omp.
+- Agents are told, in the session tools themselves, to message another session on their own instead of giving you text to paste.
+
+### Fixed
+- **Settings shows what omp really does for settings you never changed.** Memory backend, auto-learn and its capture turn were shown as on although omp has them off. Verbosity, retry attempts, model fallback, the bash rule and the compaction order were wrong too. Changing the compaction order no longer switches off Spotlight and Smolscan.
+
 ## [v0.9.0-rode.18] - 2026-12-27
 
 ### Changed
