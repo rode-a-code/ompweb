@@ -164,7 +164,7 @@ export interface AgentToolContext {
   /** The host the calling session runs on; "local" is this machine. */
   sourceHostId: string;
   sourceHostLabel: string;
-  /** The off-by-default Settings gate (lib/web-settings agentToolsEnabled). */
+  /** The Settings gate (lib/web-settings agentToolsEnabled). */
   enabled: boolean;
   /** The chain-depth cap (lib/web-settings agentToolChainDepth); 0 is no cap, DEFAULT_AGENT_TOOL_CHAIN_DEPTH when absent. */
   maxChainDepth?: number;

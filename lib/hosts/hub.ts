@@ -58,7 +58,7 @@ import { confirmPooledChild, pooledStartForChild } from "./pool-starts";
 import { loadPools, type HostPool } from "./pools";
 import { validateHostTools } from "./shared-requests";
 import type { ApprovedReleasePin, HostOmpUpdate, HostSoftwareUpdate, HostUpdateBlocker, HostUpdateCompatibility, HostUpdateInfo, HostUpdateOperation, HostUpdateTarget } from "./update-types";
-import { isUpdateDisabled } from "../update-policy";
+import { isOmpUpdateDisabled, isUpdateDisabled } from "../update-policy";
 import { WORKSPACE_OP_PARAMS, type WorkspaceFileEvent, type WorkspaceOps } from "../workspace-types";
 import { validWorkspaceResult } from "./workspace-results";
 import { closeMaintenanceHost, freezeMaintenance, getMaintenanceHost, MaintenanceError, onMaintenanceChange, requestMaintenance } from "./maintenance-hub";
@@ -1751,9 +1751,11 @@ async function requestHostUpdate(id: string, op: "checkUpdates" | "updateSoftwar
   }
 }
 
-function requireUpdateHost(id: string): void {
+const UPDATES_DISABLED = "Updates are disabled on this web server";
+/** The launchers' default turns off ompweb's npm updater and leaves omp's own updates on, so only an ompweb update is refused under it. */
+function requireUpdateHost(id: string, target?: HostUpdateTarget): void {
   if (!getHost(id)) throw new HostOpError(404, "host_not_found", "Unknown host");
-  if (isUpdateDisabled()) throw new HostOpError(403, "updates_disabled", "Updates are disabled on this web server");
+  if (isOmpUpdateDisabled() || (target === "ompweb" && isUpdateDisabled())) throw new HostOpError(403, "updates_disabled", UPDATES_DISABLED);
 }
 
 function softwareUpdate(value: unknown): value is HostSoftwareUpdate & Record<string, unknown> {
@@ -1845,6 +1847,7 @@ export async function getHostSoftwareUpdates(id: string, force = false, compatib
   // A daemon that predates the runner channel reports only the omp version (and one older still reports a full update status for omp, which it ran as `omp update`): keep just the version unless the daemon declares the runner channel.
   const omp = result.omp.runnerChannel === true ? ompRunnerUpdate(result.omp) : { currentVersion: result.omp.currentVersion };
   const info = { ...result, omp } as unknown as HostUpdateInfo;
+  if (isUpdateDisabled()) return { ...info, ompweb: { ...info.ompweb, canUpdate: false, canForceUpdate: false, blockedReason: UPDATES_DISABLED } };
   const protocol = info.ompweb.protocolVersion;
   if ((!releasePin || info.ompweb.supportsReleasePin === true) && info.ompweb.updateAvailable && (protocol === null || protocol < compatibility.min || protocol > compatibility.max)) {
     return { ...info, ompweb: { ...info.ompweb, canUpdate: false, canForceUpdate: false, blockedReason: protocol === null
@@ -1912,6 +1915,7 @@ export async function getHostSoftwareUpdates(id: string, force = false, compatib
 }
 
 export async function updateHostSoftware(id: string, target: HostUpdateTarget, version: string, options: { force?: boolean; compatibility?: HostUpdateCompatibility; operationId?: string; releasePin?: ApprovedReleasePin; requireReleasePin?: boolean; phase?: "prepare" | "commit" | "cancel" } = {}): Promise<{ accepted: true; operation: HostUpdateOperation }> {
+  requireUpdateHost(id, target);
   const compatibility = options.compatibility ?? updateCompatibility();
   if (options.requireReleasePin && !options.releasePin) throw new HostOpError(400, "invalid_request", "Missing approved release pin");
   if (options.releasePin) options.releasePin = validateApprovedReleasePin(options.releasePin, version);

@@ -9,7 +9,7 @@
  * runaway loop. The cap is the `agentToolChainDepth` web setting; 0 turns it
  * off, leaving the per-source rate cap as the only loop guard.
  */
-export const DEFAULT_AGENT_TOOL_CHAIN_DEPTH = 5;
+export const DEFAULT_AGENT_TOOL_CHAIN_DEPTH = 25;
 /** `agentToolChainDepth` value meaning "no chain-depth cap". */
 export const UNLIMITED_AGENT_TOOL_CHAIN_DEPTH = 0;
 export const MIN_AGENT_TOOL_CHAIN_DEPTH = UNLIMITED_AGENT_TOOL_CHAIN_DEPTH;

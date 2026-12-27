@@ -4,6 +4,14 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ---
 
+## [v0.9.0-rode.18] - 2026-12-27
+
+### Changed
+- **Agent tools are on by default**, with a chain limit of 25: sessions can list, start and message each other. An install that still had the old defaults (off, limit 5) gets the new ones once; if you turn them off after this update, they stay off. The GitHub tools come with them and still ask before they write.
+
+### Fixed
+- **"Update omp" and "Update omp automatically" work again.** This fork turns off ompweb's own updater, and that also refused every omp update.
+
 ## [v0.9.0-rode.17] - 2026-12-26
 
 ### Added

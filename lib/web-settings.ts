@@ -17,7 +17,7 @@ export interface WebServerSettings {
   autoResumeSessions: boolean;
   /**
    * Server-side agent tools (issue #275: list_sessions / new_session /
-   * send_to_session). OFF by default: when on, any agent session may call
+   * send_to_session). On by default in this fork: any agent session may call
    * them to reach other sessions, with no browser tab required. Sessions
    * pick the tools up on their next host-tool registration (session start
    * or SSE reconnect).
@@ -47,9 +47,14 @@ export interface WebServerSettings {
   autoUseExpiringResets: boolean;
 }
 
+/** Written into every saved file. A file is written whole, so one without it holds the older defaults as if chosen. */
+const DEFAULTS_VERSION = 1;
+/** Before DEFAULTS_VERSION, agent tools were off with this chain limit; a file that still says so gets today's defaults. */
+const UNVERSIONED_CHAIN_DEPTH = 5;
+
 const DEFAULTS: WebServerSettings = {
   autoResumeSessions: false,
-  agentToolsEnabled: false,
+  agentToolsEnabled: true,
   agentMessagesUnasked: false,
   agentToolChainDepth: DEFAULT_AGENT_TOOL_CHAIN_DEPTH,
   githubWritesUnasked: false,
@@ -104,11 +109,12 @@ function settingsLockPath(): string {
 }
 
 function normalizeSettings(raw: Record<string, unknown>): WebServerSettings {
+  const oldDefaults = raw.defaultsVersion === undefined && raw.agentToolChainDepth === UNVERSIONED_CHAIN_DEPTH;
   return {
     autoResumeSessions: raw.autoResumeSessions === true,
-    agentToolsEnabled: raw.agentToolsEnabled === true,
+    agentToolsEnabled: raw.agentToolsEnabled === undefined || raw.agentToolsEnabled === true || (oldDefaults && raw.agentToolsEnabled === false),
     agentMessagesUnasked: raw.agentMessagesUnasked === true,
-    agentToolChainDepth: isAgentToolChainDepth(raw.agentToolChainDepth) ? raw.agentToolChainDepth : DEFAULT_AGENT_TOOL_CHAIN_DEPTH,
+    agentToolChainDepth: !oldDefaults && isAgentToolChainDepth(raw.agentToolChainDepth) ? raw.agentToolChainDepth : DEFAULT_AGENT_TOOL_CHAIN_DEPTH,
     githubWritesUnasked: raw.githubWritesUnasked === true,
     githubActionsPermissions: readGithubActionsPermissions(raw.githubActionsPermissions),
     agentEnv: readAgentEnvRecord(raw.agentEnv),
@@ -156,7 +162,8 @@ export function loadWebServerSettings(): WebServerSettings {
   try {
     if (existsSync(path)) settings = normalizeSettings(parseSettingsRecord(readFileSync(path, "utf8")));
   } catch {
-    // Unreadable settings fall back to the defaults.
+    // Unreadable settings fall back to the defaults, but they may hold an "off" for the agent tools.
+    settings = { ...DEFAULTS, agentToolsEnabled: false };
   }
   globalThis.__ompWebSettingsCache = { path, settings };
   return settings;
@@ -164,7 +171,11 @@ export function loadWebServerSettings(): WebServerSettings {
 
 /** Fresh permission gates for shared-agent-dir decisions; neither reader touches the process cache. */
 export function readAgentToolsEnabledFromDisk(): boolean {
-  return freshSettingsRecord()?.agentToolsEnabled === true;
+  try {
+    return readWebServerSettingsFromDisk().agentToolsEnabled;
+  } catch {
+    return false;
+  }
 }
 
 export function readAgentMessagesUnaskedFromDisk(): boolean {
@@ -216,7 +227,7 @@ export function saveWebServerSettings(patch: WebServerSettingsPatch): WebServerS
         ? { ...current.githubActionsPermissions, ...patch.githubActionsPermissions }
         : current.githubActionsPermissions,
     };
-    writeFileSync(temp, `${JSON.stringify(settings, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    writeFileSync(temp, `${JSON.stringify({ ...settings, defaultsVersion: DEFAULTS_VERSION }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
     renameSync(temp, path);
     globalThis.__ompWebSettingsCache = { path, settings };
     lock.exec("COMMIT");

@@ -342,7 +342,7 @@ function AutoResumeSessionsSetting() {
 }
 
 /** Server-side omp-web setting (issue #275): cross-session agent tools.
- * Off by default; mirrors AutoResumeSessionsSetting above. */
+ * Mirrors AutoResumeSessionsSetting above. */
 function AgentToolsSetting() {
   const { t } = useI18n();
   const [enabled, setEnabled] = useState<boolean | null>(null);
