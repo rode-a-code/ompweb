@@ -134,23 +134,14 @@ secret channels: do not pass credentials as workflow inputs.
 
 ## Quick Start
 
-**Run directly without installing:**
+**Install or update this fork** (Node 24 or newer), then start it:
 
 ```bash
-npx @kahme247/ompweb@latest
-```
-
-or
-```bash
-nix run github:ompweb-dev/ompweb
-```
-
-**Or install globally:**
-
-```bash
-npm install -g @kahme247/ompweb
+npm install -g --allow-remote=all https://github.com/rode-a-code/ompweb/raw/releases/ompweb.tgz
 ompweb
 ```
+
+Later updates: Settings → System → "Update and restart". What the fork changes: [docs/FORK.md](docs/FORK.md). The `npx @kahme247/ompweb` and `nix run` commands further down install the original, not this fork.
 
 **Or download the single binary** (no Node or npm): see [Single binary](#single-binary).
 

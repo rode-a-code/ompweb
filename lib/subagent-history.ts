@@ -273,6 +273,7 @@ export function extractSubagentHistory(sessionFilePath: string): SubagentHistory
   }
   // Resolve sibling transcript files and detached markers.
   const dir = siblingDirForSession(sessionFilePath);
+  const deliveries = deliveredTaskStates(entries);
   const roster = [...byId.values()];
   for (const entry of roster) {
     // The client cannot derive this: neither a live snapshot nor a partial
@@ -280,6 +281,17 @@ export function extractSubagentHistory(sessionFilePath: string): SubagentHistory
     entry.batchSeq = batchSeqById.get(entry.id) ?? 0;
     if (detachedIds.has(entry.id)) entry.detached = true;
     if (!SUBAGENT_ID_RE.test(entry.id)) continue;
+    // A background task's own result says "started" forever: how it ended is in the delivery. Without one (the session
+    // restarted in between), the output omp writes when a task settles shows that it finished.
+    if (entry.status === "started") {
+      const delivered = deliveries.get(entry.id);
+      if (delivered) {
+        entry.status = delivered.status;
+        entry.durationMs = delivered.durationMs ?? entry.durationMs;
+      } else if (existsSync(join(dir, `${entry.id}.md`))) {
+        entry.status = "completed";
+      }
+    }
     const candidate = join(dir, `${entry.id}.jsonl`);
     // Guard against crafted ids probing outside sibling dir (e.g. "../../");
     // route already validates via SUBAGENT_ID_RE + realpath, but roster path is
@@ -297,6 +309,25 @@ export function extractSubagentHistory(sessionFilePath: string): SubagentHistory
     || a.index - b.index
     || a.id.localeCompare(b.id)
   );
+}
+
+/** How each background task ended, from the reports omp adds when one settles: a `wait` result or a delivered message.
+ * The last report wins, since an agent can be woken again after its first result. */
+function deliveredTaskStates(entries: SessionEntry[]): Map<string, { status: SubagentHistoryEntry["status"]; durationMs?: number }> {
+  const states = new Map<string, { status: SubagentHistoryEntry["status"]; durationMs?: number }>();
+  for (const entry of entries) {
+    const details = entry.type === "custom_message" && entry.customType === "async-result" ? entry.details
+      : entry.type === "message" && isRecord(entry.message) && entry.message.role === "toolResult" ? entry.message.details
+      : undefined;
+    if (!isRecord(details) || !Array.isArray(details.jobs)) continue;
+    for (const job of details.jobs) {
+      if (!isRecord(job) || job.type !== "task") continue;
+      const id = asString(job.agentId) ?? asString(job.id) ?? asString(job.jobId);
+      const status = job.status === "cancelled" ? "aborted" : progressStatusToRoster(asString(job.status));
+      if (id && status !== "started") states.set(id, { status, durationMs: asNumber(job.durationMs) });
+    }
+  }
+  return states;
 }
 
 /** Bytes read from a transcript's head to find its model entries. */

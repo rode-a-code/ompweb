@@ -4,6 +4,14 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ---
 
+## [v0.9.0-rode.20] - 2026-12-28
+
+### Changed
+- The README's quick start installs this fork instead of the original package.
+
+### Fixed
+- **Finished subagents are counted as finished.** The Subagents card stayed at "0/49 complete" after a reload, because background subagents report their end in a later message that ompweb did not read. Failed and cancelled ones now show as such too.
+
 ## [v0.9.0-rode.19] - 2026-12-27
 
 ### Added
