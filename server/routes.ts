@@ -67,6 +67,8 @@ import * as sessionsIdArchive from "@/app/api/sessions/[id]/archive/route";
 import * as sessionsIdAutoName from "@/app/api/sessions/[id]/auto-name/route";
 import * as sessionsIdContext from "@/app/api/sessions/[id]/context/route";
 import * as sessionsIdEntriesEntryIdThinking from "@/app/api/sessions/[id]/entries/[entryId]/thinking/route";
+import * as sessionsIdEntriesEntryIdToolBody from "@/app/api/sessions/[id]/entries/[entryId]/tool-body/route";
+import * as sessionsIdToolResultsToolCallId from "@/app/api/sessions/[id]/tool-results/[toolCallId]/route";
 import * as sessionsIdExport from "@/app/api/sessions/[id]/export/route";
 import * as sessionsIdLocalFile from "@/app/api/sessions/[id]/local-file/route";
 import * as sessionsIdMatches from "@/app/api/sessions/[id]/matches/route";
@@ -187,11 +189,13 @@ export const ROUTE_MODULES: Record<string, RouteModule> = {
   "sessions/[id]/auto-name": sessionsIdAutoName,
   "sessions/[id]/context": sessionsIdContext,
   "sessions/[id]/entries/[entryId]/thinking": sessionsIdEntriesEntryIdThinking,
+  "sessions/[id]/entries/[entryId]/tool-body": sessionsIdEntriesEntryIdToolBody,
   "sessions/[id]/export": sessionsIdExport,
   "sessions/[id]/local-file": sessionsIdLocalFile,
   "sessions/[id]/matches": sessionsIdMatches,
   "sessions/[id]": sessionsId,
   "sessions/[id]/state": sessionsIdState,
+  "sessions/[id]/tool-results/[toolCallId]": sessionsIdToolResultsToolCallId,
   "sessions/[id]/subagents/[subagentId]": sessionsIdSubagentsSubagentId,
   "sessions/[id]/subagents": sessionsIdSubagents,
   "sessions/[id]/usage": sessionsIdUsage,

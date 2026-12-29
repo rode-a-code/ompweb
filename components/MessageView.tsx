@@ -13,6 +13,7 @@ import { parseCompactionSummary } from "@/lib/compaction-summary";
 import { isEmptyThinkingBlock, isReplyBlock } from "@/lib/message-display";
 import { isMountNotice, isPassiveToolContext } from "@/lib/chat-transcript-plan";
 import { isShownImageCall } from "@/lib/shown-images";
+import { isRecord } from "@/lib/type-guards";
 import { ShownImage } from "./ShownImage";
 import { Tooltip, Collapsible, CollapsibleTrigger } from "./ui/primitives";
 import { ConfirmDialog } from "./ui/field";
@@ -41,18 +42,19 @@ import {
   type ToolCategory,
 } from "./MessageView-tool-format";
 export { TaskResultPanel } from "./MessageView-task-panel";
-import type {
-  AgentMessage,
-  UserMessage,
-  AssistantMessage,
-  CustomMessage,
-  ToolResultMessage,
-  BashExecutionMessage,
-  AssistantContentBlock,
-  TextContent,
-  ImageContent,
-  ToolCallContent,
-  ThinkingContent,
+import {
+  TOOL_BODY_DEFER_PREFIX_CHARS,
+  type AgentMessage,
+  type UserMessage,
+  type AssistantMessage,
+  type CustomMessage,
+  type ToolResultMessage,
+  type BashExecutionMessage,
+  type AssistantContentBlock,
+  type TextContent,
+  type ImageContent,
+  type ToolCallContent,
+  type ThinkingContent,
 } from "@/lib/types";
 import type { HeldMessage } from "@/hooks/useAgentSession-queue";
 import type { OutboxTryReason } from "@/lib/event-stream";
@@ -95,6 +97,168 @@ function ToolCategoryIcon({
 const MAX_THINKING_CACHE_ENTRIES = 100;
 const thinkingContentCache = new Map<string, Promise<string>>();
 const MAX_MARKDOWN_CHARS = 100_000;
+
+const MAX_TOOL_BODY_CACHE_BYTES = 16 * 1024 * 1024;
+const MAX_TOOL_BODY_CACHE_ENTRIES = 200;
+interface ToolResultPayload {
+  result: { content: ToolResultMessage["content"]; details?: unknown };
+}
+interface ToolInputPayload {
+  input: Record<string, unknown>;
+}
+const toolBodyCache = new Map<string, Promise<unknown>>();
+const toolBodyCacheBytes = new Map<string, number>();
+let toolBodyCacheTotal = 0;
+
+function toolResultCacheKey(sessionId: string, toolCallId: string): string {
+  return `result\0${sessionId}\0${toolCallId}`;
+}
+
+function toolInputCacheKey(sessionId: string, entryId: string, toolCallId: string): string {
+  return `input\0${sessionId}\0${entryId}\0${toolCallId}`;
+}
+
+function cacheToolBodyFetch<T>(key: string, url: string, parse: (data: Record<string, unknown>) => T): Promise<T> {
+  const cached = toolBodyCache.get(key);
+  if (cached) {
+    toolBodyCache.delete(key);
+    toolBodyCache.set(key, cached);
+    return cached as Promise<T>;
+  }
+  const request = fetch(url).then(async (response) => {
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data: unknown = await response.json();
+    if (!isRecord(data)) throw new Error(translate("messageView.bodyLoadFailed"));
+    return parse(data);
+  }).catch((error) => {
+    if (toolBodyCache.get(key) === request) toolBodyCache.delete(key);
+    throw error;
+  });
+  toolBodyCache.set(key, request);
+  void request.then((payload) => {
+    if (toolBodyCache.get(key) !== request) return;
+    const json = JSON.stringify(payload);
+    const size = typeof TextEncoder !== "undefined" ? new TextEncoder().encode(json).length : json.length * 2;
+    if (size > MAX_TOOL_BODY_CACHE_BYTES) {
+      toolBodyCache.delete(key);
+      toolBodyCacheBytes.delete(key);
+      return;
+    }
+    toolBodyCacheBytes.set(key, size);
+    toolBodyCacheTotal += size;
+    while ((toolBodyCacheTotal > MAX_TOOL_BODY_CACHE_BYTES || toolBodyCache.size > MAX_TOOL_BODY_CACHE_ENTRIES) && toolBodyCache.size > 1) {
+      const oldest = toolBodyCache.keys().next().value;
+      if (oldest === undefined || oldest === key) break;
+      toolBodyCache.delete(oldest);
+      toolBodyCacheTotal -= toolBodyCacheBytes.get(oldest) ?? 0;
+      toolBodyCacheBytes.delete(oldest);
+    }
+  }, () => {});
+  return request;
+}
+
+function loadToolResult(sessionId: string, toolCallId: string): Promise<ToolResultPayload> {
+  return cacheToolBodyFetch(
+    toolResultCacheKey(sessionId, toolCallId),
+    `/api/sessions/${encodeURIComponent(sessionId)}/tool-results/${encodeURIComponent(toolCallId)}`,
+    (data) => {
+      const result = data.result;
+      if (!isRecord(result) || (!Array.isArray(result.content) && typeof result.content !== "string")) {
+        throw new Error(translate("messageView.bodyLoadFailed"));
+      }
+      return {
+        result: {
+          content: result.content as ToolResultMessage["content"],
+          ...(result.details !== undefined ? { details: result.details } : {}),
+        },
+      };
+    },
+  );
+}
+
+function loadToolInput(sessionId: string, entryId: string, toolCallId: string): Promise<ToolInputPayload> {
+  return cacheToolBodyFetch(
+    toolInputCacheKey(sessionId, entryId, toolCallId),
+    `/api/sessions/${encodeURIComponent(sessionId)}/entries/${encodeURIComponent(entryId)}/tool-body?toolCallId=${encodeURIComponent(toolCallId)}`,
+    (data) => {
+      if (!isRecord(data.input)) throw new Error(translate("messageView.bodyLoadFailed"));
+      return { input: data.input };
+    },
+  );
+}
+
+function resultNeedsFullBody(result: ToolResultMessage | undefined): boolean {
+  if (!result) return false;
+  if (result.deferredDetails === true) return true;
+  if (!Array.isArray(result.content)) return false;
+  return result.content.some((block) => isRecord(block) && block.type === "text" && block.deferred === true);
+}
+
+/** Whether the always-visible command line would render a cut string before the full input loads. */
+function commandNeedsFullInput(block: ToolCallContent): boolean {
+  if (!block.deferredInput) return false;
+  const input = block.input;
+  if (!input || typeof input !== "object" || Array.isArray(input)) return false;
+  const long = (value: unknown) => typeof value === "string" && value.length >= TOOL_BODY_DEFER_PREFIX_CHARS;
+  if (typeof input.command === "string") return long(input.command);
+  if (typeof input.path === "string") return long(input.path);
+  if (typeof input.file_path === "string") return long(input.file_path);
+  if (typeof input.query === "string") return long(input.query);
+  return getToolCategory(block.toolName) !== "hub";
+}
+
+function mergeFullResult(
+  base: ToolResultMessage | undefined,
+  body: { content: ToolResultMessage["content"]; details?: unknown },
+  toolCallId: string,
+  toolName: string,
+): ToolResultMessage {
+  const merged: ToolResultMessage = {
+    ...(base ?? {}),
+    role: "toolResult",
+    toolCallId,
+    toolName,
+    content: body.content,
+  };
+  const baseDetails = isRecord(base?.details) ? base.details : undefined;
+  const details = body.details !== undefined
+    ? (isRecord(body.details) && baseDetails ? { ...baseDetails, ...body.details } : body.details)
+    : baseDetails;
+  delete merged.deferredDetails;
+  if (details !== undefined) merged.details = details;
+  else delete merged.details;
+  return merged;
+}
+
+function ToolBodyStatus({ loading, onRetry }: { loading: boolean; onRetry: () => void }) {
+  const { t } = useI18n();
+  return (
+    <div
+      className={`tool-call-body-status${loading ? "" : " tool-call-body-error"}`}
+      role={loading ? "status" : "alert"}
+      style={{ display: "flex", alignItems: "center", gap: 6, padding: "7px 10px", color: "var(--text-dim)", fontSize: 12 }}
+    >
+      {loading ? (
+        <>
+          <LoaderCircle size={12} strokeWidth={1.8} className="activity-row-spinner" aria-hidden="true" />
+          <span>{t("messageView.loadingBody")}</span>
+        </>
+      ) : (
+        <>
+          <CircleAlert size={12} strokeWidth={1.8} aria-hidden="true" style={{ flexShrink: 0 }} />
+          <span>{t("messageView.bodyLoadFailed")}</span>
+          <button
+            type="button"
+            onClick={onRetry}
+            style={{ marginLeft: "auto", padding: "2px 6px", border: "none", background: "none", color: "var(--accent)", cursor: "pointer", fontSize: 12, fontFamily: "inherit" }}
+          >
+            {t("chatWindow.retry")}
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
 
 // Cap the user "sent" bubble's height so an abnormally long message does not
 // push the conversation off screen; overflow scrolls inside the bubble.
@@ -1282,7 +1446,7 @@ function BlockView({ block, toolResults, isStreaming, streamingDuration, toolCal
     const result = toolResults?.get(tc.toolCallId);
     if (isShownImageCall(block)) return <ShownImage block={tc} result={result} />;
     const duration = toolCallDurations?.get(tc.toolCallId);
-    return <ToolCallBlock block={tc} result={result} duration={duration} isStreaming={isStreaming} defaultCollapsed={toolCallsDefaultCollapsed} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} />;
+    return <ToolCallBlock block={tc} result={result} duration={duration} isStreaming={isStreaming} defaultCollapsed={toolCallsDefaultCollapsed} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} entryId={entryId} />;
   }
   return null;
 }
@@ -1432,6 +1596,7 @@ const ToolCallBlock = memo(function ToolCallBlock({
   defaultCollapsed = true,
   cwd,
   sessionId,
+  entryId,
   onOpenFile,
 }: {
   block: ToolCallContent;
@@ -1442,6 +1607,7 @@ const ToolCallBlock = memo(function ToolCallBlock({
   cwd?: string;
   onOpenFile?: (filePath: string) => void;
   sessionId?: string;
+  entryId?: string;
 }) {
   const { t } = useI18n();
   const openAgentLink = useContext(AgentLinkContext);
@@ -1461,10 +1627,106 @@ const ToolCallBlock = memo(function ToolCallBlock({
     if (isRunning && !wasRunningRef.current && !defaultCollapsed) setExpanded(true);
     wasRunningRef.current = isRunning;
   }, [isRunning, defaultCollapsed]);
-  const resultText = result
-    ? (typeof result.content === "string"
-        ? result.content
-        : (Array.isArray(result.content) ? result.content : [])
+
+  // A deferred body loads on demand; a live result/input is already full and
+  // stays on screen when its saved deferred copy replaces it.
+  const resultDeferred = resultNeedsFullBody(result);
+  const [resultBody, setResultBody] = useState<{ key: string; result: ToolResultPayload["result"] } | null>(null);
+  const [inputBody, setInputBody] = useState<{ key: string; input: Record<string, unknown> } | null>(null);
+  const [resultError, setResultError] = useState<{ key: string; message: string } | null>(null);
+  const [inputError, setInputError] = useState<{ key: string; message: string } | null>(null);
+  const lastFullResultRef = useRef<{ toolCallId: string; result: ToolResultMessage } | null>(null);
+  const lastFullInputRef = useRef<{ toolCallId: string; input: Record<string, unknown> } | null>(null);
+  if (result && !resultDeferred) {
+    lastFullResultRef.current = { toolCallId: block.toolCallId, result };
+  }
+  if (!block.deferredInput && isRecord(block.input) && (!isStreaming || !!result)) {
+    lastFullInputRef.current = { toolCallId: block.toolCallId, input: block.input };
+  }
+  const resultKey = sessionId ? toolResultCacheKey(sessionId, block.toolCallId) : "";
+  const inputKey = sessionId && entryId ? toolInputCacheKey(sessionId, entryId, block.toolCallId) : "";
+  const cachedResult = resultBody && resultKey && resultBody.key === resultKey ? resultBody.result : null;
+  const cachedInput = inputBody && inputKey && inputBody.key === inputKey ? inputBody.input : null;
+  const liveResult = result && !resultDeferred
+    ? result
+    : lastFullResultRef.current?.toolCallId === block.toolCallId ? lastFullResultRef.current.result : null;
+  const liveFullResult = liveResult && liveResult.partial !== true ? liveResult : null;
+  const liveFallbackResult = liveResult;
+  const liveFullInput = !block.deferredInput
+    ? block.input
+    : lastFullInputRef.current?.toolCallId === block.toolCallId ? lastFullInputRef.current.input : null;
+  let viewResult = result;
+  let fullResultLoaded = !resultDeferred;
+  let showingLiveFallback = false;
+  if (result && resultDeferred) {
+    if (cachedResult) {
+      viewResult = mergeFullResult(result, cachedResult, block.toolCallId, block.toolName);
+      fullResultLoaded = true;
+    } else if (liveFullResult) {
+      viewResult = mergeFullResult(result, {
+        content: liveFullResult.content,
+        ...(liveFullResult.details !== undefined ? { details: liveFullResult.details } : {}),
+      }, block.toolCallId, block.toolName);
+      fullResultLoaded = true;
+    } else if (liveFallbackResult) {
+      viewResult = mergeFullResult(result, {
+        content: liveFallbackResult.content,
+        ...(liveFallbackResult.details !== undefined ? { details: liveFallbackResult.details } : {}),
+      }, block.toolCallId, block.toolName);
+      showingLiveFallback = true;
+    }
+  }
+  const viewInput = block.deferredInput ? (cachedInput ?? liveFullInput ?? block.input) : block.input;
+  const viewBlock: ToolCallContent = viewInput === block.input ? block : { ...block, input: viewInput };
+  const needsResult = expanded && !!result && resultDeferred && !fullResultLoaded;
+  const commandNeedsInput = expanded && !!block.deferredInput && commandNeedsFullInput(block)
+    && cachedInput === null && liveFullInput === null;
+  const inputPanelNeedsInput = expanded && inputExpanded && !!block.deferredInput
+    && cachedInput === null && liveFullInput === null;
+  const currentResultError = resultError && resultError.key === resultKey ? resultError.message : null;
+  const resultFailed = currentResultError !== null;
+  const currentInputError = inputError && inputError.key === inputKey ? inputError.message : null;
+  const inputFailed = currentInputError !== null;
+  const retryResult = () => setResultError(null);
+  const retryInput = () => setInputError(null);
+  useEffect(() => {
+    if (!needsResult || resultFailed) return;
+    if (!sessionId || !resultKey) {
+      setResultError({ key: resultKey, message: translate("messageView.bodyLoadFailed") });
+      return;
+    }
+    let cancelled = false;
+    void loadToolResult(sessionId, block.toolCallId).then((payload) => {
+      if (!cancelled) setResultBody({ key: resultKey, result: payload.result });
+    }, () => {
+      if (!cancelled) setResultError({ key: resultKey, message: translate("messageView.bodyLoadFailed") });
+    });
+    return () => { cancelled = true; };
+  }, [needsResult, resultFailed, sessionId, resultKey, block.toolCallId]);
+  const needsInput = commandNeedsInput || inputPanelNeedsInput;
+  useEffect(() => {
+    if (!needsInput || inputFailed) return;
+    if (!sessionId || !entryId || !inputKey) {
+      setInputError({ key: inputKey, message: translate("messageView.bodyLoadFailed") });
+      return;
+    }
+    let cancelled = false;
+    void loadToolInput(sessionId, entryId, block.toolCallId).then((payload) => {
+      if (!cancelled) setInputBody({ key: inputKey, input: payload.input });
+    }, () => {
+      if (!cancelled) setInputError({ key: inputKey, message: translate("messageView.bodyLoadFailed") });
+    });
+    return () => { cancelled = true; };
+  }, [needsInput, inputFailed, sessionId, entryId, inputKey, block.toolCallId]);
+  const inputPanelPending = expanded && inputExpanded && !!block.deferredInput
+    && cachedInput === null && liveFullInput === null;
+  // A loading result shows its spinner alone; a failed result or a live fallback stays visible beside the Retry row.
+  const renderResultBody = !!viewResult && (!needsResult || resultFailed || showingLiveFallback);
+
+  const resultText = viewResult
+    ? (typeof viewResult.content === "string"
+        ? viewResult.content
+        : (Array.isArray(viewResult.content) ? viewResult.content : [])
             .filter((b): b is { type: "text"; text: string } => b.type === "text" && typeof b.text === "string")
             .map((b) => b.text)
             .join("\n"))
@@ -1485,8 +1747,8 @@ const ToolCallBlock = memo(function ToolCallBlock({
     && typeof (resultSession as Record<string, unknown>).hostId === "string"
     && typeof (resultSession as Record<string, unknown>).hostLabel === "string"
     ? resultSession as SessionOriginRef : null;
-  const targetId = block.toolName === "send_to_session" && typeof block.input.sessionId === "string"
-    ? block.input.sessionId : null;
+  const targetId = block.toolName === "send_to_session" && typeof viewBlock.input.sessionId === "string"
+    ? viewBlock.input.sessionId : null;
   const [resolvedTarget, setResolvedTarget] = useState<SessionOriginRef | null>(null);
   useEffect(() => {
     if (!targetId || resultTarget || result) return;
@@ -1496,8 +1758,8 @@ const ToolCallBlock = memo(function ToolCallBlock({
   }, [targetId, resultTarget, result]);
   const agentTarget = resultTarget ?? resolvedTarget;
   const agentState = block.toolName === "send_to_session" || block.toolName === "new_session"
-    ? !result ? "Sending"
-      : result?.isError === true ? "Failed"
+    ? !viewResult ? "Sending"
+      : viewResult.isError === true ? "Failed"
       : agentToolResult?.declined === true ? "Declined"
       : agentToolResult?.waited === true ? "Response received" : "Accepted"
     : null;
@@ -1505,29 +1767,29 @@ const ToolCallBlock = memo(function ToolCallBlock({
     ? `${agentState}${agentTarget ? ` · ${block.toolName === "send_to_session" ? "To" : "Started"} ${agentTarget.name?.trim() || "Untitled session"}` : ""}`
     : null;
   const agentPreview = agentTool
-    ? typeof block.input.message === "string" ? block.input.message
-      : typeof block.input.prompt === "string" ? block.input.prompt : ""
+    ? typeof viewBlock.input.message === "string" ? viewBlock.input.message
+      : typeof viewBlock.input.prompt === "string" ? viewBlock.input.prompt : ""
     : null;
-  const passiveWrapper = result?.passiveContext ? parseLeadingWrapper(result.passiveContext) : null;
-  const passiveContextText = result?.passiveContext ? contextLine(result.passiveContext, passiveWrapper, t) : null;
-  const resultImages = result && Array.isArray(result.content)
-    ? result.content.filter((b): b is ImageContent => b.type === "image")
+  const passiveWrapper = viewResult?.passiveContext ? parseLeadingWrapper(viewResult.passiveContext) : null;
+  const passiveContextText = viewResult?.passiveContext ? contextLine(viewResult.passiveContext, passiveWrapper, t) : null;
+  const resultImages = viewResult && Array.isArray(viewResult.content)
+    ? viewResult.content.filter((b): b is ImageContent => b.type === "image")
     : [];
   const resultIsEmpty = resultText === null ? false : (resultText.trim() === "(no output)" || resultText.trim() === "");
-  const isError = result?.isError ?? false;
-  const resultDiff = expanded && result && !isError ? getResultDiff(result) : null;
-  const resultMeta = getToolResultMeta(result);
-  const command = formatToolCommand(block);
+  const isError = viewResult?.isError ?? false;
+  const resultDiff = expanded && viewResult && !isError && !needsResult ? getResultDiff(viewResult) : null;
+  const resultMeta = getToolResultMeta(viewResult);
+  const command = formatToolCommand(viewBlock);
   const category = getToolCategory(block.toolName);
-  const semantic = getSemanticToolLabel(block);
-  const todoSummary = category === "todo" ? getTodoSummary(block.input) : null;
-  const preview = getToolPreview(block);
+  const semantic = getSemanticToolLabel(viewBlock);
+  const todoSummary = category === "todo" ? getTodoSummary(viewBlock.input) : null;
+  const preview = getToolPreview(viewBlock);
   // Outgoing steering (`hub` op send) and the job roster (`hub` op jobs) get
   // the TUI's row titles: `IRC → X injected` and `waiting on N jobs`.
-  const hubSend = category === "hub" ? getHubSendSummary(block.input) : null;
-  const hubJobs = category === "hub" ? getHubJobs(result?.details) : null;
+  const hubSend = category === "hub" ? getHubSendSummary(viewBlock.input) : null;
+  const hubJobs = category === "hub" ? getHubJobs(viewResult?.details) : null;
   const hubReceiptOutcome = (() => {
-    const receipts = (result?.details as { receipts?: Array<{ outcome?: unknown }> } | undefined)?.receipts;
+    const receipts = (viewResult?.details as { receipts?: Array<{ outcome?: unknown }> } | undefined)?.receipts;
     if (!Array.isArray(receipts) || receipts.length === 0) return null;
     const outcomes = receipts.map((receipt) => (typeof receipt?.outcome === "string" ? receipt.outcome : null));
     if (outcomes.some((outcome) => outcome === null || outcome !== outcomes[0])) return null;
@@ -1545,8 +1807,8 @@ const ToolCallBlock = memo(function ToolCallBlock({
       : null;
   const rowPreview = agentPreview ?? hubPreview ?? preview;
 
-  const rawFilePath = semantic.isFile && typeof block.input === "object" && block.input && "path" in block.input
-    ? String((block.input as Record<string, unknown>).path).trim()
+  const rawFilePath = semantic.isFile && isRecord(viewBlock.input) && "path" in viewBlock.input
+    ? String(viewBlock.input.path).trim()
     : null;
   const agentIds = agentLinkIds(rawFilePath ?? undefined);
   // `history://`, `proc://`, `local://`, ... are resolved by omp, not files the viewer can open.
@@ -1686,18 +1948,24 @@ const ToolCallBlock = memo(function ToolCallBlock({
                 {t(inputExpanded ? "messageView.collapseInput" : "messageView.showFullInput")}
               </button>
             </div>
+            {commandNeedsInput && <ToolBodyStatus loading={!inputFailed} onRetry={retryInput} />}
             <div id={inputId} hidden={!inputExpanded} className="tool-call-input">
               {inputExpanded && (
-                block.input && typeof block.input === "object" && !Array.isArray(block.input) && Object.keys(block.input).length > 0 ? (
-                  <dl>
-                    {Object.entries(block.input).map(([key, value]) => (
-                      <div key={key}>
-                        <dt>{key === "i" ? "intent" : key}</dt>
-                        <dd><pre>{typeof value === "string" ? value : safeJson(value)}</pre></dd>
-                      </div>
-                    ))}
-                  </dl>
-                ) : <pre>{safeJson(block.input)}</pre>
+                <>
+                  {inputPanelPending && !commandNeedsInput && (
+                    <ToolBodyStatus loading={!inputFailed} onRetry={retryInput} />
+                  )}
+                  {viewBlock.input && typeof viewBlock.input === "object" && !Array.isArray(viewBlock.input) && Object.keys(viewBlock.input).length > 0 ? (
+                    <dl>
+                      {Object.entries(viewBlock.input).map(([key, value]) => (
+                        <div key={key}>
+                          <dt>{key === "i" ? "intent" : key}</dt>
+                          <dd><pre>{typeof value === "string" ? value : safeJson(value)}</pre></dd>
+                        </div>
+                      ))}
+                    </dl>
+                  ) : <pre>{safeJson(viewBlock.input)}</pre>}
+                </>
               )}
             </div>
             {todoSummary && (
@@ -1708,15 +1976,15 @@ const ToolCallBlock = memo(function ToolCallBlock({
                 <span className="todo-task-name">{todoSummary.task ?? todoSummary.label}</span>
               </div>
             )}
-            <TaskResultPanel details={result?.details} />
-            <HubResultPanel input={block.input} result={result} cwd={cwd} onOpenFile={onOpenFile} sourceSessionId={sessionId} />
+            <TaskResultPanel details={viewResult?.details} />
+            <HubResultPanel input={viewBlock.input} result={viewResult} cwd={cwd} onOpenFile={onOpenFile} sourceSessionId={sessionId} />
             {isRunning && (resultText ?? "").trim() === "" ? (
               // No output yet: say so instead of the "(no output)" marker that
               // would claim the tool finished with nothing.
               <div data-tool-running="true" style={{ color: "var(--text-dim)", fontSize: 12 }}>
                 {t("chatWindow.runningTool")}
               </div>
-            ) : result ? (
+            ) : renderResultBody ? (
               resultDiff ? (
                 <PairedDiffResult diff={resultDiff} />
               ) : (
@@ -1740,6 +2008,7 @@ const ToolCallBlock = memo(function ToolCallBlock({
                 </>
               )
             ) : null}
+            {needsResult && <ToolBodyStatus loading={!resultFailed} onRetry={retryResult} />}
             {passiveContextText && (
               <div className="tool-call-context">
                 {passiveWrapper ? (
@@ -1768,6 +2037,8 @@ const ToolCallBlock = memo(function ToolCallBlock({
   && prev.onOpenFile === next.onOpenFile
   && prev.cwd === next.cwd
   && prev.sessionId === next.sessionId
+  && prev.entryId === next.entryId
+  && prev.block.deferredInput === next.block.deferredInput
 ));
 
 function CompactionMessageView({ message, sessionId }: { message: CustomMessage; sessionId?: string }) {

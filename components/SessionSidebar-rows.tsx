@@ -1350,7 +1350,8 @@ const SessionItem = memo(function SessionItem({
     if (copyingTranscript) return;
     setCopyingTranscript(true);
     try {
-      const response = await fetch(`/api/sessions/${encodeURIComponent(session.id)}`);
+      // Images degrade to placeholders in the markdown: no need to transfer their bytes.
+      const response = await fetch(`/api/sessions/${encodeURIComponent(session.id)}?deferMedia=1`);
       if (!response.ok) throw new Error("Session transcript fetch failed");
       const data = await response.json() as { context?: { messages?: AgentMessage[] }; info?: { cwd?: string } };
       const markdown = transcriptToMarkdown(data.context?.messages ?? [], { title, cwd: data.info?.cwd ?? session.cwd });

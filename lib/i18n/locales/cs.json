@@ -1154,6 +1154,8 @@
   "messageView.hideDetails": "Skrýt podrobnosti",
   "messageView.invalidThinkingResponse": "Neplatná odpověď uvažování",
   "messageView.loadingFullOutput": "načítá se…",
+  "messageView.loadingBody": "Načítá se výstup nástroje...",
+  "messageView.bodyLoadFailed": "Úplný výstup nástroje se nepodařilo načíst",
   "messageView.loadingThinking": "Načítá se uvažování...",
   "messageView.modifiedFiles": "Upravené soubory",
   "messageView.newSession": "Odvodit relaci",

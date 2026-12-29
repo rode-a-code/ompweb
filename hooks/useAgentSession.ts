@@ -250,6 +250,20 @@ export type SessionCacheState = "live" | "cached" | "stale";
 /** How long the first load may take while a saved view is on screen before that view is kept read-only. */
 const CACHED_LOAD_TIMEOUT_MS = 15_000;
 
+type SessionStatePayload = {
+  running?: boolean;
+  state?: AgentStateResponse;
+  exited?: ExitedRpcSession;
+  outbox?: OutboxEntry[];
+  outboxScope?: string;
+  outboxSettledIds?: string[];
+  nativeSettledIds?: string[];
+};
+type SessionLoadResult = { context: SessionContext; agentState: SessionStatePayload | null } | null;
+type SessionModeSeqs = { autoRetry: number; interrupt: number; autoCompaction: number; steering: number; followUp: number };
+/** The fast terminal refresh could not serve this read; fall through to the full session route. */
+const LOAD_FULL_FALLBACK = Symbol("session-load-full-fallback");
+
 export interface UseAgentSessionOptions {
   session: SessionInfo | null;
   newSessionCwd: string | null;
@@ -660,6 +674,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // Queue delivery modes (set_steering_mode / set_follow_up_mode).
   const [steeringMode, setSteeringMode] = useState<"all" | "one-at-a-time">("all");
   const [followUpMode, setFollowUpMode] = useState<"all" | "one-at-a-time">("all");
+  // Each user change bumps its field's sequence: a state read begun earlier
+  // must not overwrite it with an older answer.
+  const modeChangeSeqRef = useRef<SessionModeSeqs>({ autoRetry: 0, interrupt: 0, autoCompaction: 0, steering: 0, followUp: 0 });
   const [retryInfo, setRetryInfo] = useState<{ attempt: number; maxAttempts: number; delayMs?: number; startedAt?: number; errorMessage?: string } | null>(null);
   const [contextUsage, setContextUsage] = useState<{ percent: number | null; contextWindow: number; tokens: number | null } | null>(null);
   const [systemPrompt, setSystemPrompt] = useState<string | null>(null);
@@ -812,6 +829,16 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // Guards stale branch/leaf context responses: two rapid navigate clicks must
   // not let the older response overwrite the newer branch's messages.
   const contextRequestSeqRef = useRef(0);
+  // Concurrent loadSession calls for one session and fence share one request pair.
+  const loadInFlightRef = useRef(new Map<string, {
+    promise: Promise<SessionLoadResult>;
+    terminal: boolean;
+    showLoading: boolean;
+    includeState: boolean;
+    fenceRunId: number | undefined;
+    requestSeq: number;
+    runId: number;
+  }>());
   // Mirror of the isCompacting state that survives render batching, so two
   // clicks in the same tick cannot double-send a compact command.
   const isCompactingRef = useRef(false);
@@ -1314,6 +1341,15 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     return authoritativeModelSeqRef.current;
   }, []);
 
+  const applyLiveModes = useCallback((state: AgentStateResponse, readAt: SessionModeSeqs) => {
+    const current = modeChangeSeqRef.current;
+    if (state.autoRetryEnabled !== undefined && readAt.autoRetry === current.autoRetry) setAutoRetryEnabled(state.autoRetryEnabled);
+    if (state.interruptMode !== undefined && readAt.interrupt === current.interrupt) setInterruptMode(state.interruptMode);
+    if (state.autoCompactionEnabled !== undefined && readAt.autoCompaction === current.autoCompaction) setAutoCompactionEnabled(state.autoCompactionEnabled);
+    if (state.steeringMode !== undefined && readAt.steering === current.steering) setSteeringMode(state.steeringMode);
+    if (state.followUpMode !== undefined && readAt.followUp === current.followUp) setFollowUpMode(state.followUpMode);
+  }, []);
+
   // Authoritative resolved-model sync (model_changed / config_update events,
   // post-command refreshes). A runtime model switch (retry-fallback, prewalk
   // hand-off, /model) supersedes the user's last explicit pick — the composer
@@ -1365,6 +1401,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     confirmation?: { signal: AbortSignal; isCurrent: () => boolean },
   ): Promise<string | undefined> => {
     if (confirmation && !confirmation.isCurrent()) return undefined;
+    const modeSeqs = { ...modeChangeSeqRef.current };
     const token = beginAuthoritativeModelSync();
     let confirmed: string | undefined;
     const branch = branchRevisionRef.current;
@@ -1407,18 +1444,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       setSlowModeScope(agentState.state?.slowModeScope);
       setUsageLimit(agentState.state?.usageLimit);
       setScheduledPrompts(agentState.state?.scheduledPrompts);
-      if (agentState.state?.autoRetryEnabled !== undefined) setAutoRetryEnabled(agentState.state.autoRetryEnabled);
-      if (agentState.state?.interruptMode !== undefined) setInterruptMode(agentState.state.interruptMode);
-      if (agentState.state?.autoCompactionEnabled !== undefined) setAutoCompactionEnabled(agentState.state.autoCompactionEnabled);
-      if (agentState.state?.steeringMode !== undefined) setSteeringMode(agentState.state.steeringMode);
-      if (agentState.state?.followUpMode !== undefined) setFollowUpMode(agentState.state.followUpMode);
+      if (agentState.state) applyLiveModes(agentState.state, modeSeqs);
     } catch {
       // Best effort; the next loadSession/reconcile re-syncs.
     } finally {
       deadline?.cancel();
     }
     return confirmed;
-  }, [applyAuthoritativeModel, applyLiveThinking, beginAuthoritativeModelSync, catchUp, goalView, updateGoal]);
+  }, [applyAuthoritativeModel, applyLiveModes, applyLiveThinking, beginAuthoritativeModelSync, catchUp, goalView, updateGoal]);
   const refreshLiveModelStateRef = useRef(refreshLiveModelState);
   refreshLiveModelStateRef.current = refreshLiveModelState;
 
@@ -1448,7 +1481,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [catchUp, refreshLiveModelState]);
 
-  const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, fenceRunId?: number) => {
+  const loadSessionFull = useCallback(async (sid: string, showLoading = false, includeState = false, fenceRunId?: number): Promise<SessionLoadResult> => {
     const requestSeq = ++contextRequestSeqRef.current;
     catchUp.invalidate();
     const requestRun = promptRunIdRef.current;
@@ -1466,8 +1499,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       token: metadataVersion,
       queueRevision: ++queueSeqRef.current,
       goalRead: goalView.beginRead(),
+      modeSeqs: { ...modeChangeSeqRef.current },
       response: fetch(`/api/sessions/${encodeURIComponent(sid)}/state`).then(async (stateRes) => {
-        const agentState = await stateRes.json().catch(() => ({})) as { running: boolean; state?: AgentStateResponse; exited?: ExitedRpcSession; outbox?: OutboxEntry[]; outboxScope?: string; outboxSettledIds?: string[]; nativeSettledIds?: string[] };
+        const agentState = await stateRes.json().catch(() => ({})) as SessionStatePayload;
         if (hookAliveRef.current && sessionIdRef.current === sid && contextRequestSeqRef.current === requestSeq
           && promptRunIdRef.current === requestRun && (fenceRunId === undefined || promptRunIdRef.current === fenceRunId)) {
           if (typeof agentState.outboxScope === "string") rememberOutboxScope(agentState.outboxScope);
@@ -1492,7 +1526,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         if (cachedViewRef.current) setCacheState("cached");
         else setLoading(true);
       }
-      const params = new URLSearchParams({ deferThinking: "1", deferMedia: "1" });
+      const params = new URLSearchParams({ deferThinking: "1", deferMedia: "1", deferBodies: "1" });
       let res = await fetch(`/api/sessions/${encodeURIComponent(sid)}?${params}`, showLoading ? { signal: loadAbort.signal } : undefined);
       if (!hookAliveRef.current || sessionIdRef.current !== sid || contextRequestSeqRef.current !== requestSeq || promptRunIdRef.current !== requestRun) return null;
       // The proxy answers a signed-out browser's API call with this 401: what this device saved goes before the login page loads.
@@ -1565,7 +1599,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
 
       try {
-        const { token, queueRevision, goalRead } = stateRequest;
+        const { token, queueRevision, goalRead, modeSeqs } = stateRequest;
         const reply = await stateRequest.response;
         if (!reply) {
           updateGoal((view) => view.applyUnreachable());
@@ -1601,11 +1635,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           setSlowModeScope(liveState.slowModeScope);
           setUsageLimit(liveState.usageLimit);
           setScheduledPrompts(liveState.scheduledPrompts);
-          if (liveState.autoRetryEnabled !== undefined) setAutoRetryEnabled(liveState.autoRetryEnabled);
-          if (liveState.interruptMode !== undefined) setInterruptMode(liveState.interruptMode);
-          if (liveState.autoCompactionEnabled !== undefined) setAutoCompactionEnabled(liveState.autoCompactionEnabled);
-          if (liveState.steeringMode !== undefined) setSteeringMode(liveState.steeringMode);
-          if (liveState.followUpMode !== undefined) setFollowUpMode(liveState.followUpMode);
+          applyLiveModes(liveState, modeSeqs);
           if (liveState.extensionStatuses !== undefined) setExtensionStatuses(liveState.extensionStatuses ?? []);
           if (liveState.extensionWidgets !== undefined) setExtensionWidgets(liveState.extensionWidgets ?? []);
           if (liveState.todoPhases !== undefined) setTodoPhases(liveState.todoPhases ?? []);
@@ -1644,7 +1674,191 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // Ensure the flag is cleared even if the pre-state early-return path was taken
       if (showLoading && includeState && !messagesLoaded) initialHydrationPendingRef.current = false;
     }
-  }, [catchUp, refreshSubagentHistory, applyAuthoritativeModel, applyLiveThinking, beginAuthoritativeModelSync, applyQueueStateSnapshot, goalView, updateGoal, applyFileGoal, setHistoryViewLoad]);
+  }, [catchUp, refreshSubagentHistory, applyAuthoritativeModel, applyLiveModes, applyLiveThinking, beginAuthoritativeModelSync, applyQueueStateSnapshot, goalView, updateGoal, applyFileGoal, setHistoryViewLoad]);
+
+  // End-of-turn refresh without the transcript body: catch-up carries only the
+  // new entries, and ?meta=1&includeState=1 the tree, leaf and live state. Any
+  // condition it cannot prove (cursor invalid, branch or compaction change,
+  // old host answer, read error, view away from the live tip) falls back to the
+  // full session read, which still owns the authoritative shape.
+  const loadSessionFast = useCallback(async (sid: string, includeState: boolean, fenceRunId?: number): Promise<SessionLoadResult | typeof LOAD_FULL_FALLBACK> => {
+    if (catchUp.view().leafId !== null || catchUp.view().includePreCompaction) return LOAD_FULL_FALLBACK;
+    const before = catchUp.history();
+    if (!before || catchUp.position() === null) return LOAD_FULL_FALLBACK;
+    const requestSeq = ++contextRequestSeqRef.current;
+    catchUp.invalidate();
+    const requestRun = promptRunIdRef.current;
+    const metadataVersion = includeState ? beginAuthoritativeModelSync() : authoritativeModelSeqRef.current;
+    const stateMeta = includeState ? {
+      token: metadataVersion,
+      queueRevision: ++queueSeqRef.current,
+      goalRead: goalView.beginRead(),
+      modeSeqs: { ...modeChangeSeqRef.current },
+    } : null;
+    const params = new URLSearchParams({ meta: "1" });
+    if (includeState) params.set("includeState", "1");
+    const current = () => hookAliveRef.current && sessionIdRef.current === sid
+      && contextRequestSeqRef.current === requestSeq && promptRunIdRef.current === requestRun
+      && (fenceRunId === undefined || promptRunIdRef.current === fenceRunId);
+    const metaPromise = fetch(`/api/sessions/${encodeURIComponent(sid)}?${params}`).then(async (res) => {
+      if (res.status === 401 && await handlePasswordRequired(res)) return { kind: "auth" as const };
+      if (res.status === 404) return { kind: "gone" as const };
+      if (!res.ok) return { kind: "error" as const };
+      try {
+        return { kind: "body" as const, body: await res.json() as unknown };
+      } catch {
+        return { kind: "error" as const };
+      }
+    }).catch(() => ({ kind: "error" as const }));
+    const [metaResult, context] = await Promise.all([metaPromise, catchUp.request()]);
+    if (!current()) return null;
+    if (metaResult.kind === "auth") return null;
+    if (metaResult.kind === "gone") {
+      serverAnsweredRef.current = true;
+      void dropCachedContext(sid, sessionHostRef.current);
+      return null;
+    }
+    if (metaResult.kind !== "body") return LOAD_FULL_FALLBACK;
+    if (context === null) return LOAD_FULL_FALLBACK;
+    const body = metaResult.body;
+    if (!isRecord(body) || body.context !== undefined || body.sessionId !== sid
+      || typeof body.filePath !== "string" || !Array.isArray(body.tree)
+      || (body.leafId !== null && typeof body.leafId !== "string") || !isRecord(body.info)) return LOAD_FULL_FALLBACK;
+    // A missing agent means only get_state failed (the navigation shape still
+    // came back): keep the delta and skip the state application.
+    const agent = includeState && isRecord(body.agent) && typeof body.agent.running === "boolean"
+      ? body.agent as SessionStatePayload : null;
+    // A watcher sync can land while the metadata read waits for get_state: take
+    // the latest history and its own leaf instead of the older metadata leaf.
+    const latest = catchUp.history();
+    if (!latest || catchUp.position() === null || catchUp.view().leafId !== null || catchUp.view().includePreCompaction) return LOAD_FULL_FALLBACK;
+    // A branch switch or compaction replaces the context prefix instead of extending it.
+    const beforeIds = before.entryIds;
+    const contextIds = latest.entryIds;
+    const continues = beforeIds.length === 0
+      ? contextIds.length === 0
+      : contextIds.length >= beforeIds.length && beforeIds.every((id, index) => contextIds[index] === id);
+    if (!continues) return LOAD_FULL_FALLBACK;
+    if (!current()) return null;
+    if (historyViewLoadRef.current !== null) {
+      historySwitchSeqRef.current += 1;
+      historyScrollDistanceRef.current = null;
+      setHistoryViewLoad(null);
+    }
+    setShowPreCompactionHistory(false);
+    const leafId = confirmedViewRef.current.activeLeafId;
+    const nextData: SessionData & { info?: unknown } = {
+      sessionId: sid,
+      filePath: body.filePath,
+      tree: body.tree as SessionTreeNode[],
+      leafId,
+      context: latest,
+    };
+    if (isRecord(body.info)) nextData.info = body.info;
+    setData(nextData);
+    cachedViewRef.current = false;
+    serverAnsweredRef.current = true;
+    setCacheState("live");
+    setCachedAt(null);
+    void refreshSubagentHistory(sid);
+    setError(null);
+    syncActionsRef.current?.metadata(latest, metadataVersion);
+    applyFileGoal(latest.goal);
+    setActiveLeafId(leafId);
+    if (stateMeta) {
+      if (typeof body.outboxScope === "string") rememberOutboxScope(body.outboxScope);
+      if (Array.isArray(body.outbox)) {
+        applyStateOutboxRef.current(sid,
+          body.outbox as OutboxEntry[],
+          Array.isArray(body.outboxSettledIds) ? body.outboxSettledIds as string[] : [],
+          Array.isArray(body.nativeSettledIds) ? body.nativeSettledIds as string[] : []);
+      }
+    }
+    let agentState: SessionStatePayload | null = null;
+    if (stateMeta && agent) {
+      agentState = agent;
+      try {
+        updateGoal((view) => view.applyState(stateMeta.goalRead, agent));
+        const liveState = agent.state;
+        const modelApplied = applyAuthoritativeModel(toThinkingModelMeta(liveState?.model), stateMeta.token);
+        if (liveState) {
+          if (liveState.contextUsage !== undefined) setContextUsage(liveState.contextUsage ?? null);
+          if (liveState.systemPrompt !== undefined) setSystemPrompt(liveState.systemPrompt || null);
+          if (modelApplied) applyLiveThinking(liveState);
+          if (liveState.fastModeEnabled !== undefined) setFastModeEnabled(liveState.fastModeEnabled);
+          setFastModeActive(liveState.fastModeActive);
+          setSlowModeSupported(agent.running ? (liveState.slowModeSupported ?? false) : undefined);
+          setSlowModeEnabled(liveState.slowModeEnabled ?? false);
+          setSlowModeScope(liveState.slowModeScope);
+          setUsageLimit(liveState.usageLimit);
+          setScheduledPrompts(liveState.scheduledPrompts);
+          applyLiveModes(liveState, stateMeta.modeSeqs);
+          if (liveState.extensionStatuses !== undefined) setExtensionStatuses(liveState.extensionStatuses ?? []);
+          if (liveState.extensionWidgets !== undefined) setExtensionWidgets(liveState.extensionWidgets ?? []);
+          if (liveState.todoPhases !== undefined) setTodoPhases(liveState.todoPhases ?? []);
+          applyQueueStateSnapshot(stateMeta.queueRevision, liveState.queuedMessages);
+        } else if (!agent.running) {
+          setSlowModeSupported(undefined);
+          applyQueueStateSnapshot(stateMeta.queueRevision, null);
+        }
+      } catch (e) {
+        console.error("Failed to load agent state:", e);
+        if (sessionIdRef.current === sid) updateGoal((view) => view.applyUnreachable());
+        return { context: latest, agentState: null };
+      }
+    }
+    return { context: latest, agentState };
+  }, [catchUp, refreshSubagentHistory, applyAuthoritativeModel, applyLiveModes, applyLiveThinking, beginAuthoritativeModelSync, applyQueueStateSnapshot, goalView, updateGoal, applyFileGoal, setHistoryViewLoad]);
+
+  const loadSession = useCallback((sid: string, showLoading = false, includeState = false, fenceRunId?: number): Promise<SessionLoadResult> => {
+    // Only terminal reads (a turn ending for a known run) coalesce, and only
+    // with a read for this same run and request sequence: every other trigger
+    // must start a read that began after its change.
+    const terminal = fenceRunId !== undefined;
+    if (terminal) {
+      const existing = loadInFlightRef.current.get(sid);
+      if (existing && existing.terminal && existing.showLoading === showLoading
+        && existing.fenceRunId === fenceRunId && (existing.includeState || !includeState)
+        && existing.requestSeq === contextRequestSeqRef.current
+        && existing.runId === promptRunIdRef.current) return existing.promise;
+    } else {
+      loadInFlightRef.current.delete(sid);
+    }
+    const entry: {
+      promise: Promise<SessionLoadResult>;
+      terminal: boolean;
+      showLoading: boolean;
+      includeState: boolean;
+      fenceRunId: number | undefined;
+      requestSeq: number;
+      runId: number;
+    } = {
+      promise: Promise.resolve(null), terminal, showLoading, includeState, fenceRunId,
+      requestSeq: -1, runId: promptRunIdRef.current,
+    };
+    const track = () => {
+      entry.requestSeq = contextRequestSeqRef.current;
+      entry.runId = promptRunIdRef.current;
+    };
+    entry.promise = (async (): Promise<SessionLoadResult> => {
+      if (!showLoading && !cachedViewRef.current && serverAnsweredRef.current
+        && catchUp.view().leafId === null && !catchUp.view().includePreCompaction
+        && historyViewLoadRef.current === null
+        && catchUp.position() !== null && catchUp.history() !== null) {
+        const fast = await loadSessionFast(sid, includeState, fenceRunId);
+        if (fast !== LOAD_FULL_FALLBACK) return fast;
+      }
+      const full = loadSessionFull(sid, showLoading, includeState, fenceRunId);
+      // The full read bumped the request sequence synchronously; keep joins keyed to the read now in flight.
+      track();
+      return full;
+    })().finally(() => {
+      if (loadInFlightRef.current.get(sid) === entry) loadInFlightRef.current.delete(sid);
+    });
+    track();
+    if (terminal) loadInFlightRef.current.set(sid, entry);
+    return entry.promise;
+  }, [catchUp, loadSessionFast, loadSessionFull]);
 
   useEffect(() => {
     if (!paintingRef.current || cacheState !== "live") return;
@@ -1721,7 +1935,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       ? Promise.race([readSessionMetadata(sid, deadline.signal), expired]).catch(() => undefined)
       : Promise.resolve(undefined);
     try {
-      const params = new URLSearchParams({ deferThinking: "1", deferMedia: "1" });
+      const params = new URLSearchParams({ deferThinking: "1", deferMedia: "1", deferBodies: "1" });
       if (leafId) params.set("leafId", leafId);
       if (includePreCompaction) params.set("includePreCompaction", "1");
       const d = await Promise.race([
@@ -3207,42 +3421,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         independentRunErrorRef.current = null;
         slashCommandRunRef.current = false;
         if (endedSid) {
-          void loadSession(endedSid, false, false, endedRunId).then((loaded) => {
+          // One read pair for the end of the turn: catch-up appends only new
+          // entries, and the navigation/state read carries the tree, leaf,
+          // queue and totals (falling back to the full read when needed).
+          void loadSession(endedSid, false, true, endedRunId).then((loaded) => {
             if (loaded && hookAliveRef.current && sessionIdRef.current === endedSid && promptRunIdRef.current === endedRunId) dispatch({ type: "settle" });
           });
-          const endToken = beginAuthoritativeModelSync();
-          const queueRevision = ++queueSeqRef.current;
-          const goalRead = goalView.beginRead();
-          fetch(`/api/agent/${encodeURIComponent(endedSid)}`)
-            .then((r) => (r.ok ? r.json() as Promise<{ running?: boolean; state?: AgentStateResponse }> : null))
-            .then((d) => {
-              // Stale terminal snapshot: the user switched sessions or started
-              // the next run while this request was in flight — drop it.
-              if (!d || !hookAliveRef.current || sessionIdRef.current !== endedSid || promptRunIdRef.current !== endedRunId) return;
-              // The queue does not depend on a model: an exited wrapper still
-              // means nothing is queued.
-              applyQueueStateSnapshot(queueRevision, d.state?.queuedMessages);
-              updateGoal((view) => view.applyState(goalRead, d));
-              if (!d.state?.model) return;
-              const applied = applyAuthoritativeModel(toThinkingModelMeta(d.state.model), endToken);
-              if (!applied) return; // stale snapshot — drop everything derived from it
-              if (d.state?.contextUsage !== undefined) setContextUsage(d.state.contextUsage ?? null);
-              if (d.state?.systemPrompt !== undefined) setSystemPrompt(d.state.systemPrompt || null);
-              // Fast mode is family-scoped in omp: re-sync from the terminal
-              // state so a run that switched models/families never leaves the
-              // composer toggle stuck on a stale value.
-              if (d.state?.fastModeEnabled !== undefined) setFastModeEnabled(d.state.fastModeEnabled);
-              setFastModeActive(d.state?.fastModeActive);
-              setSlowModeSupported(d.state?.slowModeSupported ?? false);
-              setSlowModeEnabled(d.state?.slowModeEnabled ?? false);
-              setSlowModeScope(d.state?.slowModeScope);
-              setUsageLimit(d.state?.usageLimit);
-              setScheduledPrompts(d.state?.scheduledPrompts);
-              if (d.state?.extensionStatuses !== undefined) setExtensionStatuses(d.state.extensionStatuses ?? []);
-              if (d.state?.extensionWidgets !== undefined) setExtensionWidgets(d.state.extensionWidgets ?? []);
-              if (d.state?.todoPhases !== undefined) setTodoPhases(d.state.todoPhases ?? []);
-            })
-            .catch(() => {});
         }
         onAgentEnd?.();
         break;
@@ -3368,6 +3552,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         // retry-fallback, prewalk hand-off). No payload — sync from state.
         const sid = sessionIdRef.current;
         if (!sid) break;
+        const modeSeqs = { ...modeChangeSeqRef.current };
         const token = beginAuthoritativeModelSync();
         void fetch(`/api/agent/${encodeURIComponent(sid)}?systemPrompt=0`)
           .then((r) => (r.ok ? r.json() as Promise<{ state?: AgentStateResponse }> : null))
@@ -3384,11 +3569,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
             setSlowModeScope(d.state.slowModeScope);
             setUsageLimit(d.state.usageLimit);
             setScheduledPrompts(d.state.scheduledPrompts);
-            if (d.state.autoRetryEnabled !== undefined) setAutoRetryEnabled(d.state.autoRetryEnabled);
-            if (d.state.interruptMode !== undefined) setInterruptMode(d.state.interruptMode);
-            if (d.state.autoCompactionEnabled !== undefined) setAutoCompactionEnabled(d.state.autoCompactionEnabled);
-            if (d.state.steeringMode !== undefined) setSteeringMode(d.state.steeringMode);
-            if (d.state.followUpMode !== undefined) setFollowUpMode(d.state.followUpMode);
+            applyLiveModes(d.state, modeSeqs);
           })
           .catch(() => {});
         break;
@@ -3807,7 +3988,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         handleExtensionUiFrame(event as unknown as UiPresentationFrame);
         break;
     }
-  }, [addNotice, addUnconfirmedRunErrorNotice, catchUp, eventCoalescer, clearLiveToolResults, clearTerminalReconcileTimer, endExtensionDialog, finishPromptWithoutStream, handleExtensionUiFrame, handleHostToolCall, handleHostUriRequest, loadSession, reloadActiveSessionHistory, mergeSubagents, onAgentEnd, openExtensionDialog, receiveCorrelatedMessage, reconcileAgentState, refreshLiveModelState, refreshSubagentRoster, resetSubagentActivityState, applyAuthoritativeModel, applyThinking, applyLiveThinking, beginAuthoritativeModelSync, setCompacting, setLiveToolResult, surfaceQuotaOnStream, updateQueuedMessages, applyQueueStateSnapshot, goalView, updateGoal]);
+  }, [addNotice, addUnconfirmedRunErrorNotice, catchUp, eventCoalescer, clearLiveToolResults, clearTerminalReconcileTimer, endExtensionDialog, finishPromptWithoutStream, handleExtensionUiFrame, handleHostToolCall, handleHostUriRequest, loadSession, reloadActiveSessionHistory, mergeSubagents, onAgentEnd, openExtensionDialog, receiveCorrelatedMessage, reconcileAgentState, refreshLiveModelState, refreshSubagentRoster, resetSubagentActivityState, applyAuthoritativeModel, applyLiveModes, applyThinking, applyLiveThinking, beginAuthoritativeModelSync, setCompacting, setLiveToolResult, surfaceQuotaOnStream, updateQueuedMessages, updateGoal]);
   handleAgentEventRef.current = handleAgentEvent;
   syncActionsRef.current = {
     metadata: (context, version, hasLive = liveModelMeta !== null || currentModelOverride !== null) => {
@@ -4765,6 +4946,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   /** Toggle automatic retry for transient model failures. */
   const handleAutoRetryChange = useCallback(async (enabled: boolean) => {
+    modeChangeSeqRef.current.autoRetry += 1;
     const sid = sessionIdRef.current ?? await ensuringNewSessionRef.current;
     if (!sid) return;
     setAutoRetryEnabled(enabled);
@@ -4778,6 +4960,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   /** Change how steering interrupts the running agent (immediate vs wait). */
   const handleInterruptModeChange = useCallback(async (mode: "immediate" | "wait") => {
+    modeChangeSeqRef.current.interrupt += 1;
     const sid = sessionIdRef.current ?? await ensuringNewSessionRef.current;
     if (!sid) return;
     setInterruptMode(mode);
@@ -4791,6 +4974,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   /** Toggle automatic context compaction on the live session. */
   const handleAutoCompactionChange = useCallback(async (enabled: boolean) => {
+    modeChangeSeqRef.current.autoCompaction += 1;
     const sid = sessionIdRef.current ?? await ensuringNewSessionRef.current;
     if (!sid) return;
     setAutoCompactionEnabled(enabled);
@@ -4804,6 +4988,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   /** Change how queued steering messages are delivered (all at once / one at a time). */
   const handleSteeringModeChange = useCallback(async (mode: "all" | "one-at-a-time") => {
+    modeChangeSeqRef.current.steering += 1;
     const sid = sessionIdRef.current ?? await ensuringNewSessionRef.current;
     if (!sid) return;
     setSteeringMode(mode);
@@ -4817,6 +5002,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   /** Change how queued follow-up messages are delivered. */
   const handleFollowUpModeChange = useCallback(async (mode: "all" | "one-at-a-time") => {
+    modeChangeSeqRef.current.followUp += 1;
     const sid = sessionIdRef.current ?? await ensuringNewSessionRef.current;
     if (!sid) return;
     setFollowUpMode(mode);

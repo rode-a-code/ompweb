@@ -15,15 +15,13 @@ import { promisify } from "util";
 import { comparableProjectPath } from "../comparable-path";
 import { MAX_SESSION_SEARCH_QUERY_LENGTH, searchSessions as searchSessionContent } from "../session-content-search";
 import { sumSessionUsage, type SessionUsage } from "../session-usage";
-import { mediaFilePath } from "../media-cache";
+import { mediaFilePath, toolResultContentAsUrls } from "../media-cache";
 import { guardedWindowsScriptCommand, OMP_NOT_FOUND, resolveOmpBin } from "../omp/omp-cli";
 import { listArchivedSessionInfos, restoreArchivedSession, restoreFailureStatus } from "../omp/archive";
 import {
   archiveSessionFileWithArtifacts,
-  buildSessionTree,
   listSessionIdsForRestore,
   deleteSessionFileWithArtifacts,
-  getLeafEntryId,
   inventorySessionFiles,
   isGone,
   listSessionArtifactTranscripts,
@@ -51,16 +49,17 @@ import {
 } from "../project-registry";
 import {
   buildSessionContext,
-  buildSessionContextSummary,
   getSessionContextBoundary,
-  getSessionEntries,
   getSessionEntriesForDisplayAsync,
+  getSessionEntryBody,
   getSessionHistoryPage,
+  getSessionToolResultBody,
   invalidateSessionCaches,
   invalidateSessionListCache,
   invalidateSessionPathCache,
   listAllSessions,
   readSessionHeader,
+  readSessionIndexed,
   resolveParentSessionId,
   resolveSessionIdByPath,
   resolveSessionPath,
@@ -69,8 +68,9 @@ import {
 import type { SessionHistoryCursor } from "../session-sync";
 import { extractSubagentHistory, readCompletionArtifact, readSubagentTranscriptPage, resolveSubagentArtifact, subagentTranscriptPath } from "../subagent-history";
 import { isValidSubagentId } from "../subagent-types";
+import { normalizeToolCalls } from "../normalize";
 import { isRecord } from "../type-guards";
-import type { ArchivedSessionInfo, ManagedProject, ProjectLaunchConfig, SessionContext, SessionInfo, SessionTitleSource } from "../types";
+import type { ArchivedSessionInfo, ManagedProject, ProjectLaunchConfig, SessionContext, SessionInfo, SessionTitleSource, ToolCallContent } from "../types";
 import { invalidateUsageCache, parseSessionUsage, USAGE_PARSER_VERSION } from "../usage-service";
 import type { UsageReadRequest, UsageRecord, UsageRecordsPage, UsageSessionStamps, UsageTranscriptIndex, UsageTranscriptRecords, UsageTranscriptStamp } from "../usage-types";
 import { resolveProject } from "../worktree";
@@ -80,6 +80,8 @@ export type OpResult<T> = { ok: true; value: T } | { ok: false; status: number; 
 export interface SessionReadOptions {
   deferThinking: boolean;
   deferMedia: boolean;
+  /** Cut large tool results / tool-call arguments to a display prefix (`?deferBodies=1`). */
+  deferBodies?: boolean;
   /** Navigation-only shape (`?meta=1`): `context` is null and `info` carries
    *  the branch's model/thinking level and the conversation's activity time. */
   meta?: boolean;
@@ -92,6 +94,19 @@ export interface ContextReadOptions extends SessionReadOptions {
   boundary: boolean;
   /** Paged history read (`?sync=1`). */
   sync: { cursor: SessionHistoryCursor | null; limit: number } | null;
+  /** Only the `show_image` calls and results (the gallery's light read). */
+  shownOnly?: boolean;
+}
+
+/** A tool result's full body (images as media URLs) plus its raw details. */
+export interface ToolBodyResult {
+  content: unknown;
+  details?: unknown;
+}
+
+export interface ToolBodyValue {
+  result?: ToolBodyResult;
+  input?: Record<string, unknown>;
 }
 
 /** `GET /api/sessions/[id]` minus the route's `sessionId` and live `agent`. */
@@ -126,6 +141,9 @@ export interface SessionOps {
   readSession(id: string, options: SessionReadOptions): Promise<OpResult<SessionReadValue>>;
   readContext(id: string, leafId: string | undefined, options: ContextReadOptions): Promise<OpResult<unknown>>;
   readThinking(id: string, entryId: string, block: number): Promise<OpResult<unknown>>;
+  /** Full tool-call input for `entryId` (`toolCallId` selects its block), or the full tool result matching `toolCallId`
+   *  when no entry is named, for rows whose display read was deferred. */
+  readToolBody(id: string, entryId?: string, toolCallId?: string): Promise<OpResult<ToolBodyValue>>;
   readSessionState(id: string): Promise<OpResult<unknown>>;
   readSubagentHistory(id: string): Promise<OpResult<unknown>>;
   readSubagentTranscript(id: string, subagentId: string, mode: "page" | "completion", cursor: number): Promise<OpResult<unknown>>;
@@ -171,6 +189,8 @@ const execFileAsync = promisify(execFile);
 const ok = <T>(value: T): OpResult<T> => ({ ok: true, value });
 const fail = (status: number, code: string, error: string): OpResult<never> => ({ ok: false, status, code, error });
 const sessionNotFound = () => fail(404, "session_not_found", "Session not found");
+/** Bound on the diff/patch details a deferred tool result may return (the client's body cache is 16 MB too). */
+const MAX_TOOL_BODY_DETAILS_BYTES = 16 * 1024 * 1024;
 const sessionTooLarge = () => fail(413, "session_file_too_large", "Session file is too large to open in omp-web");
 
 /** This daemon process, as restore claims see it. Fresh per process, never stored: the token sets below die with the process,
@@ -236,7 +256,7 @@ function firstUserMessageText(messages: ReadonlyArray<{ role?: string; content?:
  * without recursive traversal. Contracted entry IDs are attached to the next
  * visible node so the UI can still recognize an active leaf inside the chain.
  */
-function projectTreeForResponse<T extends { entry: { id: string }; children: T[]; compressedEntryIds?: string[] }>(
+export function projectTreeForResponse<T extends { entry: { id: string }; children: T[]; compressedEntryIds?: string[] }>(
   nodes: T[]
 ): T[] {
   const keep = new Set<T>();
@@ -417,24 +437,21 @@ export const sessionOps: SessionOps = {
   },
   listSessionIdsForRestore: async () => listSessionIdsForRestore(),
 
-  async readSession(id, { deferThinking, deferMedia: deferToolResultImages, meta }) {
+  async readSession(id, { deferThinking, deferMedia: deferToolResultImages, deferBodies: deferToolBodies = false, meta }) {
     const filePath = await resolveSessionPath(id);
     if (!filePath) return sessionNotFound();
     try {
-      // Single unified read path: the cached parse serves unchanged files from
-      // memory (a stat per request), and blob resolution happens on a per-entry
-      // deep copy so shared cached objects are never mutated.
       const header = readSessionHeader(filePath);
       if (header === null) return unreadableSession(filePath);
-      const displayEntries = await getSessionEntriesForDisplayAsync(filePath, { skipToolResultImages: deferToolResultImages });
-      const leafId = getLeafEntryId(displayEntries);
-      const tree = projectTreeForResponse(buildSessionTree(displayEntries));
+      // The history index serves the leaf, the tree and the context from compact
+      // entries and byte-range row reads: an unchanged file is a stat, and a write
+      // costs the index its new suffix, never a second parse of the whole file.
+      const { leafId, tree: roots, context, summary } = await readSessionIndexed(filePath, { deferThinking, deferToolResultImages, deferToolBodies, meta: !!meta });
+      const tree = projectTreeForResponse(roots);
       // ?meta=1 is the navigation shape: the tree and leaf the native client
       // reads from this route, without the second transcript copy. The context
       // stays on /api/sessions/[id]/context, which defers media/thinking and
       // answers 304. Without the parameter the historical shape is unchanged.
-      const context = meta ? null : buildSessionContext(displayEntries, leafId, { deferThinking, deferToolResultImages });
-      const summary = meta ? buildSessionContextSummary(displayEntries, leafId, { deferThinking, deferToolResultImages }) : null;
       // Same scan the session list uses (memoized on size+mtime), so the
       // detail's activity time cannot diverge from the sidebar's.
       const lastMessageAt = meta ? scanSessionInfoCached(filePath)?.lastMessageAt?.toISOString() : undefined;
@@ -471,7 +488,7 @@ export const sessionOps: SessionOps = {
     }
   },
 
-  async readContext(id, leafId, { deferThinking, deferMedia: deferToolResultImages, includePreCompaction, boundary, sync }) {
+  async readContext(id, leafId, { deferThinking, deferMedia: deferToolResultImages, deferBodies: deferToolBodies = false, includePreCompaction, boundary, sync, shownOnly = false }) {
     const filePath = await resolveSessionPath(id);
     if (!filePath) return sessionNotFound();
     try {
@@ -482,6 +499,7 @@ export const sessionOps: SessionOps = {
         return ok(getSessionHistoryPage(filePath, sync.cursor, sync.limit, leafId, {
           deferThinking,
           deferToolResultImages,
+          deferToolBodies,
           includePreCompaction,
         }));
       }
@@ -490,7 +508,9 @@ export const sessionOps: SessionOps = {
       const context = buildSessionContext(entries, leafId, {
         deferThinking,
         deferToolResultImages,
+        deferToolBodies,
         includePreCompaction,
+        shownOnly,
       });
       return ok({ context });
     } catch (error) {
@@ -504,8 +524,8 @@ export const sessionOps: SessionOps = {
   async readThinking(id, entryId, blockIndex) {
     const filePath = await resolveSessionPath(id);
     if (!filePath) return sessionNotFound();
-    // Lenient JSONL parsing keeps omp's malformed-line tolerance.
-    const entry = getSessionEntries(filePath).find((candidate) => candidate.id === entryId);
+    // One row through the history index; the whole-file parse, lenient as ever, is only its fallback.
+    const entry = getSessionEntryBody(filePath, entryId);
     if (!entry || entry.type !== "message" || !isRecord(entry.message) || entry.message.role !== "assistant") {
       return fail(404, "assistant_message_not_found", "Assistant message not found");
     }
@@ -514,6 +534,60 @@ export const sessionOps: SessionOps = {
       return fail(404, "thinking_block_not_found", "Thinking block not found");
     }
     return ok({ thinking: block.thinking });
+  },
+
+  async readToolBody(id, entryId, toolCallId) {
+    if (!(typeof entryId === "string" && entryId.length > 0) && !(typeof toolCallId === "string" && toolCallId.length > 0)) {
+      return fail(400, "invalid_request", "entryId or toolCallId is required");
+    }
+    const filePath = await resolveSessionPath(id);
+    if (!filePath) return sessionNotFound();
+    try {
+      if (typeof entryId === "string" && entryId.length > 0) {
+        const entry = getSessionEntryBody(filePath, entryId);
+        if (entry?.type === "message" && isRecord(entry.message)) {
+          const message = normalizeToolCalls(entry.message);
+          if (message.role === "assistant" && Array.isArray(message.content)) {
+            const blocks = message.content.filter((block): block is ToolCallContent => block.type === "toolCall");
+            const block = typeof toolCallId === "string" && toolCallId.length > 0
+              ? blocks.find((candidate) => candidate.toolCallId === toolCallId)
+              : blocks.length === 1 ? blocks[0] : undefined;
+            if (block && isRecord(block.input)) return ok({ input: block.input });
+          }
+        }
+        return fail(404, "tool_body_not_found", "Tool body not found");
+      }
+      if (typeof toolCallId !== "string" || toolCallId.length === 0) {
+        return fail(400, "invalid_request", "entryId or toolCallId is required");
+      }
+      const entry = getSessionToolResultBody(filePath, toolCallId);
+      if (entry?.type === "message" && isRecord(entry.message) && entry.message.role === "toolResult") {
+        const message = entry.message;
+        let details: Record<string, unknown> | undefined;
+        if (isRecord(message.details)) {
+          const kept: Record<string, unknown> = {};
+          if (typeof message.details.diff === "string") kept.diff = message.details.diff;
+          if (typeof message.details.patch === "string") kept.patch = message.details.patch;
+          if (Object.keys(kept).length > 0) {
+            const bytes = Buffer.byteLength(JSON.stringify(kept));
+            if (bytes > MAX_TOOL_BODY_DETAILS_BYTES) {
+              return fail(413, "tool_result_too_large", "Tool result details are too large");
+            }
+            details = kept;
+          }
+        }
+        return ok({
+          result: {
+            content: toolResultContentAsUrls(message.content),
+            ...(details !== undefined ? { details } : {}),
+          },
+        });
+      }
+      return fail(404, "tool_body_not_found", "Tool body not found");
+    } catch (error) {
+      if (error instanceof SessionFileTooLargeError) return sessionTooLarge();
+      throw error;
+    }
   },
 
   async readSessionState(id) {

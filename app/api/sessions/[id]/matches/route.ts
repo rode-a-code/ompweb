@@ -28,6 +28,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const result = await resolved.host.sessionOps.readContext(id, undefined, {
       deferThinking: true,
       deferMedia: true,
+      deferBodies: true,
       includePreCompaction: false,
       boundary: false,
       sync: null,

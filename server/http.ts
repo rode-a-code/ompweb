@@ -25,7 +25,7 @@ export const INDEX_CACHE = "private, no-cache, max-age=0, must-revalidate";
 const COMPRESSIBLE = /^(text\/(?!event-stream)|application\/(json|javascript|manifest\+json|xml)|image\/svg\+xml)/;
 
 /** The reads behind opening a session: the transcript, its context and the run state. */
-const SESSION_READ = /^\/api\/sessions\/(?!(?:search|archive|import)$)[^/]+(?:\/(?:context|state))?$/;
+const SESSION_READ = /^\/api\/sessions\/(?!(?:search|archive|import)$)[^/]+(?:\/(?:context|state))?$|^\/api\/sessions\/[^/]+\/(?:entries\/[^/]+\/tool-body|tool-results\/[^/]+)$/;
 
 /** The agent state read (GET only): the periodic state polls carry the run state and prompt. */
 const AGENT_STATE_READ = /^\/api\/agent\/(?!new$)[^/]+$/;

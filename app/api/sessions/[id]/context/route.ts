@@ -35,10 +35,15 @@ export async function GET(
   const leafId = url.searchParams.get("leafId") ?? undefined;
   const deferThinking = url.searchParams.has("deferThinking");
   const deferToolResultImages = url.searchParams.has("deferMedia");
+  const deferToolBodies = url.searchParams.has("deferBodies");
+  const shownOnly = url.searchParams.has("shown");
   // Read-only transcript mode: include entries omitted from the active agent context.
   const includePreCompaction = url.searchParams.has("includePreCompaction");
   const sync = url.searchParams.get("sync");
   const boundary = url.searchParams.get("boundary");
+  if (shownOnly && (sync !== null || boundary !== null)) {
+    return Response.json({ error: "Shown mode requires the full context read", code: "invalid_shown_options" }, { status: 400 });
+  }
   if (boundary !== null) {
     if (boundary !== "1" || url.searchParams.getAll("boundary").length !== 1) {
       return Response.json({ error: "Invalid boundary mode", code: "invalid_boundary" }, { status: 400 });
@@ -73,9 +78,11 @@ export async function GET(
     const result = "response" in resolved ? resolved : await timing.timeAsync("host-read", () => resolved.host.sessionOps.readContext(id, leafId, {
       deferThinking,
       deferMedia: deferToolResultImages,
+      deferBodies: deferToolBodies,
       includePreCompaction,
       boundary: boundary === "1",
       sync: sync === "1" ? { cursor, limit } : null,
+      shownOnly,
     }));
     if ("response" in result || !result.ok) {
       // OMP may not create the file until the first assistant message is

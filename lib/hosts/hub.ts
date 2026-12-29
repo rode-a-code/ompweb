@@ -1181,6 +1181,14 @@ function validResult(op: keyof SessionOps, result: unknown, args: unknown[]): bo
     }
     case "archiveSession":
       return isRecord(value) && typeof value.archivedPath === "string";
+    case "readToolBody": {
+      if (!isRecord(value)) return false;
+      if (value.result !== undefined) {
+        if (!isRecord(value.result) || !Array.isArray(value.result.content) && typeof value.result.content !== "string") return false;
+      }
+      if (value.input !== undefined && !isRecord(value.input)) return false;
+      return value.result !== undefined || value.input !== undefined;
+    }
     // The route reads `projects` and iterates `newRoots`.
     case "updateProject":
       return isRecord(value) && Array.isArray(value.projects) && value.projects.every((project) => projectEntry(project) !== null)

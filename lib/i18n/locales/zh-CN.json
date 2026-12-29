@@ -1101,6 +1101,8 @@
   "messageView.hideDetails": "隐藏详情",
   "messageView.invalidThinkingResponse": "无效的思考响应",
   "messageView.loadingFullOutput": "加载中…",
+  "messageView.loadingBody": "正在加载工具输出...",
+  "messageView.bodyLoadFailed": "无法加载完整工具输出",
   "messageView.loadingThinking": "正在加载思考内容...",
   "messageView.modifiedFiles": "已修改的文件",
   "messageView.newSession": "新会话",

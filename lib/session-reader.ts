@@ -1,10 +1,13 @@
 import { closeSync, existsSync, fstatSync, openSync, readSync, statSync, type Stats } from "fs";
+import { createHash } from "crypto";
 import { normalize as normalizePath } from "path";
 import { getAgentDir } from "./omp/paths";
 import { parseMessageOrigin, type MessageOrigin } from "./message-origin";
 import { isClientMessageId } from "./client-message-ids";
 import {
+  buildSessionTree,
   containsBlobRef,
+  CURRENT_SESSION_VERSION,
   getLeafEntryId,
   invalidateAllSessionScanCaches,
   invalidateSessionFileListCache,
@@ -17,14 +20,20 @@ import {
   type OmpSessionInfo,
   type ResolveBlobOptions,
 } from "./omp/session-files";
-import type {
-  AgentMessage,
-  CompactionEntry,
-  CustomMessage,
-  SessionContext,
-  SessionEntry,
-  SessionHeader,
-  SessionInfo,
+import {
+  TOOL_ARG_DEFER_CHARS,
+  TOOL_BODY_DEFER_PREFIX_CHARS,
+  TOOL_RESULT_DEFER_CHARS,
+  type AgentMessage,
+  type CompactionEntry,
+  type CustomMessage,
+  type SessionContext,
+  type SessionEntry,
+  type SessionHeader,
+  type SessionInfo,
+  type SessionTreeNode,
+  type ToolCallContent,
+  type ToolResultMessage,
 } from "./types";
 import { normalizeToolCalls } from "./normalize";
 import { isRecord } from "./type-guards";
@@ -244,12 +253,11 @@ export function invalidateSessionCaches(filePath?: string): void {
  * unrelated sessions keep their parsed-entry cache — a single busy session no
  * longer forces every other open session to re-parse multi-MB transcripts.
  * The key is normalized with sessionPathKey so Windows case/spacing variants
- * still hit the same entry. */
+ * still hit the same entry. The history index stays: every read proves the file only grew (inode, size, times and a
+ * tail hash) and indexes the file whole again at any doubt, so dropping it here would only cost the next read a full
+ * parse after every append. The full flush (invalidateSessionListCache) clears it with everything else. */
 export function invalidateSessionEntriesCache(filePath: string): void {
   globalThis.__ompSessionEntriesCache?.delete(sessionPathKey(filePath));
-  for (const [key, index] of globalThis.__ompSessionHistoryIndexes ?? []) {
-    if (index.pathKey === sessionPathKey(filePath)) globalThis.__ompSessionHistoryIndexes?.delete(key);
-  }
   invalidateSessionScanCache(filePath);
 }
 
@@ -363,6 +371,8 @@ export function readSessionHeader(filePath: string): SessionHeader | null {
 interface SessionEntriesCacheEntry {
   size: number;
   mtimeMs: number;
+  /** What the parse is charged against the cache budget: see sessionEntriesCharge. */
+  charge: number;
   entries: SessionEntry[];
 }
 
@@ -371,9 +381,18 @@ declare global {
 }
 
 const MAX_SESSION_ENTRIES_CACHE_ENTRIES = 32;
-/** Byte cap on CACHED FILE SIZES (parsed JS expands several-fold). Without it,
- *  32 cached near-1GiB transcripts could pin tens of GB of heap. */
+/** Total charged heap the cached parses may hold, and the most one file may be charged to be cached at all: a larger
+ * one is parsed per request rather than pinning the whole budget and starving every other session's parse. */
 const MAX_SESSION_ENTRIES_CACHE_BYTES = 256 * 1024 * 1024;
+/** Object overhead of one parsed entry on top of its file bytes (measured: a file of 120 000 tiny entries parsed to
+ * 1.44x its size, one of 18 000 large entries to 1.02x). */
+const SESSION_ENTRY_HEAP_BYTES = 128;
+
+/** The heap a file's parsed entries hold, as far as can be told without measuring: its bytes (large entries parse to
+ * about their own size) plus the per-entry objects small ones mostly consist of. */
+function sessionEntriesCharge(size: number, entries: SessionEntry[]): number {
+  return size + entries.length * SESSION_ENTRY_HEAP_BYTES;
+}
 
 function getSessionEntriesCache(): Map<string, SessionEntriesCacheEntry> {
   if (!globalThis.__ompSessionEntriesCache) globalThis.__ompSessionEntriesCache = new Map();
@@ -399,31 +418,27 @@ function loadSessionEntriesCached(filePath: string): SessionEntry[] {
     cache.set(key, cached);
     return cached.entries;
   }
+  // Past the load ceiling the loader answers an empty parse: never cache that
+  // under the giant's size, and drop the entry cached while it was smaller.
+  if (size > MAX_SESSION_LOAD_BYTES) {
+    cache.delete(key);
+    return loadSessionFile(filePath).entries;
+  }
   const entries = loadSessionFile(filePath).entries;
-  // A single file larger than the WHOLE cache budget would pin the entire
-  // budget for itself (the old `cache.size > 1` guard never evicted it) and
-  // starve every other session's cached parse. Skip the cache for such
-  // giants: they re-parse per request, which is bounded work (the read is
-  // chunked; parse is O(entries)) and far cheaper than evicting all peers.
-  // The per-request parse cost is the accepted trade-off for staying within
-  // the memory budget — the alternative (caching) makes concurrent large
-  // sessions OOM the server.
-  if (size > MAX_SESSION_ENTRIES_CACHE_BYTES) {
-    // The file outgrew the budget: any cached entry for this path is stale
-    // (keyed on the OLD smaller size) and would keep burning eviction budget
-    // until LRU got to it — drop it now.
+  const charge = sessionEntriesCharge(size, entries);
+  if (charge > MAX_SESSION_ENTRIES_CACHE_BYTES) {
+    // Alone over the budget (see the constant): drop what was cached while the file was smaller, keep nothing.
     cache.delete(key);
     return entries;
   }
-  cache.set(key, { size, mtimeMs, entries });
-  // Two bounds: entry count and total cached file bytes (parsed JS expands
-  // several-fold). Total-bytes eviction keeps the cache within budget.
+  cache.set(key, { size, mtimeMs, charge, entries });
+  // Two bounds: files and charged heap. The least recently read file goes first.
   let totalBytes = 0;
-  for (const entry of cache.values()) totalBytes += entry.size;
+  for (const entry of cache.values()) totalBytes += entry.charge;
   while (cache.size > 1 && (cache.size > MAX_SESSION_ENTRIES_CACHE_ENTRIES || totalBytes > MAX_SESSION_ENTRIES_CACHE_BYTES)) {
     const oldestKey = cache.keys().next().value;
     if (oldestKey === undefined) break;
-    totalBytes -= cache.get(oldestKey)?.size ?? 0;
+    totalBytes -= cache.get(oldestKey)?.charge ?? 0;
     cache.delete(oldestKey);
   }
   return entries;
@@ -609,10 +624,51 @@ interface HistoryEntryRange {
   origin?: MessageOrigin;
 }
 
+/** One entry's line in its file: the bytes before its LF, a CR included. */
+interface HistoryByteRange {
+  offset: number;
+  length: number;
+}
+
+/**
+ * One transcript's entries without bodies (`historyEntryMetadata`), shared by every view of the file below. `entries`
+ * covers the file through `fed`: a last line that parsed before its LF arrived is indexed too (`dangling`) and read
+ * again once the LF lands. A file that only grew is indexed from `indexedBytes` on once the tail hash proves the bytes
+ * before it untouched; anything else, and any doubt, indexes the file whole.
+ */
+interface HistoryFileEntries {
+  pathKey: string;
+  /** The file version these entries describe. */
+  version: string;
+  dev: number;
+  ino: number;
+  /** The header is missing or older than the current format: migration invents ids, so the file is always read whole. */
+  whole: boolean;
+  entries: SessionEntry[];
+  /** Each entry's line, keyed by the entry object. */
+  ranges: WeakMap<SessionEntry, HistoryByteRange>;
+  /** The entries by id (the last of a repeated id, as a fresh walk makes it), so a rebuilt view need not walk them all. */
+  byId: Map<string, SessionEntry>;
+  /** Bytes through the last LF: everything before it is final. */
+  indexedBytes: number;
+  /** `indexedBytes`, plus a last line that parsed without its LF; its entry is the last of `entries`. */
+  fed: number;
+  /** sha1 of that line's bytes; null without one. */
+  dangling: string | null;
+  /** sha1 of the last `HISTORY_TAIL_BYTES` before `indexedBytes`. */
+  tailHash: string;
+  /** Memory charge of the entries. */
+  bytes: number;
+}
+
 interface SessionHistoryIndex {
   pathKey: string;
   version: string;
+  /** This view's own charge (rows, ids, metadata); `file` is charged once, through whichever view holds it. */
   bytes: number;
+  file: HistoryFileEntries;
+  /** The selected entries themselves, parallel to `rows`. */
+  selected: SessionEntry[];
   rows: HistoryEntryRange[];
   entryIds: string[];
   positions: Map<string, number>;
@@ -626,18 +682,42 @@ declare global {
   var __ompSessionHistoryIndexes: Map<string, SessionHistoryIndex> | undefined;
 }
 
-// Independent of the 256 MiB RAW parse cache: only offsets, IDs and selected
-// branch metadata live here, never transcript bodies or compaction summaries.
-// Charge UTF-16 strings plus per-row/map overhead; both LRU bounds apply.
-const MAX_HISTORY_INDEX_BYTES = 32 * 1024 * 1024;
+// Independent of the raw parse cache: ids, links, roles, labels and todo phases live here, never message bodies or
+// compaction summaries. Each entry, row and map slot is charged by measured size; both LRU bounds apply.
+const MAX_HISTORY_INDEX_BYTES = 64 * 1024 * 1024;
 const MAX_HISTORY_INDEXES = 32;
+/** Bytes before `indexedBytes` whose hash tells an append from an in-place rewrite. */
+const HISTORY_TAIL_BYTES = 32 * 1024;
+const HISTORY_SUFFIX_CHUNK_BYTES = 1024 * 1024;
+/** Heap of one entry's own objects (the entry, its range, its WeakMap, by-id and array slots); its strings are charged by length. */
+const HISTORY_ENTRY_BYTES = 200;
+/** Heap of one row of a view (its object, id reference and map slot). */
+const HISTORY_ROW_BYTES = 192;
 
 function historyFileVersion(stat: Stats): string {
   return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
 }
 
+function hashHistoryBytes(bytes: Uint8Array): string {
+  return createHash("sha1").update(bytes).digest("hex");
+}
+
+/** The `length` bytes at `position`; fewer only where the file ends first. */
+function readHistoryBytes(fd: number, position: number, length: number): Buffer {
+  const buffer = Buffer.allocUnsafe(length);
+  let read = 0;
+  while (read < length) {
+    const count = readSync(fd, buffer, read, length - read, position + read);
+    if (count === 0) break;
+    read += count;
+  }
+  return read === length ? buffer : buffer.subarray(0, read);
+}
+
 /** The shared loader still owns title slots, lenient parsing and migrations.
- * Discard bodies before retaining each entry; keep only selection inputs. */
+ * Discard bodies before retaining each entry; keep only selection inputs
+ * (the tree's labels, the tool-result lookup and what selectSessionContext
+ * reads). Never a message body: a view seeks those by `range` on demand. */
 function historyEntryMetadata(entry: SessionEntry): SessionEntry {
   const compact: Record<string, unknown> = {
     type: entry.type, id: entry.id, parentId: entry.parentId, timestamp: entry.timestamp,
@@ -650,11 +730,15 @@ function historyEntryMetadata(entry: SessionEntry): SessionEntry {
     const message = entry.message;
     compact.message = {
       role: message.role, provider: message.provider, model: message.model,
+      ...(message.role === "toolResult" && typeof message.toolCallId === "string" ? { toolCallId: message.toolCallId } : {}),
       ...(message.role === "toolResult" && message.toolName === "todo" ? {
         toolName: message.toolName, isError: message.isError,
         details: isRecord(message.details) ? { phases: message.details.phases } : undefined,
       } : {}),
     };
+  } else if (entry.type === "label") {
+    compact.targetId = entry.targetId;
+    compact.label = entry.label;
   } else if (entry.type === "mode_change") {
     compact.mode = entry.mode;
     compact.data = isRecord(entry.data) ? { goal: entry.data.goal } : undefined;
@@ -689,46 +773,220 @@ function historyEntryMetadata(entry: SessionEntry): SessionEntry {
   return compact as unknown as SessionEntry;
 }
 
-function buildHistoryIndex(
-  filePath: string, version: string, leafId?: string, includePreCompaction?: boolean,
-): SessionHistoryIndex {
-  const ranges = new WeakMap<SessionEntry, { offset: number; length: number }>();
+/** Copy an entry's strings off the parser's source: V8 carves JSON string values out of their line as slices, so an
+ * id or timestamp left as parsed would pin its whole multi-megabyte line. Returns the copies and their length. */
+function detachHistoryEntries(entries: SessionEntry[]): { entries: SessionEntry[]; chars: number } {
+  const serialized = JSON.stringify(entries);
+  return { entries: JSON.parse(serialized) as SessionEntry[], chars: serialized.length };
+}
+
+function historyEntriesCharge(count: number, chars: number): number {
+  return count * HISTORY_ENTRY_BYTES + chars * 2;
+}
+
+/** Index the whole file: cold, or after any change that is not a proven append. The loader still owns title slots,
+ * lenient parsing and migrations; the index keeps each entry's selection inputs and where its line is. */
+function buildHistoryFile(filePath: string, version: string, stat: Stats | undefined): HistoryFileEntries {
+  const ranges: HistoryByteRange[] = [];
   const loaded = loadSessionFile(filePath, {
     projectEntry(entry, offset, length) {
-      const compact = historyEntryMetadata(entry);
-      ranges.set(compact, { offset, length });
-      return compact;
+      // A line the loader keeps as it is (valid JSON that is no record) gets no compact form and no range.
+      if (!isRecord(entry)) return entry;
+      ranges.push({ offset, length });
+      return historyEntryMetadata(entry);
     },
   });
   if (loaded.error === "too_large") throw new SessionFileTooLargeError(filePath);
-  const { selected, compactionId, entryClientIds, ...metadata } = selectSessionContext(loaded.entries, leafId, { includePreCompaction });
-  const rows = selected.map((entry): HistoryEntryRange => {
-    const correlation = entryClientIds.get(entry.id);
-    return {
-      id: entry.id,
-      ...ranges.get(entry)!,
-      ...(entry.type === "compaction" ? { firstKeptEntryId: entry.firstKeptEntryId } : {}),
-      ...(correlation ? { clientMessageId: correlation.clientMessageId, origin: correlation.origin } : {}),
-      ...(entry.type === "message" && entry.message.role === "custom" ? { legacyCustom: true } : {}),
-    };
-  });
-  const tipId = getLeafEntryId(loaded.entries);
-  // Detach metadata strings from the parser's JSON source: an ID represented
-  // by a sliced V8 string must not pin a multi-megabyte message body.
-  const serialized = JSON.stringify({
-    rows, compactionId, metadata, tipId,
-    leafId: leafId && loaded.entries.some((entry) => entry.id === leafId) ? leafId : tipId,
-  });
-  const detached = JSON.parse(serialized) as Pick<SessionHistoryIndex, "rows" | "compactionId" | "metadata" | "tipId" | "leafId">;
-  const entryIds = detached.rows.map((row) => row.id);
-  const positions = new Map(entryIds.map((id, position) => [id, position]));
-  const bytes = 256 + serialized.length * 2 + rows.length * 192;
-  return { ...detached, pathKey: sessionPathKey(filePath), version, bytes, entryIds, positions };
+  const size = stat?.size ?? 0;
+  let indexedBytes = 0;
+  let fed = 0;
+  let dangling: string | null = null;
+  let tailHash = hashHistoryBytes(new Uint8Array(0));
+  if (stat) {
+    const fd = openSync(filePath, "r");
+    try {
+      const last = ranges.at(-1);
+      if (last && last.offset + last.length === size) {
+        // The last entry's line has no LF yet: it is the dangling one, read again once the LF lands.
+        indexedBytes = last.offset;
+        fed = size;
+        dangling = hashHistoryBytes(readHistoryBytes(fd, indexedBytes, size - indexedBytes));
+      } else {
+        // Only blank or torn lines follow the last entry, so the last LF is found from its line's end (or from the
+        // end of a file without entries) and nothing after it is indexed.
+        let from = last ? last.offset + last.length : Math.max(0, size - 4096);
+        let lf = -1;
+        for (;;) {
+          lf = readHistoryBytes(fd, from, size - from).lastIndexOf(10);
+          if (lf >= 0 || from === 0) break;
+          from = Math.floor(from / 2);
+        }
+        indexedBytes = lf >= 0 ? from + lf + 1 : 0;
+        fed = indexedBytes;
+      }
+      tailHash = hashHistoryBytes(readHistoryBytes(fd, Math.max(0, indexedBytes - HISTORY_TAIL_BYTES), Math.min(indexedBytes, HISTORY_TAIL_BYTES)));
+    } finally {
+      closeSync(fd);
+    }
+  }
+  if (stat && historyFileVersion(statSync(filePath)) !== version) throw new Error("Session changed while indexing history");
+  const header = stat ? readSessionHeaderSync(filePath) : null;
+  const { entries, chars } = detachHistoryEntries(loaded.entries);
+  // The loader projects exactly the object records, in order: each copy takes its line's range.
+  const byEntry = new WeakMap<SessionEntry, HistoryByteRange>();
+  const byId = new Map<string, SessionEntry>();
+  let projected = 0;
+  for (const entry of entries) {
+    if (isRecord(entry)) byEntry.set(entry, ranges[projected++]);
+    byId.set(entry?.id, entry);
+  }
+  return {
+    pathKey: sessionPathKey(filePath), version, dev: stat?.dev ?? 0, ino: stat?.ino ?? 0,
+    whole: header === null || (header.version ?? 1) < CURRENT_SESSION_VERSION,
+    entries, ranges: byEntry, byId, indexedBytes, fed, dangling, tailHash,
+    bytes: 256 + historyEntriesCharge(entries.length, chars),
+  };
 }
 
-/** Rebuild on any file-version change: growth alone cannot prove that old
- * offsets survived a prefix rewrite. Both readers share the same bounded LRU. */
-function getSessionHistoryIndex(filePath: string, leafId?: string, includePreCompaction = false) {
+/** Index what was appended to `previous` since its version. Null when that is not provably all that changed (another
+ * inode, a shrink, a rewritten tail, a legacy or headerless file, a record the loader would keep as it is) or the file
+ * moved under the read: the caller then indexes the whole file, whose own guard applies. */
+function advanceHistoryFile(previous: HistoryFileEntries, filePath: string, version: string, stat: Stats): HistoryFileEntries | null {
+  if (previous.whole || previous.dev !== stat.dev || previous.ino !== stat.ino || stat.size < previous.fed) return null;
+  const fd = openSync(filePath, "r");
+  try {
+    if (historyFileVersion(fstatSync(fd)) !== version) return null;
+    // The bytes before the offset must be the ones indexed: an in-place rewrite keeps the size and the inode.
+    const tailStart = Math.max(0, previous.indexedBytes - HISTORY_TAIL_BYTES);
+    const tail = readHistoryBytes(fd, tailStart, previous.indexedBytes - tailStart);
+    if (tail.length !== previous.indexedBytes - tailStart || hashHistoryBytes(tail) !== previous.tailHash) return null;
+    let indexedBytes = previous.indexedBytes;
+    if (previous.dangling !== null) {
+      // The line indexed without its LF must still be that line, and the next byte its LF.
+      const line = readHistoryBytes(fd, indexedBytes, previous.fed - indexedBytes);
+      if (line.length !== previous.fed - indexedBytes || hashHistoryBytes(line) !== previous.dangling) return null;
+      if (stat.size === previous.fed) return { ...previous, version };
+      if (readHistoryBytes(fd, previous.fed, 1)[0] !== 10) return null;
+      indexedBytes = previous.fed + 1;
+    } else if (stat.size === previous.indexedBytes) {
+      // Touched, not written.
+      return { ...previous, version };
+    }
+    const added: SessionEntry[] = [];
+    const addedRanges: HistoryByteRange[] = [];
+    let doubtful = false;
+    const indexLine = (bytes: Buffer, offset: number, length: number) => {
+      const line = bytes.toString("utf8").trim();
+      if (!line) return;
+      let record: unknown;
+      try {
+        record = JSON.parse(line);
+      } catch {
+        return; // torn or malformed: skipped, as the loader skips it
+      }
+      // The loader drops the header's records and projects every plain object; anything else is left to a whole-file read.
+      if (!isRecord(record)) {
+        doubtful = true;
+        return;
+      }
+      if (record.type === "session") return;
+      addedRanges.push({ offset, length });
+      added.push(historyEntryMetadata(record as unknown as SessionEntry));
+    };
+    let position = indexedBytes;
+    const carry: Buffer[] = [];
+    let carryBytes = 0;
+    while (position < stat.size) {
+      const chunk = readHistoryBytes(fd, position, Math.min(HISTORY_SUFFIX_CHUNK_BYTES, stat.size - position));
+      if (chunk.length === 0) break; // shorter than stat said: the guard below sends the caller to a whole-file read
+      let start = 0;
+      for (let newline = chunk.indexOf(10); newline >= 0; newline = chunk.indexOf(10, start)) {
+        indexLine(carryBytes > 0 ? Buffer.concat([...carry, chunk.subarray(start, newline)]) : chunk.subarray(start, newline),
+          position + start - carryBytes, newline - start + carryBytes);
+        carry.length = 0;
+        carryBytes = 0;
+        start = newline + 1;
+      }
+      if (start < chunk.length) {
+        carry.push(chunk.subarray(start));
+        carryBytes += chunk.length - start;
+      }
+      position += chunk.length;
+    }
+    if (position < stat.size) return null;
+    indexedBytes = position - carryBytes;
+    let fed = indexedBytes;
+    let dangling: string | null = null;
+    if (carryBytes > 0) {
+      const bytes = carry.length === 1 ? carry[0] : Buffer.concat(carry);
+      const before = added.length;
+      indexLine(bytes, indexedBytes, carryBytes);
+      if (added.length > before) {
+        fed = stat.size;
+        dangling = hashHistoryBytes(bytes);
+      }
+    }
+    if (doubtful || historyFileVersion(fstatSync(fd)) !== version) return null;
+    const tailHash = hashHistoryBytes(readHistoryBytes(fd, Math.max(0, indexedBytes - HISTORY_TAIL_BYTES), Math.min(indexedBytes, HISTORY_TAIL_BYTES)));
+    const detached = detachHistoryEntries(added);
+    detached.entries.forEach((entry, offset) => {
+      previous.ranges.set(entry, addedRanges[offset]);
+      previous.byId.set(entry?.id, entry);
+    });
+    return {
+      ...previous, version, entries: previous.entries.concat(detached.entries), indexedBytes, fed, dangling, tailHash,
+      bytes: previous.bytes + historyEntriesCharge(detached.entries.length, detached.chars),
+    };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** What a row read re-applies to its parsed line: the loader's migrations, and the journal's client-message correlation. */
+function historyRow(
+  entry: SessionEntry, range: HistoryByteRange, correlation?: { clientMessageId: string; origin?: MessageOrigin },
+): HistoryEntryRange {
+  return {
+    id: entry.id, ...range,
+    ...(entry.type === "compaction" ? { firstKeptEntryId: entry.firstKeptEntryId } : {}),
+    ...(correlation ? { clientMessageId: correlation.clientMessageId, origin: correlation.origin } : {}),
+    ...(entry.type === "message" && entry.message.role === "custom" ? { legacyCustom: true } : {}),
+  };
+}
+
+/** One leaf's view of the file's entries: the selection with its rows and branch metadata, no bodies. */
+function buildHistoryView(file: HistoryFileEntries, leafId: string | undefined, includePreCompaction: boolean): SessionHistoryIndex {
+  const { selected, compactionId, entryClientIds, ...metadata } = selectSessionContext(file.entries, leafId, { includePreCompaction, byId: file.byId });
+  const rows = selected.map((entry) => historyRow(entry, file.ranges.get(entry)!, entryClientIds.get(entry.id)));
+  const entryIds = rows.map((row) => row.id);
+  const tipId = getLeafEntryId(file.entries);
+  return {
+    pathKey: file.pathKey, version: file.version, file, bytes: 256 + rows.length * HISTORY_ROW_BYTES,
+    selected, rows, entryIds, positions: new Map(entryIds.map((id, position) => [id, position])), compactionId, metadata,
+    leafId: leafId && file.entries.some((entry) => entry.id === leafId) ? leafId : tipId,
+    tipId,
+  };
+}
+
+/** The charged bytes of every cached view, each file's entries counted once. */
+function historyIndexBytes(cache: Map<string, SessionHistoryIndex>): number {
+  let total = 0;
+  const files = new Set<HistoryFileEntries>();
+  for (const view of cache.values()) {
+    total += view.bytes;
+    if (!files.has(view.file)) {
+      files.add(view.file);
+      total += view.file.bytes;
+    }
+  }
+  return total;
+}
+
+/** One leaf's view at the file's current version, through the bounded LRU every reader shares. A file that only grew
+ * since its entries were indexed advances them by the new suffix; any other change indexes it whole again. */
+function getSessionHistoryIndex(
+  filePath: string, leafId?: string, includePreCompaction = false,
+): { index: SessionHistoryIndex; cache: Map<string, SessionHistoryIndex>; key: string } {
   const cache = globalThis.__ompSessionHistoryIndexes ??= new Map();
   const pathKey = sessionPathKey(filePath);
   const key = JSON.stringify([pathKey, leafId ?? null, includePreCompaction]);
@@ -739,26 +997,27 @@ function getSessionHistoryIndex(filePath: string, leafId?: string, includePreCom
     throw new SessionFileTooLargeError(filePath);
   }
   const version = stat ? historyFileVersion(stat) : "";
-  for (const [cachedKey, cached] of cache) {
-    if (cached.pathKey === pathKey && cached.version !== version) cache.delete(cachedKey);
-  }
-  let index = cache.get(key);
-  if (!index) {
-    index = buildHistoryIndex(filePath, version, leafId, includePreCompaction);
-    if (stat && historyFileVersion(statSync(filePath)) !== version) throw new Error("Session changed while indexing history");
-    // An unusually metadata-heavy file still opens, but cannot evict every
-    // peer or retain more than the entire index budget by itself.
-    if (stat && index.bytes <= MAX_HISTORY_INDEX_BYTES) cache.set(key, index);
-  } else {
+  const cached = cache.get(key);
+  if (cached && cached.version === version) {
     cache.delete(key);
-    cache.set(key, index);
+    cache.set(key, cached);
+    return { index: cached, cache, key };
   }
-  let totalBytes = 0;
-  for (const cached of cache.values()) totalBytes += cached.bytes;
-  while (cache.size > MAX_HISTORY_INDEXES || totalBytes > MAX_HISTORY_INDEX_BYTES) {
-    const oldest = cache.keys().next().value!;
-    totalBytes -= cache.get(oldest)!.bytes;
-    cache.delete(oldest);
+  // Views of this file at another version are stale; its entries stay, since a pure append only extends them.
+  let entries: HistoryFileEntries | undefined;
+  for (const [cachedKey, view] of cache) {
+    if (view.pathKey !== pathKey) continue;
+    entries ??= view.file;
+    if (view.version !== version) cache.delete(cachedKey);
+  }
+  if (entries && entries.version !== version && stat) entries = advanceHistoryFile(entries, filePath, version, stat) ?? undefined;
+  const file = entries ?? buildHistoryFile(filePath, version, stat);
+  const index = buildHistoryView(file, leafId, includePreCompaction);
+  // An unusually metadata-heavy file still opens, but cannot evict every
+  // peer or retain more than the entire index budget by itself.
+  if (stat && index.bytes + file.bytes <= MAX_HISTORY_INDEX_BYTES) cache.set(key, index);
+  while (cache.size > MAX_HISTORY_INDEXES || historyIndexBytes(cache) > MAX_HISTORY_INDEX_BYTES) {
+    cache.delete(cache.keys().next().value!);
   }
   return { index, cache, key };
 }
@@ -777,47 +1036,16 @@ export function getSessionHistoryPage(
   cursor: SessionHistoryCursor | null,
   limit: number,
   leafId?: string,
-  options: { deferThinking?: boolean; deferToolResultImages?: boolean; includePreCompaction?: boolean } = {},
+  options: { deferThinking?: boolean; deferToolResultImages?: boolean; deferToolBodies?: boolean; includePreCompaction?: boolean } = {},
 ): { history: SessionHistoryPage; leafId: string | null; tipId: string | null } {
   const { index, cache, key } = getSessionHistoryIndex(filePath, leafId, !!options.includePreCompaction);
-  const version = index.version;
-
   const { start, end, ...page } = selectHistoryRange(index.entryIds, cursor, limit, index.positions);
-  const rawEntries: SessionEntry[] = [];
-  if (start < end) {
-    const fd = openSync(filePath, "r");
-    try {
-      if (historyFileVersion(fstatSync(fd)) !== version) throw new Error("Session changed before reading history");
-      for (let i = start; i < end; i++) {
-        const row = index.rows[i];
-        const buffer = Buffer.allocUnsafe(row.length);
-        let read = 0;
-        while (read < buffer.length) {
-          const count = readSync(fd, buffer, read, buffer.length - read, row.offset + read);
-          if (count === 0) throw new Error("Session truncated while reading history");
-          read += count;
-        }
-        const entry = JSON.parse(buffer.toString("utf8").trim()) as SessionEntry;
-        // Reuse IDs/compaction links assigned by v1 migration; v2 renamed the
-        // hookMessage role. No migrated body is retained between requests.
-        entry.id = row.id;
-        if (entry.type === "compaction") entry.firstKeptEntryId = row.firstKeptEntryId!;
-        if (entry.type === "message" && row.legacyCustom) {
-          const message = entry.message as unknown as Record<string, unknown>;
-          if (message.role === "hookMessage") message.role = "custom";
-        }
-        if (row.clientMessageId) entry.clientMessageId = row.clientMessageId;
-        rawEntries.push(entry);
-      }
-      if (historyFileVersion(fstatSync(fd)) !== version || historyFileVersion(statSync(filePath)) !== version) {
-        throw new Error("Session changed while reading history");
-      }
-    } catch (error) {
-      cache.delete(key);
-      throw error;
-    } finally {
-      closeSync(fd);
-    }
+  let rawEntries: SessionEntry[] = [];
+  try {
+    rawEntries = readHistoryRanges(filePath, index.version, index.rows.slice(start, end));
+  } catch (error) {
+    cache.delete(key);
+    throw error;
   }
   const entries = toDisplayEntries(rawEntries, { skipToolResultImages: options.deferToolResultImages });
   const history: SessionHistoryPage = {
@@ -831,6 +1059,235 @@ export function getSessionHistoryPage(
     },
   };
   return { history, leafId: index.leafId, tipId: index.tipId };
+}
+
+/** Parse an indexed line as the page reader always has: the loader's migrations are re-applied from the row (v1
+ * assigned ids, v2 renamed hookMessage), so no migrated body is retained between requests. */
+function parseHistoryRow(text: string, row: HistoryEntryRange): SessionEntry {
+  const entry = JSON.parse(text.trim()) as SessionEntry;
+  // Only what the line itself lacks in the loader's result: an id-less or link-less entry stays without the key.
+  if (row.id !== undefined) entry.id = row.id;
+  if (entry.type === "compaction" && row.firstKeptEntryId !== undefined) entry.firstKeptEntryId = row.firstKeptEntryId;
+  if (entry.type === "message" && row.legacyCustom) {
+    const message = entry.message as unknown as Record<string, unknown>;
+    if (message.role === "hookMessage") message.role = "custom";
+  }
+  if (row.clientMessageId) entry.clientMessageId = row.clientMessageId;
+  return entry;
+}
+
+/** Whether a failed read found the file changed (or shrunk) under it, which is worth one more attempt. */
+function isHistoryChange(error: unknown): boolean {
+  return error instanceof Error && /^Session (changed|truncated)/.test(error.message);
+}
+
+/** Rows this close together are read as one range: a synchronous read costs far more than the skipped bytes. */
+const HISTORY_ROW_COALESCE_GAP_BYTES = 64 * 1024;
+/** The most one merged range reads at once, so a whole context never becomes one buffer. */
+const HISTORY_RUN_MAX_BYTES = 16 * 1024 * 1024;
+
+/** Read lines from their byte ranges, applying what their rows say; the entries come back in the rows' order. The
+ * file must be at `version` before and after, or the offsets cannot be trusted. */
+function readHistoryRanges(filePath: string, version: string, rows: readonly HistoryEntryRange[]): SessionEntry[] {
+  const entries: SessionEntry[] = new Array(rows.length);
+  if (rows.length === 0) return entries;
+  const fd = openSync(filePath, "r");
+  try {
+    if (historyFileVersion(fstatSync(fd)) !== version) throw new Error("Session changed before reading history");
+    const order = rows.map((_, position) => position).sort((a, b) => rows[a].offset - rows[b].offset);
+    for (let run = 0; run < order.length;) {
+      const start = rows[order[run]].offset;
+      let stop = start + rows[order[run]].length;
+      let next = run + 1;
+      while (next < order.length && rows[order[next]].offset - stop <= HISTORY_ROW_COALESCE_GAP_BYTES) {
+        const row = rows[order[next]];
+        const rowStop = Math.max(stop, row.offset + row.length);
+        if (rowStop - start > HISTORY_RUN_MAX_BYTES) break;
+        stop = rowStop;
+        next++;
+      }
+      const bytes = readHistoryBytes(fd, start, stop - start);
+      if (bytes.length !== stop - start) throw new Error("Session truncated while reading history");
+      for (let position = run; position < next; position++) {
+        const row = rows[order[position]];
+        entries[order[position]] = parseHistoryRow(bytes.toString("utf8", row.offset - start, row.offset - start + row.length), row);
+      }
+      run = next;
+    }
+    if (historyFileVersion(fstatSync(fd)) !== version || historyFileVersion(statSync(filePath)) !== version) {
+      throw new Error("Session changed while reading history");
+    }
+    return entries;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** The display options every indexed read of a session takes. */
+interface SessionDisplayOptions {
+  deferThinking: boolean;
+  deferToolResultImages: boolean;
+  deferToolBodies?: boolean;
+}
+
+export interface IndexedSessionRead {
+  leafId: string | null;
+  /** The session tree over the index's entries; the nodes the response tree keeps or previews carry their display
+   * entries, the rest their compact ones. */
+  tree: SessionTreeNode[];
+  /** Null for the navigation (`meta`) shape. */
+  context: SessionContext | null;
+  /** The navigation shape's `messageCount`, `firstMessage`, model and thinking levels; null otherwise. */
+  summary: SessionContextSummary | null;
+}
+
+/** The nodes whose bodies the response tree reads (projectTreeForResponse): every node it keeps — a root, or one
+ * whose children are not a single chain — and, under each, the entries down to the first message of every chain it
+ * contracts. */
+function treeEntryNodes(roots: SessionTreeNode[]): SessionTreeNode[] {
+  const nodes = new Set<SessionTreeNode>();
+  // Hand-edited files can link a node under itself; each node is entered once.
+  const entered = new Set<SessionTreeNode>();
+  // A kept node to enter (`preview` undefined), or a chain to follow from `node` once an entry above it yielded a
+  // preview. Explicit, not recursive: a file may nest tens of thousands of branch points.
+  const stack: { node: SessionTreeNode; preview?: boolean }[] = [];
+  const pushChains = (node: SessionTreeNode) => {
+    for (let i = node.children.length - 1; i >= 0; i--) stack.push({ node: node.children[i], preview: false });
+  };
+  for (let i = roots.length - 1; i >= 0; i--) stack.push({ node: roots[i] });
+  for (let frame = stack.pop(); frame !== undefined; frame = stack.pop()) {
+    if (frame.preview === undefined) {
+      if (entered.has(frame.node)) continue;
+      entered.add(frame.node);
+      nodes.add(frame.node);
+      pushChains(frame.node);
+      continue;
+    }
+    let current = frame.node;
+    let preview = frame.preview;
+    while (!entered.has(current)) {
+      entered.add(current);
+      // Once a chain entry yielded a preview, nothing below it is read until the chain's kept node.
+      if (!preview) {
+        nodes.add(current);
+        if (isRecord(current.entry) && current.entry.type === "message" && isRecord(current.entry.message)) preview = true;
+      }
+      if (current.children.length === 1) {
+        current = current.children[0];
+        continue;
+      }
+      nodes.add(current);
+      pushChains(current);
+      break;
+    }
+  }
+  return [...nodes];
+}
+
+/** `readSession` through the history index: the leaf, the tree and the active context come from the compact entries
+ * and byte-range row reads, so a write costs the index its new suffix and never a second parse of the file. The
+ * result is what buildSessionTree, getLeafEntryId, buildSessionContext and buildSessionContextSummary make of the
+ * whole file's display entries. */
+function readSessionFromIndex(filePath: string, options: SessionDisplayOptions & { meta: boolean }): IndexedSessionRead {
+  const { index } = getSessionHistoryIndex(filePath);
+  const display: SessionDisplayOptions = {
+    deferThinking: options.deferThinking, deferToolResultImages: options.deferToolResultImages, deferToolBodies: options.deferToolBodies,
+  };
+  const blobs = { skipToolResultImages: options.deferToolResultImages };
+  let context: SessionContext | null = null;
+  if (!options.meta) {
+    const entries = toDisplayEntries(readHistoryRanges(filePath, index.version, index.rows), blobs);
+    context = {
+      ...index.metadata,
+      entryIds: index.entryIds,
+      messages: entries.map((entry, offset) => entry.type === "compaction"
+        ? compactionUiMessage(entry, entry.id === index.compactionId)
+        : entryToUiMessage(entry, { ...display, origin: index.rows[offset]?.origin })!),
+    };
+  }
+  const tree = buildSessionTree(index.file.entries);
+  const shown = treeEntryNodes(tree).filter((node) => index.file.ranges.has(node.entry));
+  const entries = toDisplayEntries(
+    readHistoryRanges(filePath, index.version, shown.map((node) => historyRow(node.entry, index.file.ranges.get(node.entry)!))), blobs,
+  );
+  shown.forEach((node, position) => { node.entry = entries[position]; });
+  let summary: SessionContextSummary | null = null;
+  if (options.meta) {
+    const first = index.selected.findIndex((entry: SessionEntry) => entry.type === "branch_summary"
+      ? Boolean(entry.summary)
+      : entry.type === "message" && isRecord(entry.message) && entry.message.role === "user");
+    const firstMessage = first < 0 ? "(no messages)" : buildSessionContextSummary(
+      toDisplayEntries(readHistoryRanges(filePath, index.version, [historyRow(index.selected[first], index.file.ranges.get(index.selected[first])!)]), blobs),
+      index.selected[first].id, display,
+    ).firstMessage;
+    summary = {
+      messageCount: index.rows.length, firstMessage, model: index.metadata.model,
+      ...thinkingMetadata(index.metadata.observedThinkingLevel, index.metadata.configuredThinkingLevel),
+    };
+  }
+  return { leafId: index.leafId, tree, context, summary };
+}
+
+/** The whole-file path, the fallback: the shared parse cache, blob resolution on copies, and every conversion over all entries. */
+async function readSessionWhole(filePath: string, options: SessionDisplayOptions & { meta: boolean }): Promise<IndexedSessionRead> {
+  const displayEntries = await getSessionEntriesForDisplayAsync(filePath, { skipToolResultImages: options.deferToolResultImages });
+  const leafId = getLeafEntryId(displayEntries);
+  return {
+    leafId,
+    tree: buildSessionTree(displayEntries),
+    context: options.meta ? null : buildSessionContext(displayEntries, leafId, options),
+    summary: options.meta ? buildSessionContextSummary(displayEntries, leafId, options) : null,
+  };
+}
+
+/** `readSession` (tree, leaf, active context or navigation summary) from the history index. A file that keeps changing
+ * under the reads ends on the whole-file path, whose parse is lenient and never refuses. */
+export async function readSessionIndexed(
+  filePath: string, options: SessionDisplayOptions & { meta: boolean },
+): Promise<IndexedSessionRead> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return readSessionFromIndex(filePath, options);
+    } catch (error) {
+      if (!isHistoryChange(error)) throw error;
+    }
+  }
+  return readSessionWhole(filePath, options);
+}
+
+/** One entry's body by id (the first with it), read from its byte range through the history index: never a whole-file
+ * parse, with the migrations the page rows re-apply. Blob refs stay unresolved, as in getSessionEntries; null when no
+ * entry has the id. */
+export function getSessionEntryBody(filePath: string, entryId: string): SessionEntry | null {
+  return findSessionEntryBody(filePath, (entry) => entry.id === entryId);
+}
+
+/** The last toolResult message with this `toolCallId` (the UI's last-wins map); otherwise as getSessionEntryBody. */
+export function getSessionToolResultBody(filePath: string, toolCallId: string): SessionEntry | null {
+  return findSessionEntryBody(filePath, (entry) => entry.type === "message" && isRecord(entry.message)
+    && entry.message.role === "toolResult" && entry.message.toolCallId === toolCallId, true);
+}
+
+function findSessionEntryBody(filePath: string, matches: (entry: SessionEntry) => boolean, last = false): SessionEntry | null {
+  const findIn = (entries: readonly SessionEntry[]): SessionEntry | null => {
+    if (!last) return entries.find(matches) ?? null;
+    for (let i = entries.length - 1; i >= 0; i--) if (matches(entries[i])) return entries[i];
+    return null;
+  };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const { index } = getSessionHistoryIndex(filePath);
+      const entry = findIn(index.file.entries);
+      const range = entry && typeof entry === "object" ? index.file.ranges.get(entry) : undefined;
+      if (!entry || !range) return null;
+      return readHistoryRanges(filePath, index.version, [historyRow(entry, range)])[0];
+    } catch (error) {
+      // A file past the load ceiling has no index; the lenient parse below answers an empty list, as it always did.
+      if (!isHistoryChange(error) && !(error instanceof SessionFileTooLargeError)) throw error;
+    }
+  }
+  // Still moving, or too large to index: the whole-file parse is lenient.
+  return findIn(getSessionEntries(filePath));
 }
 
 function parseTodoPhases(value: unknown): TodoPhase[] | null {
@@ -855,9 +1312,9 @@ function parseTodoPhases(value: unknown): TodoPhase[] | null {
 }
 
 /** Latest valid todo snapshot on the selected branch, without exposing tool metadata to the client. */
-export function getTodoPhasesFromEntries(entries: SessionEntry[], leafId?: string | null): TodoPhase[] {
+export function getTodoPhasesFromEntries(entries: SessionEntry[], leafId?: string | null, byId?: Map<string, SessionEntry>): TodoPhase[] {
   if (leafId === null || entries.length === 0) return [];
-  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  byId ??= new Map(entries.map((entry) => [entry.id, entry]));
   const resolvedLeafId = leafId ? leafId : getLeafEntryId(entries, byId);
   let entry = resolvedLeafId ? byId.get(resolvedLeafId) : undefined;
   const path: SessionEntry[] = [];
@@ -909,13 +1366,14 @@ const SUPERSEDED_COMPACTION_SUMMARY = "[Superseded compaction summary elided aft
 export function buildSessionContext(
   entries: SessionEntry[],
   leafId?: string | null,
-  options: { deferThinking?: boolean; deferToolResultImages?: boolean; includePreCompaction?: boolean } = {},
+  options: { deferThinking?: boolean; deferToolResultImages?: boolean; deferToolBodies?: boolean; includePreCompaction?: boolean; shownOnly?: boolean } = {},
 ): SessionContext {
   const { selected, compactionId, entryClientIds, ...metadata } = selectSessionContext(entries, leafId, options);
+  const visible = options.shownOnly ? filterShownImageEntries(selected) : selected;
   return {
     ...metadata,
-    entryIds: selected.map((entry) => entry.id),
-    messages: selected.map((entry) => {
+    entryIds: visible.map((entry) => entry.id),
+    messages: visible.map((entry) => {
       if (entry.type === "compaction") return compactionUiMessage(entry, entry.id === compactionId);
       const correlation = entryClientIds.get(entry.id);
       const message = entryToUiMessage(
@@ -937,6 +1395,16 @@ function textBlockText(content: readonly unknown[]): string {
   return "";
 }
 
+/** What the navigation (`?meta=1`) shape of a session read says about its active context. */
+export interface SessionContextSummary {
+  messageCount: number;
+  firstMessage: string;
+  model: SessionContext["model"];
+  thinkingLevel: string;
+  observedThinkingLevel?: string;
+  configuredThinkingLevel?: string;
+}
+
 /**
  * The two `info` fields derived from the active context — `messageCount` and
  * `firstMessage` — without converting a whole transcript into UI messages,
@@ -948,8 +1416,8 @@ function textBlockText(content: readonly unknown[]): string {
 export function buildSessionContextSummary(
   entries: SessionEntry[],
   leafId?: string | null,
-  options: { deferThinking?: boolean; deferToolResultImages?: boolean; includePreCompaction?: boolean } = {},
-) {
+  options: { deferThinking?: boolean; deferToolResultImages?: boolean; deferToolBodies?: boolean; includePreCompaction?: boolean } = {},
+): SessionContextSummary {
   const { selected, model, observedThinkingLevel, configuredThinkingLevel } = selectSessionContext(entries, leafId, options);
   let firstMessage = "(no messages)";
   for (const entry of selected) {
@@ -980,11 +1448,11 @@ function thinkingMetadata(observedThinkingLevel?: string, configuredThinkingLeve
 function selectSessionContext(
   entries: SessionEntry[],
   leafId?: string | null,
-  options: { includePreCompaction?: boolean } = {},
+  options: { includePreCompaction?: boolean; byId?: Map<string, SessionEntry> } = {},
 ) {
   const empty = { selected: [] as SessionEntry[], compactionId: null as string | null, ...thinkingMetadata(), model: null as SessionContext["model"], todoPhases: [] as TodoPhase[], entryClientIds: new Map<string, { clientMessageId: string; origin?: MessageOrigin }>() };
-  const byId = new Map<string, SessionEntry>();
-  for (const e of entries) byId.set(e.id, e);
+  const byId = options.byId ?? new Map<string, SessionEntry>();
+  if (!options.byId) for (const e of entries) byId.set(e.id, e);
   if (leafId === null) return empty;
   const resolvedLeafId = (leafId !== undefined && byId.has(leafId) ? leafId : undefined) ?? getLeafEntryId(entries, byId);
   const leaf = resolvedLeafId ? byId.get(resolvedLeafId) : undefined;
@@ -1112,7 +1580,7 @@ function selectSessionContext(
   const goal = goalFromPath(path);
   return {
     selected, compactionId: compaction?.id ?? null, ...thinkingMetadata(observedThinkingLevel, configuredThinkingLevel),
-    model, todoPhases: getTodoPhasesFromEntries(entries, leafId),
+    model, todoPhases: getTodoPhasesFromEntries(entries, leafId, byId),
     ...(goal ? { goal } : {}),
     ...(persistedClientMessageIds.size ? { persistedClientMessageIds: [...persistedClientMessageIds] } : {}),
     entryClientIds,
@@ -1336,6 +1804,129 @@ const UNUSED_ASSISTANT_MESSAGE_FIELDS = [
 // Signature fields nested inside assistant content blocks (thinking/text).
 const UNUSED_ASSISTANT_BLOCK_FIELDS = ["thinkingSignature", "textSignature"] as const;
 
+/** Structured tool inputs the UI reads without opening "Show full input": keep them whole. */
+const TOOL_INPUT_DEFER_EXEMPT: Record<string, true> = {
+  ask: true, hub: true, new_session: true, send_to_session: true, show_image: true, todo: true,
+};
+/** Structured tool results parsed directly by cards, galleries and chat links: keep them whole. */
+const TOOL_RESULT_DEFER_EXEMPT: Record<string, true> = {
+  ask: true, new_session: true, send_to_session: true, show_image: true, todo: true,
+};
+
+function isToolNamed(toolName: string | undefined, names: Record<string, true>): boolean {
+  if (!toolName) return false;
+  const lower = toolName.toLowerCase();
+  if (names[lower] === true) return true;
+  const dot = lower.lastIndexOf(".");
+  return dot >= 0 && names[lower.slice(dot + 1)] === true;
+}
+
+/** Cut strings over TOOL_ARG_DEFER_CHARS in a tool call's JSON input tree to a display prefix. */
+function deferToolInputValue(value: unknown): { value: unknown; changed: boolean } {
+  if (typeof value === "string") {
+    return value.length > TOOL_ARG_DEFER_CHARS
+      ? { value: value.slice(0, TOOL_BODY_DEFER_PREFIX_CHARS), changed: true }
+      : { value, changed: false };
+  }
+  if (Array.isArray(value)) {
+    let changed = false;
+    let out: unknown[] | null = null;
+    for (let i = 0; i < value.length; i++) {
+      const next = deferToolInputValue(value[i]);
+      if (!next.changed) continue;
+      changed = true;
+      if (!out) out = value.slice();
+      out[i] = next.value;
+    }
+    return changed ? { value: out!, changed: true } : { value, changed: false };
+  }
+  if (isRecord(value)) {
+    let changed = false;
+    let out: Record<string, unknown> | null = null;
+    for (const [key, item] of Object.entries(value)) {
+      const next = deferToolInputValue(item);
+      if (!next.changed) continue;
+      changed = true;
+      if (!out) out = { ...value };
+      out[key] = next.value;
+    }
+    return changed ? { value: out!, changed: true } : { value, changed: false };
+  }
+  return { value, changed: false };
+}
+
+/** Defer a large tool result's text blocks and details.diff/patch to a display prefix. */
+function deferToolResultBody(message: ToolResultMessage): ToolResultMessage {
+  if (isToolNamed(message.toolName, TOOL_RESULT_DEFER_EXEMPT)) return message;
+  const rawContent: unknown = message.content;
+  let content: ToolResultMessage["content"] = message.content;
+  let contentChanged = false;
+  if (typeof rawContent === "string") {
+    if (rawContent.length > TOOL_RESULT_DEFER_CHARS) {
+      content = [{ type: "text", text: rawContent.slice(0, TOOL_BODY_DEFER_PREFIX_CHARS), deferred: true }];
+      contentChanged = true;
+    }
+  } else if (Array.isArray(content)) {
+    let out: ToolResultMessage["content"] | null = null;
+    for (let i = 0; i < content.length; i++) {
+      const block = content[i];
+      if (block && typeof block === "object" && block.type === "text" && typeof block.text === "string" && block.text.length > TOOL_RESULT_DEFER_CHARS) {
+        if (!out) out = content.slice();
+        out[i] = { ...block, text: block.text.slice(0, TOOL_BODY_DEFER_PREFIX_CHARS), deferred: true };
+        contentChanged = true;
+      }
+    }
+    if (out) content = out;
+  }
+  let details = message.details;
+  let detailsChanged = false;
+  if (isRecord(details)) {
+    let out: Record<string, unknown> | null = null;
+    for (const key of ["diff", "patch"] as const) {
+      const value = details[key];
+      if (typeof value === "string" && value.length > TOOL_RESULT_DEFER_CHARS) {
+        if (!out) out = { ...details };
+        out[key] = value.slice(0, TOOL_BODY_DEFER_PREFIX_CHARS);
+        detailsChanged = true;
+      }
+    }
+    if (out) details = out;
+  }
+  if (!contentChanged && !detailsChanged) return message;
+  const deferred: ToolResultMessage = { ...message };
+  if (contentChanged && Array.isArray(content)) deferred.content = content;
+  if (detailsChanged) {
+    deferred.details = details;
+    deferred.deferredDetails = true;
+  }
+  return deferred;
+}
+
+/** The show_image calls and their results on a selected branch, for the gallery's light read. */
+function filterShownImageEntries(entries: SessionEntry[]): SessionEntry[] {
+  const callIds = new Set<string>();
+  const calls = new Set<SessionEntry>();
+  for (const entry of entries) {
+    if (entry.type !== "message" || !isRecord(entry.message)) continue;
+    const message = normalizeToolCalls(entry.message);
+    if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
+    let hasShown = false;
+    for (const block of message.content) {
+      if (block.type === "toolCall" && block.toolName === "show_image" && typeof block.toolCallId === "string") {
+        callIds.add(block.toolCallId);
+        hasShown = true;
+      }
+    }
+    if (hasShown) calls.add(entry);
+  }
+  return entries.filter((entry) => {
+    if (calls.has(entry)) return true;
+    if (entry.type !== "message" || !isRecord(entry.message)) return false;
+    const message = entry.message;
+    return message.role === "toolResult" && typeof message.toolCallId === "string" && callIds.has(message.toolCallId);
+  });
+}
+
 function stripUnusedAssistantFields(message: AgentMessage): AgentMessage {
   if (message.role !== "assistant") return message;
   const record = message as unknown as Record<string, unknown>;
@@ -1392,7 +1983,7 @@ function compactionUiMessage(entry: CompactionEntry, active: boolean): CustomMes
 // Returns null for entries that do not map to chat history (metadata, non-message types).
 export function entryToUiMessage(
   entry: SessionEntry,
-  options: { deferThinking?: boolean; deferToolResultImages?: boolean; origin?: MessageOrigin },
+  options: { deferThinking?: boolean; deferToolResultImages?: boolean; deferToolBodies?: boolean; origin?: MessageOrigin },
 ): AgentMessage | null {
   switch (entry.type) {
     case "message": {
@@ -1451,20 +2042,35 @@ export function entryToUiMessage(
         : normalizeToolCalls(raw);
       const message = stripUnusedAssistantFields(stripToolResultDetails(normalized));
       const displayMessage = options.origin && message.role === "user" ? { ...message, origin: options.origin } : message;
-      if (!options.deferThinking || displayMessage.role !== "assistant") return withNormalizedTimestamp(displayMessage);
+      if (displayMessage.role === "toolResult") {
+        return withNormalizedTimestamp(options.deferToolBodies ? deferToolResultBody(displayMessage) : displayMessage);
+      }
+      if (displayMessage.role !== "assistant") return withNormalizedTimestamp(displayMessage);
+      if (!options.deferThinking && !options.deferToolBodies) return withNormalizedTimestamp(displayMessage);
       // Guard like the loader does for bad lines: normalizeToolCalls passes
       // non-array content through unchanged, so a string-content assistant
       // entry must not 500 the whole context route.
       if (!Array.isArray(displayMessage.content)) return withNormalizedTimestamp(displayMessage);
-      const deferred = {
-        ...displayMessage,
-        content: displayMessage.content.map((block) => (
-          block.type === "thinking" && typeof block.thinking === "string" && block.thinking.trim() !== ""
-            ? { ...block, thinking: "", deferred: true }
-            : block
-        )),
-      };
-      return withNormalizedTimestamp(deferred);
+      let contentChanged = false;
+      const content = displayMessage.content.map((block) => {
+        let next = block;
+        if (options.deferThinking && next.type === "thinking" && typeof next.thinking === "string" && next.thinking.trim() !== "") {
+          next = { ...next, thinking: "", deferred: true };
+        }
+        if (options.deferToolBodies && next.type === "toolCall") {
+          const toolCall = next as ToolCallContent;
+          if (!isToolNamed(toolCall.toolName, TOOL_INPUT_DEFER_EXEMPT) && isRecord(toolCall.input)) {
+            const deferredInput = deferToolInputValue(toolCall.input);
+            if (deferredInput.changed) {
+              next = { ...toolCall, input: deferredInput.value as Record<string, unknown>, deferredInput: true };
+            }
+          }
+        }
+        if (next !== block) contentChanged = true;
+        return next;
+      });
+      if (!contentChanged) return withNormalizedTimestamp(displayMessage);
+      return withNormalizedTimestamp({ ...displayMessage, content });
     }
     case "branch_summary":
       if (!entry.summary) return null;

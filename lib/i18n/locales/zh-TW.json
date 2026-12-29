@@ -1145,6 +1145,8 @@
   "messageView.hideDetails": "隱藏詳細資訊",
   "messageView.invalidThinkingResponse": "無效的思考回應",
   "messageView.loadingFullOutput": "載入中…",
+  "messageView.loadingBody": "正在載入工具輸出...",
+  "messageView.bodyLoadFailed": "無法載入完整工具輸出",
   "messageView.loadingThinking": "正在載入思考過程...",
   "messageView.modifiedFiles": "已修改的檔案",
   "messageView.newSession": "建立分支",

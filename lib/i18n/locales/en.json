@@ -1146,6 +1146,8 @@
   "messageView.hideDetails": "Hide details",
   "messageView.invalidThinkingResponse": "Invalid thinking response",
   "messageView.loadingFullOutput": "loading…",
+  "messageView.loadingBody": "Loading tool output...",
+  "messageView.bodyLoadFailed": "Could not load the full tool output",
   "messageView.loadingThinking": "Loading thinking...",
   "messageView.modifiedFiles": "Modified files",
   "messageView.newSession": "Fork",

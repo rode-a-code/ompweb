@@ -4,6 +4,14 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ---
 
+## [v0.9.0-rode.23] - 2026-12-29
+
+### Changed
+- **Long sessions open and update much faster.** Long tool output, commands and diffs are sent only when you open them. In a 15 MB test session, opening sends 19 KB instead of 447 KB, and the whole earlier history 97 KB instead of 2.7 MB. "Copy transcript" still copies everything.
+- **The end of a turn no longer downloads the session again,** only what is new.
+- **The server reads only what was added to a session** instead of the whole file each time (80 MB test session: about 40 instead of 240 ms).
+- **Very long sessions now also open from the copy on your device.** It holds the newest turns; the rest follows when the server answers.
+
 ## [v0.9.0-rode.22] - 2026-12-29
 
 ### Changed

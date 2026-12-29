@@ -57,7 +57,7 @@ export function useSessionShownImages(
     const controller = new AbortController();
     setLoading(true);
     fetch(
-      `/api/sessions/${encodeURIComponent(sessionId)}/context?deferThinking=1&deferMedia=1&includePreCompaction=1`,
+      `/api/sessions/${encodeURIComponent(sessionId)}/context?deferThinking=1&deferMedia=1&deferBodies=1&shown=1&includePreCompaction=1`,
       { signal: controller.signal },
     )
       .then(async (response): Promise<unknown> => (response.ok ? await response.json() : null))

@@ -257,14 +257,35 @@ async function fetchStub(url, init = {}) {
   }
   if ((m = u.match(/\/api\/sessions\/([^/?#]+)/)) && method === "GET") {
     if (world.contextUnavailable) return jsonResponse(503, {});
-    const f = world.sessions.get(decodeURIComponent(m[1]));
+    const sid = decodeURIComponent(m[1]);
+    const f = world.sessions.get(sid);
     if (!f) return jsonResponse(404, {});
+    const params = new URL(u, "http://localhost").searchParams;
+    const info = {
+      id: sid, name: `session ${sid}`, cwd: f.cwd ?? "/workspace",
+      configuredThinkingLevel: f.configuredThinkingLevel, observedThinkingLevel: f.observedThinkingLevel, thinkingLevel: f.thinkingLevel,
+      model: f.model ?? null,
+    };
+    if (params.get("meta") === "1") {
+      const navigation = {
+        sessionId: sid, filePath: f.filePath ?? "/fixture/session.jsonl", tree: f.tree ?? [],
+        leafId: f.leafId, info,
+      };
+      if (!params.has("includeState")) return jsonResponse(200, navigation);
+      const wrapper = world.wrappers.get(sid);
+      const agent = wrapper
+        ? wrapper.isAlive()
+          ? { running: true, state: await wrapper.send({ type: "get_state" }) }
+          : { running: false }
+        : (() => {
+          const a = world.agents.get(sid);
+          return a ? { running: a.running, ...(a.state !== undefined ? { state: a.state } : {}) } : { running: false };
+        })();
+      return jsonResponse(200, { ...navigation, agent });
+    }
     return jsonResponse(200, {
-      sessionId: decodeURIComponent(m[1]), filePath: f.filePath ?? "/fixture/session.jsonl", tree: f.tree ?? [],
-      leafId: f.leafId,
-      ...(new URL(u, "http://localhost").searchParams.get("meta") === "1" ? { info: {
-        configuredThinkingLevel: f.configuredThinkingLevel, observedThinkingLevel: f.observedThinkingLevel, thinkingLevel: f.thinkingLevel,
-      } } : {}),
+      sessionId: sid, filePath: f.filePath ?? "/fixture/session.jsonl", tree: f.tree ?? [],
+      leafId: f.leafId, info,
       context: { todoPhases: [], thinkingLevel: "off", model: null, ...f },
     });
   }
@@ -2116,6 +2137,10 @@ for (const recovered of ["answer", "empty", "absent wrapper"]) {
       match: (method, url) => method === "GET" && url === "/api/sessions/s1/state",
       produce: async () => ({ status: 503, value: {} }),
     });
+    world.holds.push({
+      match: (method, url) => method === "GET" && url === "/api/sessions/s1?meta=1&includeState=1",
+      produce: async () => ({ status: 503, value: {} }),
+    });
     await act(async () => { window.dispatchEvent(new Event("online")); });
     await settle();
     assert.equal(w.latest.agentRunning, true, "readable history does not prove the provider finished without a response");
@@ -2148,6 +2173,10 @@ for (const result of ["visible answer", "provider failure"]) {
     saveSession("s1", [userMsg("u0", "old question"), userMsg("u1", "new question"), answer]);
     world.holds.push({
       match: (method, url) => method === "GET" && url === "/api/sessions/s1/state",
+      produce: async () => ({ status: 503, value: {} }),
+    });
+    world.holds.push({
+      match: (method, url) => method === "GET" && url === "/api/sessions/s1?meta=1&includeState=1",
       produce: async () => ({ status: 503, value: {} }),
     });
     await act(async () => { window.dispatchEvent(new Event("online")); });
@@ -3425,9 +3454,11 @@ test("state polls ask for no system prompt; the terminal read keeps it", async (
     await sleep(60);
   });
   await settle();
-  assert.equal(world.calls.filter((call) => call.method === "GET" && call.url === "/api/agent/s1").length, 1,
-    "the terminal read keeps the full state");
-  assert.equal(w.latest.systemPrompt, "resolved prompt", "the system prompt panel gets the prompt from the terminal read");
+  assert.equal(world.calls.filter((call) => call.method === "GET" && call.url === "/api/sessions/s1?meta=1&includeState=1").length, 1,
+    "the terminal state read keeps the full state");
+  assert.equal(world.calls.filter((call) => call.method === "GET" && call.url === "/api/agent/s1").length, 0,
+    "the end-of-turn state no longer needs a second agent read");
+  assert.equal(w.latest.systemPrompt, "resolved prompt", "the system prompt panel gets the prompt from the terminal state read");
 });
 
 test("network returns while agent_end was missed: the online reconcile recovers the UI", async () => {
@@ -5887,6 +5918,316 @@ test("terminal full refresh updates branch metadata as well as cursor-owned hist
   assert.deepEqual(w.latest.entryIds, ["e0", "e1", "e2"]);
   assert.equal(w.latest.activeLeafId, "e2");
   assert.equal(w.latest.agentRunning, false);
+});
+
+const fullSessionReads = (sid) => world.calls.filter((call) => call.method === "GET"
+  && call.url.startsWith(`/api/sessions/${sid}?`) && !call.url.includes("meta=1")).length;
+const metaStateReads = (sid) => world.calls.filter((call) => call.method === "GET"
+  && call.url === `/api/sessions/${sid}?meta=1&includeState=1`).length;
+const syncReads = (sid) => world.calls.filter((call) => call.method === "GET"
+  && call.url.startsWith(`/api/sessions/${sid}/context?`) && call.url.includes("sync=1")).length;
+
+test("turn end catches up and reads meta state instead of the full session route", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const { w, es } = await startStreamingRun("s1");
+  const [fullBefore, syncBefore, metaBefore] = [fullSessionReads("s1"), syncReads("s1"), metaStateReads("s1")];
+  const tree = [{ id: "new-branch", children: [] }];
+  saveSession("s1", [userMsg("u0", "q"), userMsg("u1", "q1"), assistantMsg("a1", "finished")]);
+  world.sessions.get("s1").tree = tree;
+  world.agents.set("s1", {
+    running: false,
+    state: {
+      model: { provider: "test", id: "m1", name: "M1" },
+      systemPrompt: "resolved prompt",
+      contextUsage: { tokens: 12, percent: 1, contextWindow: 100 },
+      queuedMessages: { steering: [], followUp: [] },
+    },
+  });
+  await act(async () => { es.emit({ type: "agent_end", isTerminal: true }); });
+  await settle();
+  assert.equal(fullSessionReads("s1"), fullBefore, "turn end does not download the full session");
+  assert.equal(metaStateReads("s1"), metaBefore + 1, "one metadata/state read");
+  assert.equal(syncReads("s1"), syncBefore + 1, "one cursor catch-up read");
+  assert.deepEqual(w.latest.data.tree, tree, "the tree comes from the metadata read");
+  assert.equal(w.latest.activeLeafId, "e2");
+  assert.deepEqual(w.latest.entryIds, ["e0", "e1", "e2"]);
+  assert.equal(w.latest.messages.at(-1).content[0].text, "finished");
+  assert.equal(w.latest.agentRunning, false);
+  assert.equal(w.latest.systemPrompt, "resolved prompt", "the system prompt comes from the state read");
+  assert.equal(w.latest.contextUsage?.tokens, 12, "the totals come from the state read");
+  assert.equal(w.latest.displayModel?.modelId, "m1");
+});
+
+test("turn end falls back to the full session read when compaction replaces the context", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const { w, es } = await startStreamingRun("s1");
+  const fullBefore = fullSessionReads("s1");
+  saveSession("s1", [assistantMsg("summary", "compacted history"), userMsg("tip", "new question")], ["summary", "new-tip"]);
+  await act(async () => { es.emit({ type: "agent_end", isTerminal: true }); });
+  await settle();
+  assert.equal(fullSessionReads("s1"), fullBefore + 1, "a replaced context prefix falls back to the full read");
+  assert.deepEqual(w.latest.entryIds, ["summary", "new-tip"]);
+  assert.equal(w.latest.activeLeafId, "new-tip");
+  assert.equal(w.latest.messages[0].content[0].text, "compacted history");
+});
+
+test("turn end falls back to the full session read when catch-up fails", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const { w, es } = await startStreamingRun("s1");
+  const fullBefore = fullSessionReads("s1");
+  world.respond = (method, url) => method === "GET" && url.includes("/context?") && url.includes("sync=1")
+    ? jsonResponse(503, {}) : null;
+  saveSession("s1", [userMsg("u0", "q"), userMsg("u1", "q1"), assistantMsg("a1", "finished")]);
+  await act(async () => { es.emit({ type: "agent_end", isTerminal: true }); });
+  await settle();
+  assert.equal(fullSessionReads("s1"), fullBefore + 1, "a failed catch-up falls back to the full read");
+  assert.deepEqual(w.latest.entryIds, ["e0", "e1", "e2"]);
+  assert.equal(w.latest.messages.at(-1).content[0].text, "finished");
+});
+
+test("turn end falls back to the full session read for an older host answer", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const { w, es } = await startStreamingRun("s1");
+  const fullBefore = fullSessionReads("s1");
+  world.respond = (method, url) => method === "GET" && url === "/api/sessions/s1?meta=1&includeState=1"
+    ? jsonResponse(200, {
+      sessionId: "s1", filePath: "/fixture/session.jsonl", tree: [], leafId: "e1",
+      context: { todoPhases: [], thinkingLevel: "off", model: null, messages: [userMsg("u0", "q")], entryIds: ["e0"] },
+    }) : null;
+  saveSession("s1", [userMsg("u0", "q"), userMsg("u1", "q1"), assistantMsg("a1", "finished")]);
+  await act(async () => { es.emit({ type: "agent_end", isTerminal: true }); });
+  await settle();
+  assert.equal(fullSessionReads("s1"), fullBefore + 1, "an old-server meta answer falls back to the full read");
+  assert.deepEqual(w.latest.entryIds, ["e0", "e1", "e2"]);
+});
+
+test("turn end keeps the catch-up delta without a full download when get_state fails", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const { w, es } = await startStreamingRun("s1");
+  const fullBefore = fullSessionReads("s1");
+  const tree = [{ id: "nav-tree", children: [] }];
+  world.respond = (method, url) => method === "GET" && url === "/api/sessions/s1?meta=1&includeState=1"
+    ? jsonResponse(200, {
+      sessionId: "s1", filePath: "/fixture/session.jsonl", tree, leafId: "e2",
+      info: { model: null, thinkingLevel: "off" },
+    }) : null;
+  saveSession("s1", [userMsg("u0", "q"), userMsg("u1", "q1"), assistantMsg("a1", "finished")]);
+  await act(async () => { es.emit({ type: "agent_end", isTerminal: true }); });
+  await settle();
+  assert.equal(fullSessionReads("s1"), fullBefore, "a failed get_state keeps the delta without a full download");
+  assert.deepEqual(w.latest.entryIds, ["e0", "e1", "e2"]);
+  assert.deepEqual(w.latest.data.tree, tree);
+  assert.equal(w.latest.activeLeafId, "e2");
+  assert.equal(w.latest.messages.at(-1).content[0].text, "finished");
+});
+
+test("turn end falls back to the full session read while a branch view is selected", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const w = await mountSession("s1");
+  world.views.set("s1:branch:false", { leafId: "branch", messages: [userMsg("old", "selected branch")], entryIds: ["branch-entry"] });
+  await act(async () => { await w.changeLeaf("branch"); });
+  assert.deepEqual(w.latest.entryIds, ["branch-entry"]);
+  world.agents.set("s1", { running: true, state: { isStreaming: true, isPromptRunning: true } });
+  await act(async () => {
+    world.runningStreams.at(-1).deliver({ type: "message", data: JSON.stringify({ type: "running", runningSessionIds: ["s1"] }) });
+    await settle();
+    lastEs().open();
+    await settle();
+  });
+  const es = lastEs();
+  const fullBefore = fullSessionReads("s1");
+  saveSession("s1", [userMsg("u0", "q"), userMsg("u1", "q1"), assistantMsg("a1", "finished")]);
+  await act(async () => {
+    es.emit({ type: "agent_start" });
+    es.emit({ type: "agent_end", isTerminal: true });
+  });
+  await settle();
+  assert.equal(fullSessionReads("s1"), fullBefore + 1, "a view off the live tip falls back to the full read");
+  assert.deepEqual(w.latest.entryIds, ["branch-entry"], "the selected branch stays on screen");
+});
+
+test("concurrent terminal recovery calls for one session coalesce into one read pair", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const { w, es } = await startRun("s1", "q1");
+  const metaBefore = metaStateReads("s1");
+  const syncBefore = syncReads("s1");
+  const fullBefore = fullSessionReads("s1");
+  const meta = holdNext((method, url) => method === "GET" && url === "/api/sessions/s1?meta=1&includeState=1");
+  await act(async () => {
+    es.emit({ type: "prompt_error", errorMessage: "Provider refused" });
+    es.emit({ type: "prompt_error", errorMessage: "Provider refused" });
+    await sleep(20);
+  });
+  assert.equal(metaStateReads("s1"), metaBefore + 1, "both recoveries share one metadata/state read");
+  assert.equal(syncReads("s1"), syncBefore + 1, "both recoveries share one catch-up read");
+  await act(async () => {
+    meta.release({
+      sessionId: "s1", filePath: "/fixture/session.jsonl", tree: [], leafId: "e1",
+      info: { model: null, thinkingLevel: "off" },
+      agent: { running: false, state: {} },
+    });
+  });
+  await settle();
+  assert.equal(metaStateReads("s1"), metaBefore + 1);
+  assert.equal(fullSessionReads("s1"), fullBefore, "coalescing needs no full read");
+  assert.equal(w.latest.agentRunning, false);
+});
+
+test("a sync landing during the metadata read keeps the delta without a full download", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const { w, es } = await startStreamingRun("s1");
+  const fullBefore = fullSessionReads("s1");
+  saveSession("s1", [userMsg("u0", "q"), userMsg("u1", "q1"), assistantMsg("a1", "first")], ["e0", "e1", "e2"]);
+  const tree = [{ id: "tree-snapshot", children: [] }];
+  const meta = holdNext((method, url) => method === "GET" && url === "/api/sessions/s1?meta=1&includeState=1");
+  await act(async () => {
+    es.emit({ type: "agent_end", isTerminal: true });
+    await sleep(20);
+  });
+  assert.equal(typeof meta.release, "function", "the metadata read is in flight");
+  // The watcher's sync lands while get_state is pending and brings one more turn.
+  saveSession("s1", [
+    userMsg("u0", "q"), userMsg("u1", "q1"), assistantMsg("a1", "first"),
+    userMsg("u2", "q2"), assistantMsg("a2", "second"),
+  ], ["e0", "e1", "e2", "e3", "e4"]);
+  await act(async () => {
+    publishSessionsChanged(["s1"]);
+    await settle();
+  });
+  assert.deepEqual(w.latest.entryIds, ["e0", "e1", "e2", "e3", "e4"], "the watcher sync landed while metadata waited");
+  await act(async () => {
+    meta.release({
+      sessionId: "s1", filePath: "/fixture/session.jsonl", tree, leafId: "e2",
+      info: { model: null, thinkingLevel: "off" },
+      agent: { running: false, state: { systemPrompt: "after sync" } },
+    });
+  });
+  await settle();
+  assert.equal(fullSessionReads("s1"), fullBefore, "the watcher sync does not force the full session download");
+  assert.deepEqual(w.latest.entryIds, ["e0", "e1", "e2", "e3", "e4"], "the latest synced context is kept");
+  assert.equal(w.latest.activeLeafId, "e4", "the sync leaf wins over the older metadata leaf");
+  assert.equal(w.latest.data.leafId, "e4");
+  assert.deepEqual(w.latest.data.tree, tree);
+  assert.equal(w.latest.systemPrompt, "after sync", "state from the metadata answer still applies");
+});
+
+test("a second turn's end during the first turn's read refreshes tree, usage and queue", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const { w, es } = await startRun("s1", "first");
+  const firstMeta = holdNext((method, url) => method === "GET" && url === "/api/sessions/s1?meta=1&includeState=1");
+  await act(async () => {
+    es.emit({ type: "prompt_result", agentInvoked: false });
+    await sleep(20);
+  });
+  assert.equal(typeof firstMeta.release, "function", "the first terminal read is in flight");
+  await act(async () => {
+    es.emit({ type: "agent_start" });
+    es.emit({ type: "message_update", message: assistantMsg("a2", "second answer") });
+    await settle(90);
+  });
+  const tree = [{ id: "second-tree", children: [] }];
+  saveSession("s1", [
+    userMsg("u0", "q"), userMsg("u1", "first"), assistantMsg("a1", "first"),
+    userMsg("u2", "second"), assistantMsg("a2", "second answer"),
+  ], ["e0", "e1", "e2", "e3", "e4"]);
+  world.sessions.get("s1").tree = tree;
+  world.agents.set("s1", {
+    running: false,
+    state: {
+      model: { provider: "test", id: "second-model", name: "Second" },
+      contextUsage: { tokens: 77, percent: 2, contextWindow: 100 },
+      systemPrompt: "second prompt",
+      queuedMessages: { steering: ["second queue"], followUp: [] },
+    },
+  });
+  await act(async () => {
+    es.emit({ type: "agent_end", isTerminal: true });
+    await settle();
+  });
+  await settle();
+  assert.deepEqual(w.latest.data.tree, tree, "the second turn's tree is refreshed");
+  assert.deepEqual(w.latest.contextUsage, { tokens: 77, percent: 2, contextWindow: 100 });
+  assert.equal(w.latest.systemPrompt, "second prompt");
+  assert.deepEqual(w.latest.queuedMessages, { steering: ["second queue"], followUp: [] }, "the second turn's queue is refreshed");
+  assert.deepEqual(w.latest.entryIds, ["e0", "e1", "e2", "e3", "e4"]);
+  assert.equal(w.latest.agentRunning, false);
+  await act(async () => {
+    firstMeta.release({
+      sessionId: "s1", filePath: "/fixture/session.jsonl", tree: [], leafId: "e0",
+      info: { model: null, thinkingLevel: "off" },
+      agent: { running: false, state: { systemPrompt: "stale" } },
+    });
+  });
+  await settle();
+  assert.equal(w.latest.systemPrompt, "second prompt", "the stale first read cannot overwrite the second turn");
+});
+
+test("the terminal metadata state read applies its outbox snapshot", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const { w, es } = await startStreamingRun("s1");
+  const entry = { id: "meta-held", sessionId: "s1", mode: "prompt", message: "held via meta", state: "held", createdAt: 1 };
+  world.respond = (method, url) => method === "GET" && url === "/api/sessions/s1?meta=1&includeState=1"
+    ? jsonResponse(200, {
+      sessionId: "s1", filePath: "/fixture/session.jsonl", tree: [], leafId: "e1",
+      info: { model: null, thinkingLevel: "off" },
+      agent: { running: false, state: {} },
+      outbox: [entry], outboxScope: "meta-scope", outboxSettledIds: [],
+    }) : null;
+  saveSession("s1", [userMsg("u0", "q"), userMsg("u1", "q1"), assistantMsg("a1", "finished")]);
+  await act(async () => { es.emit({ type: "agent_end", isTerminal: true }); });
+  await settle();
+  assert.equal(w.latest.heldMessages.some((held) => held.id === entry.id), true, "the metadata outbox snapshot paints the held message");
+  assert.equal(localStorage.getItem("omp-web:outbox-scope"), "meta-scope", "the metadata answer supplies the outbox scope");
+});
+
+test("a turn-end read cannot flip a session mode the user changed while it waited", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const { w, es } = await startStreamingRun("s1");
+  const meta = holdNext((method, url) => method === "GET" && url === "/api/sessions/s1?meta=1&includeState=1");
+  saveSession("s1", [userMsg("u0", "q"), userMsg("u1", "q1"), assistantMsg("a1", "finished")]);
+  await act(async () => {
+    es.emit({ type: "agent_end", isTerminal: true });
+    await sleep(20);
+  });
+  assert.equal(typeof meta.release, "function", "the terminal state read is in flight");
+  await act(async () => {
+    await Promise.all([
+      w.latest.handleAutoRetryChange(true),
+      w.latest.handleInterruptModeChange("wait"),
+      w.latest.handleAutoCompactionChange(false),
+      w.latest.handleSteeringModeChange("one-at-a-time"),
+      w.latest.handleFollowUpModeChange("one-at-a-time"),
+    ]);
+  });
+  const flipped = [true, "wait", false, "one-at-a-time", "one-at-a-time"];
+  const modes = () => [w.latest.autoRetryEnabled, w.latest.interruptMode, w.latest.autoCompactionEnabled, w.latest.steeringMode, w.latest.followUpMode];
+  assert.deepEqual(modes(), flipped);
+  await act(async () => {
+    meta.release({
+      sessionId: "s1", filePath: "/fixture/session.jsonl", tree: [], leafId: "e2",
+      info: { model: null, thinkingLevel: "off" },
+      agent: {
+        running: false,
+        state: {
+          autoRetryEnabled: false, interruptMode: "immediate", autoCompactionEnabled: true,
+          steeringMode: "all", followUpMode: "all",
+        },
+      },
+    });
+  });
+  await settle();
+  assert.deepEqual(modes(), flipped, "the older state answer cannot flip the changed modes back");
 });
 
 test("an unrelated newer notice does not prevent recovering a held partial and tool snapshot", async () => {
@@ -9833,15 +10174,9 @@ test("send captures saved entries newer than the last rendered transcript throug
   primeSession(sid, [userMsg("u0", "old question")]);
   const { w, es } = await startRun(sid, "question");
   primeSession(sid, [userMsg("u0", "old question"), userMsg("u1", "question"), assistantMsg("a1", "Previous answer")]);
-  let release;
+  const releaseSync = holdNextSync(sid, syncSnapshot(sid));
+  const release = () => releaseSync();
   t.after(() => release?.());
-  world.holds.push({
-    match: (method, url) => method === "GET" && url.startsWith(`/api/sessions/${sid}?`),
-    produce: () => new Promise((resolve) => {
-      const file = structuredClone(world.sessions.get(sid));
-      release = () => resolve({ value: { sessionId: sid, leafId: file.leafId, tree: [], context: { ...file, todoPhases: [] } } });
-    }),
-  });
   await act(() => {
     es.emit({ type: "message_update", message: assistantMsg("a1", "Previous answer") });
     es.emit({ type: "agent_end", isTerminal: true });

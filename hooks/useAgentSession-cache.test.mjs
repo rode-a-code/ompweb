@@ -84,7 +84,7 @@ const overrides = [
 // Catch-up (cursor, outbox reconciliation) belongs to the server's answers: the spy counts what reaches it.
 // (The namespace is copied first: mock.module rebinds it, so the original function must be held by value.)
 const realSync = { ...(await import("./useAgentSession-sync.ts")) };
-const catchUpCalls = { seed: 0, history: 0 };
+const catchUpCalls = { seed: 0, history: 0, seededEntryIds: [] };
 mock.module("./useAgentSession-sync.ts", () => ({
   ...realSync,
   createSessionCatchUp: (options) => {
@@ -98,6 +98,7 @@ mock.module("./useAgentSession-sync.ts", () => ({
     const seed = catchUp.seed;
     catchUp.seed = (...args) => {
       catchUpCalls.seed += 1;
+      catchUpCalls.seededEntryIds.push([...(args[0]?.entryIds ?? [])]);
       return seed(...args);
     };
     return catchUp;
@@ -122,6 +123,7 @@ beforeEach(() => {
   world.loadAnswer = null;
   catchUpCalls.seed = 0;
   catchUpCalls.history = 0;
+  catchUpCalls.seededEntryIds.length = 0;
   localStorage.clear();
   sessionStorage.clear();
   originalIdb = globalThis.indexedDB;
@@ -212,7 +214,7 @@ test("a saved view never reaches catch-up or the outbox: no seed, history, recon
   const { result } = await mountEarly();
   assert.equal(result.current.cacheState, "cached");
   assert.deepEqual(world.posted.filter((message) => String(message.op).startsWith("outbox_")), [], "hydration is display state only");
-  assert.deepEqual(catchUpCalls, { seed: 0, history: 0 }, "the saved copy sets no cursor and commits no history");
+  assert.deepEqual({ seed: catchUpCalls.seed, history: catchUpCalls.history }, { seed: 0, history: 0 }, "the saved copy sets no cursor and commits no history");
   serve("s1", [user("q"), reply("a")]);
   held.resolve(Response.json(sessionBody("s1", world.sessions.get("s1"))));
   await settle();
@@ -610,6 +612,46 @@ test("a saved view is read-only: edit, fork and model changes do nothing until t
   await settle();
   await act(async () => { await result.current.handleFork("e2", false); });
   assert.ok(commands() > commandsBefore, "the same fork goes out once the server has answered");
+});
+
+test("an oversized view paints trimmed from the cache, stays read-only, and the server's full answer replaces it", async () => {
+  const MIB = 1024 * 1024;
+  const huge = "o".repeat(5 * MIB);
+  const full = [user("old question"), reply(huge), user("new question", 3), reply("new answer", 4)];
+  serve("s1", full);
+  const first = await mount();
+  assert.deepEqual(texts(first.result.current.messages).map((text) => text.length > 100 ? "huge" : text), ["old question", "huge", "new question", "new answer"]);
+  const stored = await cachedView("s1");
+  assert.equal(stored?.partial, true, "the stored view is the trimmed tip");
+  assert.deepEqual(texts(stored.data.context.messages), ["new question", "new answer"]);
+  assert.deepEqual(stored.data.context.entryIds, ["e3", "e4"], "the newest whole turn is kept whole");
+  first.unmount();
+  world.calls.length = 0;
+  catchUpCalls.seed = 0;
+  catchUpCalls.history = 0;
+  catchUpCalls.seededEntryIds.length = 0;
+
+  const held = Promise.withResolvers();
+  world.loadAnswer = () => held.promise;
+  const { result } = await mountEarly("s1");
+  assert.equal(result.current.cacheState, "cached");
+  assert.deepEqual(texts(result.current.messages), ["new question", "new answer"], "the trimmed tip paints before the network answers");
+  assert.deepEqual(result.current.entryIds, ["e3", "e4"]);
+  assert.equal(result.current.loading, false);
+  assert.equal(catchUpCalls.seed, 0, "the partial cache is never seeded into catch-up");
+  assert.equal(world.calls.some((call) => call.url.includes("/context") && call.url.includes("cursor=")), false, "the partial view is never a sync cursor");
+
+  // Read-only while it is only the saved partial view.
+  await act(async () => { await result.current.handleFork("e4", false); });
+  assert.equal(world.calls.some((call) => call.method === "POST" && /\/api\/agent\//.test(call.url)), false);
+
+  held.resolve(Response.json(sessionBody("s1", world.sessions.get("s1"))));
+  await settle();
+  assert.equal(result.current.cacheState, "live");
+  assert.deepEqual(texts(result.current.messages).map((text) => text.length > 100 ? "huge" : text), ["old question", "huge", "new question", "new answer"], "the server's full answer replaces the partial paint");
+  assert.deepEqual(result.current.entryIds, ["e1", "e2", "e3", "e4"], "the newest turns keep their place at the end");
+  assert.ok(catchUpCalls.seededEntryIds.some((ids) => ids.join(",") === "e1,e2,e3,e4"), "only the server's full context seeds catch-up");
+  assert.equal(catchUpCalls.seededEntryIds.some((ids) => ids.join(",") === "e3,e4"), false);
 });
 
 test("a live answer is saved off the hot path: not while a burst may continue, at once when the page is hidden", async () => {

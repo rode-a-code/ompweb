@@ -100,7 +100,7 @@ export function createSessionCatchUp(options: {
         try {
           while (true) {
             const base = nextCursor;
-            const params = new URLSearchParams({ sync: "1", deferThinking: "1", deferMedia: "1" });
+            const params = new URLSearchParams({ sync: "1", deferThinking: "1", deferMedia: "1", deferBodies: "1" });
             if (base) params.set("cursor", JSON.stringify(base));
             if (view.leafId) params.set("leafId", view.leafId);
             if (view.includePreCompaction) params.set("includePreCompaction", "1");

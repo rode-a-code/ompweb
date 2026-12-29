@@ -6,7 +6,7 @@ import type { SessionReadValue } from "@/lib/hosts/session-ops";
 import { invalidateSessionCaches } from "@/lib/session-reader";
 import { parseJsonWithinLimit, RequestBodyTooLargeError } from "@/lib/bounded-form-data";
 import { clearExitedRpcSession, getLiveRpcSessionIds, getRpcSession, getRunningRpcSessions, WebRpcError } from "@/lib/rpc-manager";
-import { forgetSessionReplacementMappings } from "@/lib/message-outbox";
+import { forgetSessionReplacementMappings, outboxScope, outboxSnapshot } from "@/lib/message-outbox";
 import { removeSessionWatches } from "@/lib/github/watch-store";
 import { RpcCommandError, RpcCommandTimeoutError } from "@/lib/omp/rpc-process";
 import { forgetSessionCategories, setSessionCategory, UnknownSessionCategoryError } from "@/lib/session-category-registry";
@@ -101,6 +101,7 @@ export async function GET(
     const read = await timing.timeAsync("host-read", () => resolved.host.sessionOps.readSession(id, {
       deferThinking: searchParams.has("deferThinking"),
       deferMedia: searchParams.has("deferMedia"),
+      deferBodies: searchParams.has("deferBodies"),
       meta,
     }));
     if (!read.ok) return withServerTiming(opErrorResponse(read), timing);
@@ -132,13 +133,27 @@ export async function GET(
                 : { running: true, state };
             }
             return stateAlive ? { running: false, alive: false } : { running: false };
-          } catch {
+          } catch (error) {
+            // A reset child cannot be spinning: answer the same not-live shape
+            // the state route reports so the spinner ends.
+            if (error instanceof WebRpcError && error.code === "session_unresponsive") {
+              return stateAlive ? { running: false, alive: false } : { running: false };
+            }
             // Leave agent unset; the session payload is still valid without it.
             return undefined;
           }
         }
         return stateAlive ? { running: false, alive: false } : { running: false };
       });
+    }
+
+    // The idempotent navigation/state refresh carries the same outbox snapshot
+    // as GET /api/sessions/[id]/state, so a tab learns held messages without a
+    // second request.
+    let outbox: Record<string, unknown> | undefined;
+    if (meta && includeState) {
+      const { entries, settledIds, ...settlements } = outboxSnapshot(id);
+      outbox = { outbox: entries, outboxScope: outboxScope(), outboxSettledIds: settledIds, ...settlements };
     }
 
     // ?meta=1 is the navigation shape: the tree and leaf the native client
@@ -151,6 +166,7 @@ export async function GET(
       ...navigation,
       ...(context ? { context } : {}),
       ...(agent ? { agent } : {}),
+      ...(outbox ?? {}),
     }));
     // X-Body-Bytes: the answer goes out compressed, so the loading screen gets its full size from here.
     return withServerTiming(new Response(bodyJson, { headers: { "Content-Type": "application/json", "X-Body-Bytes": String(Buffer.byteLength(bodyJson)) } }), timing);

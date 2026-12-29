@@ -8,6 +8,11 @@ import type { MessageOrigin, SessionOriginRef } from "./message-origin";
 
 export type SessionTitleSource = "auto" | "user";
 
+/** Display read (`deferBodies=1`) deferral thresholds and prefix length. */
+export const TOOL_ARG_DEFER_CHARS = 2048;
+export const TOOL_RESULT_DEFER_CHARS = 8192;
+export const TOOL_BODY_DEFER_PREFIX_CHARS = 512;
+
 export interface SessionHeader {
   type: "session";
   version?: number;
@@ -37,6 +42,8 @@ export interface SessionEntryBase {
 export interface TextContent {
   type: "text";
   text: string;
+  /** Historical text omitted from the initial response and loaded on demand. */
+  deferred?: boolean;
 }
 
 /**
@@ -71,6 +78,8 @@ export interface ToolCallContent {
   toolCallId: string;
   toolName: string;
   input: Record<string, unknown>;
+  /** Long input strings were truncated to a prefix and load in full on demand. */
+  deferredInput?: boolean;
 }
 
 export type AssistantContentBlock = TextContent | ImageContent | ThinkingContent | ToolCallContent;
@@ -122,6 +131,8 @@ export interface ToolResultMessage {
    * `tool_execution_update`), not a committed result. Rendering treats it as
    * "running" and keeps it out of the session's toolResult list. */
   partial?: boolean;
+  /** `details.diff` / `details.patch` were truncated to a prefix and load in full on demand. */
+  deferredDetails?: boolean;
   /** Sanitized one-line passive context omp emitted after this result's tool
    * batch (`collectToolResults`); display-only, never part of the result. */
   passiveContext?: string;

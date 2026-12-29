@@ -993,6 +993,188 @@ test("a deferred thinking block rendered from a block subset loads its source bl
   assert.match(requested[0], /\/entries\/e1\/thinking\?blockIndex=2$/);
 });
 
+test("expanding a deferred tool result fetches the full body once and reuses the cache after remount", async (t) => {
+  const requested = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    requested.push(String(url));
+    return new Response(JSON.stringify({ result: { content: [{ type: "text", text: "FULL RESULT TEXT" }] } }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const message = { role: "assistant", provider: "t", model: "m", content: [{ type: "toolCall", toolCallId: "call-defer-1", toolName: "bash", input: { command: "echo hi" } }] };
+  const toolResults = new Map([["call-defer-1", { role: "toolResult", toolCallId: "call-defer-1", toolName: "bash", content: [{ type: "text", text: "PREFIX", deferred: true }] }]]);
+  const props = { message, toolResults, sessionId: "s-defer-1", entryId: "e-defer-1" };
+  const view = render(React.createElement(MessageView, props));
+  assert.equal(view.container.querySelector(".tool-call-details"), null);
+  fireEvent.click(view.container.querySelector(".activity-row-trigger"));
+  await waitFor(() => assert.match(view.container.textContent, /FULL RESULT TEXT/));
+  assert.equal(requested.length, 1);
+  assert.match(requested[0], /\/api\/sessions\/s-defer-1\/tool-results\/call-defer-1$/);
+  assert.equal(view.container.textContent.includes("PREFIX"), false, "the cut prefix is never shown once expanded");
+  view.unmount();
+
+  const again = render(React.createElement(MessageView, props));
+  fireEvent.click(again.container.querySelector(".activity-row-trigger"));
+  await waitFor(() => assert.match(again.container.textContent, /FULL RESULT TEXT/));
+  assert.equal(requested.length, 1, "a fresh mount reuses the bounded module cache");
+});
+
+test("a failed deferred tool body load shows Retry and accepts a second attempt", async (t) => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    if (calls === 1) return new Response("failed", { status: 500 });
+    return new Response(JSON.stringify({ result: { content: [{ type: "text", text: "RECOVERED BODY" }] } }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const message = { role: "assistant", provider: "t", model: "m", content: [{ type: "toolCall", toolCallId: "call-defer-2", toolName: "bash", input: { command: "echo hi" } }] };
+  const toolResults = new Map([["call-defer-2", { role: "toolResult", toolCallId: "call-defer-2", toolName: "bash", content: [{ type: "text", text: "PREFIX", deferred: true }] }]]);
+  const view = render(React.createElement(MessageView, { message, toolResults, sessionId: "s-defer-2", entryId: "e-defer-2" }));
+  fireEvent.click(view.container.querySelector(".activity-row-trigger"));
+  await waitFor(() => assert.match(view.container.textContent, /Could not load the full tool output/));
+  fireEvent.click(view.getByRole("button", { name: "Try again" }));
+  await waitFor(() => assert.match(view.container.textContent, /RECOVERED BODY/));
+  assert.equal(calls, 2);
+});
+
+test("a deferred tool input loads in full when Show full input is opened", async (t) => {
+  const requested = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    requested.push(String(url));
+    return new Response(JSON.stringify({ input: { path: "/tmp/a.ts", newText: "FULL NEW TEXT" } }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const message = {
+    role: "assistant", provider: "t", model: "m",
+    content: [{ type: "toolCall", toolCallId: "call-defer-3", toolName: "edit", input: { path: "/tmp/a.ts", newText: "CUT" }, deferredInput: true }],
+  };
+  const toolResults = new Map([["call-defer-3", { role: "toolResult", toolCallId: "call-defer-3", toolName: "edit", content: [{ type: "text", text: "ok" }] }]]);
+  const view = render(React.createElement(MessageView, { message, toolResults, sessionId: "s-defer-3", entryId: "e-defer-3" }));
+  fireEvent.click(view.container.querySelector(".activity-row-trigger"));
+  assert.equal(requested.length, 0, "a short path command needs no full input to open the row");
+  fireEvent.click(view.getByRole("button", { name: "Show full input" }));
+  await waitFor(() => assert.match(view.container.textContent, /FULL NEW TEXT/));
+  assert.equal(requested.length, 1);
+  assert.match(requested[0], /tool-body\?toolCallId=call-defer-3$/);
+});
+
+test("a deferred details diff loads the full result before rendering the diff", async (t) => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    result: {
+      content: [{ type: "text", text: "edit ok" }],
+      details: { patch: "--- a\n+++ b\n@@ -1 +1 @@\n-old\n+full diff line\n" },
+    },
+  }), { status: 200, headers: { "Content-Type": "application/json" } });
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const message = { role: "assistant", provider: "t", model: "m", content: [{ type: "toolCall", toolCallId: "call-defer-4", toolName: "edit", input: { path: "/tmp/a.ts" } }] };
+  const toolResults = new Map([["call-defer-4", {
+    role: "toolResult", toolCallId: "call-defer-4", toolName: "edit",
+    content: [{ type: "text", text: "edit ok" }], details: { patch: "cut-prefix" }, deferredDetails: true,
+  }]]);
+  const view = render(React.createElement(MessageView, { message, toolResults, sessionId: "s-defer-4", entryId: "e-defer-4" }));
+  fireEvent.click(view.container.querySelector(".activity-row-trigger"));
+  await waitFor(() => assert.match(view.container.textContent, /full diff line/));
+  assert.equal(view.container.textContent.includes("cut-prefix"), false);
+});
+
+test("a live row replaced by its saved deferred result stays open and keeps its full text", async (t) => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => { calls += 1; throw new Error("live full text needs no fetch"); };
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const message = { role: "assistant", provider: "t", model: "m", content: [{ type: "toolCall", toolCallId: "call-defer-5", toolName: "bash", input: { command: "echo hi" } }] };
+  const live = new Map([["call-defer-5", { role: "toolResult", toolCallId: "call-defer-5", toolName: "bash", content: [{ type: "text", text: "LIVE FULL OUTPUT" }] }]]);
+  const view = render(React.createElement(MessageView, { message, toolResults: live, isStreaming: true, sessionId: "s-defer-5", entryId: "e-defer-5", toolCallsDefaultCollapsed: false }));
+  assert.ok(view.container.querySelector(".tool-call-details"), "a live running row opens");
+  const deferred = new Map([["call-defer-5", {
+    role: "toolResult", toolCallId: "call-defer-5", toolName: "bash",
+    content: [{ type: "text", text: "CUT", deferred: true }], deferredDetails: true,
+  }]]);
+  view.rerender(React.createElement(MessageView, { message, toolResults: deferred, isStreaming: false, sessionId: "s-defer-5", entryId: "e-defer-5", toolCallsDefaultCollapsed: false }));
+  await waitFor(() => assert.match(view.container.textContent, /LIVE FULL OUTPUT/));
+  assert.ok(view.container.querySelector(".tool-call-details"), "the row stays open");
+  assert.equal(calls, 0);
+});
+
+test("a deferred task result loads the full result and shows its subagent panel", async (t) => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    result: {
+      content: [{ type: "text", text: "FULL TASK REPORT" }],
+      details: { results: [{ id: "sa-1", agent: "task", status: "completed", tokens: 10, cost: 0.1 }] },
+    },
+  }), { status: 200, headers: { "Content-Type": "application/json" } });
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const message = { role: "assistant", provider: "t", model: "m", content: [{ type: "toolCall", toolCallId: "call-defer-6", toolName: "task", input: { task: "work" } }] };
+  const toolResults = new Map([["call-defer-6", {
+    role: "toolResult", toolCallId: "call-defer-6", toolName: "task",
+    content: [{ type: "text", text: "CUT", deferred: true }],
+    details: { results: [{ id: "sa-1", agent: "task", status: "completed", tokens: 10 }] },
+  }]]);
+  const view = render(React.createElement(MessageView, { message, toolResults, sessionId: "s-defer-6", entryId: "e-defer-6" }));
+  fireEvent.click(view.container.querySelector(".activity-row-trigger"));
+  await waitFor(() => assert.match(view.container.textContent, /FULL TASK REPORT/));
+  assert.match(view.container.textContent, /sa-1/);
+});
+
+test("a failed tool input fetch keeps the result and the cut input visible with Retry", async (t) => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response("missing", { status: 500 });
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const message = {
+    role: "assistant", provider: "t", model: "m",
+    content: [{ type: "toolCall", toolCallId: "call-defer-7", toolName: "edit", input: { path: "/tmp/a.ts", newText: "CUT INPUT" }, deferredInput: true }],
+  };
+  const toolResults = new Map([["call-defer-7", { role: "toolResult", toolCallId: "call-defer-7", toolName: "edit", content: [{ type: "text", text: "RESULT STAYS VISIBLE" }] }]]);
+  const view = render(React.createElement(MessageView, { message, toolResults, sessionId: "s-defer-7", entryId: "e-defer-7" }));
+  fireEvent.click(view.container.querySelector(".activity-row-trigger"));
+  await waitFor(() => assert.match(view.container.textContent, /RESULT STAYS VISIBLE/));
+  fireEvent.click(view.getByRole("button", { name: "Show full input" }));
+  await waitFor(() => assert.match(view.container.textContent, /Could not load the full tool output/));
+  assert.match(view.container.textContent, /RESULT STAYS VISIBLE/, "the result is not hidden by the failed input load");
+  assert.match(view.container.textContent, /CUT INPUT/, "the cut input stays visible beside Retry");
+  assert.ok(view.getByRole("button", { name: "Try again" }));
+});
+
+test("a failed tool result fetch keeps the command and the cut result visible with Retry", async (t) => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response("missing", { status: 500 });
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const message = { role: "assistant", provider: "t", model: "m", content: [{ type: "toolCall", toolCallId: "call-defer-8", toolName: "bash", input: { command: "echo hi" } }] };
+  const toolResults = new Map([["call-defer-8", { role: "toolResult", toolCallId: "call-defer-8", toolName: "bash", content: [{ type: "text", text: "CUT RESULT PREFIX", deferred: true }] }]]);
+  const view = render(React.createElement(MessageView, { message, toolResults, sessionId: "s-defer-8", entryId: "e-defer-8" }));
+  fireEvent.click(view.container.querySelector(".activity-row-trigger"));
+  await waitFor(() => assert.match(view.container.textContent, /Could not load the full tool output/));
+  assert.match(view.container.textContent, /echo hi/, "the command is not hidden by the failed result load");
+  assert.match(view.container.textContent, /CUT RESULT PREFIX/, "the cut result stays visible beside Retry");
+  assert.ok(view.getByRole("button", { name: "Try again" }));
+});
+
+test("a streaming tool input is not remembered as full when its saved deferred copy arrives", async (t) => {
+  const requested = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    requested.push(String(url));
+    return new Response(JSON.stringify({ input: { path: "/tmp/a.ts", newText: "FULL NEW TEXT" } }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const message = (input, deferredInput) => ({
+    role: "assistant", provider: "t", model: "m",
+    content: [{ type: "toolCall", toolCallId: "call-defer-9", toolName: "edit", input, ...(deferredInput ? { deferredInput: true } : {}) }],
+  });
+  const props = { toolResults: new Map(), sessionId: "s-defer-9", entryId: "e-defer-9", toolCallsDefaultCollapsed: false };
+  const view = render(React.createElement(MessageView, { ...props, message: message({ path: "/tmp/a.ts", newText: "PARTIAL" }, false), isStreaming: true }));
+  assert.ok(view.container.querySelector(".tool-call-details"), "the streaming row is open");
+  view.rerender(React.createElement(MessageView, { ...props, message: message({ path: "/tmp/a.ts", newText: "CUT" }, true), isStreaming: false }));
+  fireEvent.click(view.getByRole("button", { name: "Show full input" }));
+  await waitFor(() => assert.match(view.container.textContent, /FULL NEW TEXT/));
+  assert.equal(requested.length, 1, "the incomplete streaming input is not reused as the full body");
+  assert.match(requested[0], /tool-body\?toolCallId=call-defer-9$/);
+});
+
 test("thinking blocks stay collapsed by default and open with the expand preference", async () => {
   const message = {
     role: "assistant",

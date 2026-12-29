@@ -77,6 +77,8 @@ test("the gallery lists images with captions and times and opens the lightbox th
   assert.match(requests[0], /\/api\/sessions\/session-1\/context\?/);
   assert.match(requests[0], /includePreCompaction=1/);
   assert.match(requests[0], /deferMedia=1/);
+  assert.match(requests[0], /deferBodies=1/);
+  assert.match(requests[0], /shown=1/);
   assert.match(dialog.textContent, /2 in this session/);
   const opens = screen.getAllByRole("button", { name: /^Open image:/ });
   assert.deepEqual(opens.map((button) => button.getAttribute("aria-label")), [

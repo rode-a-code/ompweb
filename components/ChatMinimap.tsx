@@ -239,15 +239,15 @@ export const ChatMinimap = memo(function ChatMinimap({ messages, scrollContainer
     }
 
     const containerRect = scrollEl.getBoundingClientRect();
-    let bestIdx = 0;
+    // Only mounted rows have refs: rows outside the lazy render window are
+    // absent from the DOM and must not be searched for every frame.
+    let bestIdx = -1;
 
     for (let i = 0; i < nodes.length; i++) {
       const node = nodes[i];
-      let el = messageRefs.current?.[node.refIndex];
-      if (!el) {
-        el = scrollEl.querySelector(`[data-message-index="${node.messageIndex}"]`) as HTMLDivElement | null;
-      }
+      const el = messageRefs.current?.[node.refIndex];
       if (!el) continue;
+      if (bestIdx < 0) bestIdx = i;
       const elRect = el.getBoundingClientRect();
       const relTop = elRect.top - containerRect.top;
       if (relTop <= 120) {
@@ -257,7 +257,7 @@ export const ChatMinimap = memo(function ChatMinimap({ messages, scrollContainer
       }
     }
 
-    setActiveIndex(bestIdx);
+    setActiveIndex(bestIdx < 0 ? 0 : bestIdx);
   }, [scrollContainer, messageRefs, nodes]);
 
   const updateScrollRef = useRef(updateScroll);

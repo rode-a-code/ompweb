@@ -1,7 +1,8 @@
 import type { SessionData } from "@/hooks/useAgentSession-stream";
+import { splitTurns } from "./chat-transcript-plan";
 import { parseCategoryAssignments, parseCategoryList, type SessionCategories } from "./session-categories";
 import { isRecord } from "./type-guards";
-import type { ManagedProject, SessionInfo } from "./types";
+import type { AgentMessage, ManagedProject, SessionInfo } from "./types";
 
 /**
  * This browser's copy of what the server answered last: the session list, the
@@ -39,6 +40,8 @@ export interface CachedSessionContext {
   hostId: string;
   data: SessionData;
   savedAt: number;
+  /** Display-only trimmed tip (newest whole turns; inline images placeholders): never a sync base or input. */
+  partial?: boolean;
 }
 
 export interface SessionCacheEntryMeta {
@@ -54,6 +57,7 @@ type StoredSession = Omit<SessionCacheEntryMeta, "key"> & {
   hostId: string;
   savedAt: number;
   json: string;
+  partial?: true;
 };
 
 type StoredIndex = { id: typeof INDEX_KEY; sessions: SessionCacheEntryMeta[] };
@@ -262,7 +266,10 @@ function parseCachedContext(sessionId: string, hostId: string | undefined, raw: 
     const data: unknown = JSON.parse(raw.json);
     const context = isRecord(data) && isRecord(data.context) ? data.context : null;
     if (!context || !Array.isArray(context.messages) || !Array.isArray(context.entryIds)) return null;
-    return { sessionId, hostId: hostId ?? "local", data: data as unknown as SessionData, savedAt: raw.savedAt };
+    return {
+      sessionId, hostId: hostId ?? "local", data: data as unknown as SessionData, savedAt: raw.savedAt,
+      ...(raw.partial === true ? { partial: true } : {}),
+    };
   } catch {
     return null;
   }
@@ -310,11 +317,163 @@ function exceedsBytes(value: unknown, limit: number): boolean {
   return false;
 }
 
+const utf8 = new TextEncoder();
+const PLACEHOLDER_IMAGE_WIDTH = 240;
+const PLACEHOLDER_IMAGE_HEIGHT = 160;
+
+function readUint24LE(bytes: Uint8Array, offset: number): number {
+  return bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16);
+}
+
+/** Pixel dimensions from the first bytes of an inline image, so its placeholder keeps the displayed box. */
+function imageDimensions(base64: string): { width: number; height: number } | null {
+  if (typeof atob !== "function") return null;
+  let bytes: Uint8Array;
+  try {
+    const head = base64.length > 131072 ? base64.slice(0, 131072) : base64;
+    const binary = atob(head);
+    bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  } catch {
+    return null;
+  }
+  const valid = (width: number, height: number) => width > 0 && height > 0 && width <= 65535 && height <= 65535
+    ? { width, height } : null;
+  if (bytes.length >= 24 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    const width = ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0;
+    const height = ((bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]) >>> 0;
+    return valid(width, height);
+  }
+  if (bytes.length >= 10 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+    return valid(bytes[6] | (bytes[7] << 8), bytes[8] | (bytes[9] << 8));
+  }
+  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let i = 2;
+    while (i + 9 < bytes.length) {
+      if (bytes[i] !== 0xff) { i += 1; continue; }
+      const marker = bytes[i + 1];
+      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { i += 2; continue; }
+      if (marker === 0xda || marker === 0xd9) break;
+      const length = (bytes[i + 2] << 8) | bytes[i + 3];
+      if (length < 2) break;
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+        return valid((bytes[i + 7] << 8) | bytes[i + 8], (bytes[i + 5] << 8) | bytes[i + 6]);
+      }
+      i += 2 + length;
+    }
+    return null;
+  }
+  if (bytes.length >= 30 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+    && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
+    if (bytes[12] === 0x56 && bytes[13] === 0x50 && bytes[14] === 0x38 && bytes[15] === 0x58) {
+      return valid(readUint24LE(bytes, 24) + 1, readUint24LE(bytes, 27) + 1);
+    }
+    if (bytes[12] === 0x56 && bytes[13] === 0x50 && bytes[14] === 0x38 && bytes[15] === 0x20) {
+      return valid((bytes[26] | (bytes[27] << 8)) & 0x3fff, (bytes[28] | (bytes[29] << 8)) & 0x3fff);
+    }
+  }
+  return null;
+}
+
+/** A data-URL placeholder with the original image's aspect ratio, small enough to keep in the cache. */
+function imagePlaceholderUrl(base64: string): string {
+  const size = imageDimensions(base64) ?? { width: PLACEHOLDER_IMAGE_WIDTH, height: PLACEHOLDER_IMAGE_HEIGHT };
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size.width}" height="${size.height}" viewBox="0 0 ${size.width} ${size.height}"><rect width="100%" height="100%" fill="#888" fill-opacity="0.16"/></svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
+/** Inline base64 image blocks become a size-matched placeholder; URL and blob references stay. */
+function sanitizeImageBlock(block: unknown): unknown {
+  if (!isRecord(block) || block.type !== "image") return block;
+  if (typeof block.url === "string" && block.url) return block;
+  const source = isRecord(block.source) ? block.source : null;
+  let data: string | null = null;
+  if (typeof block.data === "string" && !block.data.startsWith("blob:")) data = block.data;
+  else if (source && source.type === "base64" && typeof source.data === "string" && !source.data.startsWith("blob:")) data = source.data;
+  if (!data) return block;
+  return { type: "image", mimeType: "image/svg+xml", source: { type: "url", url: imagePlaceholderUrl(data) } };
+}
+
+function sanitizeMessage(message: AgentMessage): AgentMessage {
+  if (!("content" in message) || !Array.isArray(message.content)) return message;
+  const content: unknown[] = message.content;
+  if (!content.some((block) => isRecord(block) && block.type === "image")) return message;
+  return { ...message, content: content.map(sanitizeImageBlock) } as AgentMessage;
+}
+
+/**
+ * The newest whole turns that fit `maxBytes`, as a display-only tip view: inline images are
+ * placeholders, correctness-only records and the full tree are dropped. Null when not even
+ * the newest turn fits.
+ */
+function trimTipView(data: SessionData, maxBytes: number): SessionData | null {
+  const messages = data.context?.messages;
+  const entryIds = data.context?.entryIds;
+  if (!Array.isArray(messages) || !Array.isArray(entryIds) || messages.length === 0) return null;
+  const turns = splitTurns(messages);
+  if (turns.length === 0) return null;
+  const contextBase = { ...data.context, messages: [], entryIds: [] };
+  delete contextBase.persistedClientMessageIds;
+  delete contextBase.resolvedClientMessageIds;
+  const baseData = { ...data, tree: [], context: contextBase };
+  let totalBytes = utf8.encode(JSON.stringify(baseData)).length;
+  if (totalBytes > maxBytes) return null;
+  const keptMessages: AgentMessage[] = [];
+  const keptIds: string[] = [];
+  for (let turnIndex = turns.length - 1; turnIndex >= 0; turnIndex -= 1) {
+    const turn = turns[turnIndex];
+    const turnMessages: AgentMessage[] = [];
+    const turnIds: string[] = [];
+    let fits = true;
+    for (let index = turn.start; index < turn.end; index += 1) {
+      const message = sanitizeMessage(messages[index]);
+      if (exceedsBytes(message, Math.max(0, maxBytes - totalBytes))) { fits = false; break; }
+      const messageBytes = utf8.encode(JSON.stringify(message)).length;
+      const idBytes = utf8.encode(JSON.stringify(entryIds[index] ?? "")).length;
+      const messageOverhead = keptMessages.length === 0 && turnMessages.length === 0 ? 0 : 1;
+      const idOverhead = keptIds.length === 0 && turnIds.length === 0 ? 0 : 1;
+      if (totalBytes + messageOverhead + messageBytes + idOverhead + idBytes > maxBytes) { fits = false; break; }
+      totalBytes += messageOverhead + messageBytes + idOverhead + idBytes;
+      turnMessages.push(message);
+      turnIds.push(entryIds[index] ?? "");
+    }
+    if (!fits) {
+      if (keptMessages.length === 0) return null;
+      break;
+    }
+    keptMessages.unshift(...turnMessages);
+    keptIds.unshift(...turnIds);
+  }
+  if (keptMessages.length === 0) return null;
+  return { ...baseData, context: { ...contextBase, messages: keptMessages, entryIds: keptIds } };
+}
+
 async function storeContext(value: ContextWrite): Promise<void> {
-  const oversized = exceedsBytes(value.data, DEFAULT_CAPS.maxEntryBytes);
+  const maxBytes = DEFAULT_CAPS.maxEntryBytes;
+  let json = "";
+  let bytes = maxBytes + 1;
+  let partial = false;
   // Anything over the per-entry cap is certainly over it in bytes; skip the exact count.
-  const json = oversized ? "" : JSON.stringify(value.data);
-  const bytes = oversized ? DEFAULT_CAPS.maxEntryBytes + 1 : json.length > DEFAULT_CAPS.maxEntryBytes ? json.length : new Blob([json]).size;
+  if (!exceedsBytes(value.data, maxBytes)) {
+    const candidate = JSON.stringify(value.data);
+    const candidateBytes = new Blob([candidate]).size;
+    if (candidateBytes <= maxBytes) {
+      json = candidate;
+      bytes = candidateBytes;
+    }
+  }
+  if (json === "") {
+    const trimmed = trimTipView(value.data, maxBytes);
+    if (trimmed) {
+      const candidate = JSON.stringify(trimmed);
+      const candidateBytes = new Blob([candidate]).size;
+      if (candidateBytes <= maxBytes) {
+        json = candidate;
+        bytes = candidateBytes;
+        partial = true;
+      }
+    }
+  }
   const key = sessionCacheKey(value.hostId, value.sessionId);
   const now = Date.now();
   await mutateIndex((current, store) => {
@@ -322,8 +481,11 @@ async function storeContext(value: ContextWrite): Promise<void> {
     const self: SessionCacheEntryMeta = { key, lastOpenedAt: now, bytes };
     const evicted = new Set(planEviction([...others, self]));
     store.delete(sessionRecordId(key));
-    if (!evicted.has(key)) {
-      const record: StoredSession = { id: sessionRecordId(key), key, sessionId: value.sessionId, hostId: value.hostId ?? "local", lastOpenedAt: now, bytes, savedAt: now, json };
+    if (!evicted.has(key) && json !== "") {
+      const record: StoredSession = {
+        id: sessionRecordId(key), key, sessionId: value.sessionId, hostId: value.hostId ?? "local",
+        lastOpenedAt: now, bytes, savedAt: now, ...(partial ? { partial: true as const } : {}), json,
+      };
       store.put(record);
     }
     for (const entry of others) {
