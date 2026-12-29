@@ -208,7 +208,7 @@
   "appUpdateDialog.checkStatus": "Zkontrolovat stav",
   "appUpdateDialog.planLoading": "Kontrola vydání a připojených hostitelů…",
   "appUpdateDialog.planFailed": "Plán aktualizace se nepodařilo připravit.",
-  "appUpdateDialog.planChanged": "Vydání nebo připojení hostitelé se od zobrazení plánu změnili. Před aktualizací zkontrolujte obnovený plán.",
+  "appUpdateDialog.planChanged": "Vydání, připojení hostitelé nebo jejich spuštěné relace se od zobrazení plánu změnily. Před aktualizací zkontrolujte obnovený plán.",
   "appUpdateDialog.planExpired": "Platnost plánu aktualizace vypršela. Obnovte jej a zkontrolujte aktuální hostitele.",
   "appUpdateDialog.planRefresh": "Obnovit plán",
   "appUpdateDialog.planHostsTitle": "Hostitelé dotčení touto aktualizací",

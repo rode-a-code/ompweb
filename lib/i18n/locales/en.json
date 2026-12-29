@@ -208,7 +208,7 @@
   "appUpdateDialog.checkStatus": "Check status",
   "appUpdateDialog.planLoading": "Checking the release and connected hosts…",
   "appUpdateDialog.planFailed": "The update plan could not be prepared.",
-  "appUpdateDialog.planChanged": "The release or the connected hosts changed after the plan was shown. Review the refreshed plan before updating.",
+  "appUpdateDialog.planChanged": "The release, the connected hosts or their running sessions changed after the plan was shown. Review the refreshed plan before updating.",
   "appUpdateDialog.planExpired": "This update plan has expired. Refresh it to review the current hosts.",
   "appUpdateDialog.planRefresh": "Refresh plan",
   "appUpdateDialog.planHostsTitle": "Hosts affected by this update",

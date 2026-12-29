@@ -206,7 +206,7 @@
   "appUpdateDialog.checkStatus": "检查状态",
   "appUpdateDialog.planLoading": "正在检查版本和已连接的主机…",
   "appUpdateDialog.planFailed": "无法准备更新计划。",
-  "appUpdateDialog.planChanged": "展示计划后，版本或已连接的主机发生了变化。更新前请先查看刷新后的计划。",
+  "appUpdateDialog.planChanged": "展示计划后，版本、已连接的主机或其正在运行的会话发生了变化。更新前请先查看刷新后的计划。",
   "appUpdateDialog.planExpired": "此更新计划已过期。请刷新计划以查看当前主机。",
   "appUpdateDialog.planRefresh": "刷新计划",
   "appUpdateDialog.planHostsTitle": "受此更新影响的主机",

@@ -399,7 +399,7 @@ const { toast: testToast, toastCalls: testToastCalls } = await import("./__fixtu
 mock.module("@/components/ui/toast", () => ({
   ...realToastExports, toast: testToast, default: testToast,
 }));
-const { useAgentSession, thinkingConfirmDeadline } = await import("../hooks/useAgentSession.ts");
+const { useAgentSession, thinkingConfirmDeadline, THINKING_COALESCE_MS, resetThinkingDelivery } = await import("../hooks/useAgentSession.ts");
 const { selectSessionHistory } = await import("@/lib/session-sync");
 const { publishSessionsChanged } = await import("@/lib/session-change-bus");
 const { AgentSessionWrapper } = await import("@/lib/rpc-manager");
@@ -488,7 +488,33 @@ function callsTo(method, urlPart) {
   return world.calls.filter((c) => c.method === method && c.url.includes(urlPart));
 }
 
+/** Every `set_thinking_level` sent so far: `[url without query, level]`, oldest first. */
+function thinkingCommands() {
+  return callsTo("POST", "/api/agent/").filter(({ body }) => body?.type === "set_thinking_level").map(({ url, body }) => [url.split("?")[0], body.level]);
+}
+
+/** Holds the next `set_thinking_level` (any session); `finish(value, status)` answers it. */
+function holdThinkingLevel() {
+  const held = {};
+  world.holds.push({ match: (method, _url, body) => method === "POST" && body?.type === "set_thinking_level",
+    produce: () => new Promise((resolve) => { held.finish = (value, status = 200) => resolve({ status, value }); }) });
+  return held;
+}
+
+/** omp applies each `set_thinking_level` it is sent, as its state and the session summary then report. */
+function applyThinkingOnCommand(sid) {
+  world.respond = (method, url, body) => {
+    if (method !== "POST" || url !== `/api/agent/${sid}` || body?.type !== "set_thinking_level") return undefined;
+    Object.assign(world.sessions.get(sid), { configuredThinkingLevel: body.level, observedThinkingLevel: body.level, thinkingLevel: body.level });
+    const agent = world.agents.get(sid) ?? { running: false, state: {} };
+    agent.state = { ...agent.state, configuredThinkingLevel: body.level, thinkingLevel: body.level };
+    world.agents.set(sid, agent);
+    return jsonResponse(200, { success: true, data: {} });
+  };
+}
+
 function resetWorld() {
+  resetThinkingDelivery();
   world.esInstances.length = 0;
   world.runningStreams.length = 0;
   world.calls.length = 0;
@@ -3324,37 +3350,51 @@ test("tab returns to foreground: visibilitychange fires a mid-run reconcile poll
   assert.equal(w.latest.agentRunning, true);
 });
 
-test("state polls pause while hidden and refresh once when the tab is visible again", async (t) => {
+test("state polls keep running in a hidden tab and refresh once when the tab is visible again", async (t) => {
   resetWorld();
   primeSession("s1", [userMsg("u0", "q")]);
   t.mock.timers.enable({ apis: ["setInterval"] });
   const { w } = await startStreamingRun("s1");
+  // Server still mid-run: a poll must observe busy and NOT finish the run.
+  world.agents.set("s1", { running: true, state: { isStreaming: true } });
   const agentGets = () => world.calls.filter((call) => call.method === "GET" && call.url.startsWith("/api/agent/s1")).length;
   const baseline = agentGets();
   await act(async () => {
     t.mock.timers.tick(2_000);
-    t.mock.timers.tick(15_000);
     await Promise.resolve();
   });
-  assert.equal(agentGets(), baseline, "neither the 2 s gauge nor the 15 s reconcile polls while hidden");
+  assert.equal(agentGets(), baseline + 1, "the 2 s gauge samples in a hidden tab too");
+  await act(async () => {
+    t.mock.timers.tick(12_000);
+    await Promise.resolve();
+  });
+  assert.equal(agentGets(), baseline + 7, "the gauge keeps its 2 s cadence; no reconcile before 15 s");
+  await act(async () => {
+    t.mock.timers.tick(1_000);
+    await Promise.resolve();
+  });
+  assert.ok(agentGets() >= baseline + 8, "the 15 s reconcile polls in a hidden tab too");
+  assert.equal(w.latest.agentRunning, true, "a poll that sees omp busy keeps the run on");
+  await settle(50); // the reconcile's read (and any re-issue it coalesced) is answered
 
   world.agents.set("s1", {
     running: true,
     state: { isStreaming: true, tokensPerSecond: 42, usageLimit: { stage: "low_priority", resetsAtSec: 100 } },
   });
+  const before = agentGets();
   await act(async () => {
     visibilityState = "visible";
     document.dispatchEvent(new Event("visibilitychange"));
     await sleep(30);
   });
-  assert.equal(agentGets(), baseline + 1, "visibility refreshes the state once immediately");
+  assert.equal(agentGets(), before + 1, "visibility refreshes the state once immediately");
   assert.equal(w.latest.tokensPerSecond, 42, "the immediate poll also refreshes the gauge");
   assert.deepEqual(w.latest.usageLimit, { stage: "low_priority", resetsAtSec: 100 });
   await act(async () => {
     t.mock.timers.tick(2_000);
     await Promise.resolve();
   });
-  assert.equal(agentGets(), baseline + 2, "the gauge resumes its 2 s cadence");
+  assert.equal(agentGets(), before + 2, "the gauge keeps its 2 s cadence");
 });
 
 test("state polls ask for no system prompt; the terminal read keeps it", async () => {
@@ -6939,20 +6979,25 @@ test("a native thinking clear with no effective field replaces the old mode from
   assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], [undefined, undefined]);
 });
 
-test("a draft locks its submitted thinking choice until creation completes", async () => {
+test("a draft takes a new thinking choice while its session is created and sends it once the session exists", async () => {
   resetWorld();
   const w = await mountSession(null, undefined, { newSessionCwd: "/workspace" });
   await act(async () => { await w.latest.handleThinkingLevelChange("medium"); });
   const create = holdNext((method, url) => method === "POST" && url === "/api/agent/new");
   let creating;
   await act(async () => { creating = w.latest.resolveUploadHost(); });
-  assert.equal(callsTo("POST", "/api/agent/new")[0].body.thinkingLevel, "medium");
-  await act(async () => { await w.latest.handleThinkingLevelChange("high"); await w.latest.handleCycleThinkingLevel(); });
-  assert.deepEqual([w.latest.thinkingLevel, w.latest.thinkingLevelPending, w.latest.thinkingLevelDisabled], ["medium", true, true]);
+  assert.equal(callsTo("POST", "/api/agent/new")[0].body.thinkingLevel, "medium", "the spawn carries the level picked before it");
+  let first, second;
+  await act(async () => {
+    first = w.latest.handleThinkingLevelChange("high");
+    second = w.latest.handleThinkingLevelChange("xhigh");
+  });
+  assert.deepEqual([w.latest.thinkingLevel, w.latest.thinkingLevelDisabled], ["xhigh", false], "the newest pick shows at once and the selector stays enabled");
+  assert.equal(thinkingCommands().length, 0, "nothing is sent before the session exists");
   await act(async () => { create.release({ sessionId: "created" }); await creating; });
-  assert.equal(w.latest.thinkingLevelDisabled, false);
-  await act(async () => { await w.latest.handleThinkingLevelChange("high"); });
-  assert.deepEqual(callsTo("POST", "/api/agent/created").filter(({ body }) => body?.type === "set_thinking_level").map(({ body }) => body.level), ["high"]);
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.thinkingLevelDisabled], ["xhigh", false], "the pick carries over to the created session");
+  await act(async () => { await Promise.all([first, second]); });
+  assert.deepEqual(thinkingCommands(), [["/api/agent/created", "xhigh"]], "the newest pick alone reaches the new session");
 });
 
 test("a historical leaf rejects both thinking controls while branch history loads", async () => {
@@ -6973,7 +7018,7 @@ test("a historical leaf rejects both thinking controls while branch history load
   });
   assert.deepEqual(callsTo("POST", "/api/agent/s1").filter(({ body }) => ["set_thinking_level", "cycle_thinking_level"].includes(body?.type)), []);
   await act(async () => { read.release({ context: branch }); await selecting; });
-  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel, w.latest.thinkingLevelDisabled, w.latest.thinkingLevelPending], ["low", "low", true, false]);
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel, w.latest.thinkingLevelDisabled], ["low", "low", true]);
   await act(async () => { await w.changeLeaf(null); });
   assert.equal(w.latest.thinkingLevelDisabled, false);
 });
@@ -7085,9 +7130,10 @@ test("leaving a chat before its thinking rejection cannot notify the next chat",
   world.holds.push({ match: (_method, _url, body) => body?.type === "set_thinking_level",
     produce: () => new Promise((resolve) => { finish = resolve; }) });
   let command;
-  await act(async () => { command = a.latest.handleThinkingLevelChange("high"); await sleep(10); });
+  await act(async () => { command = a.latest.handleThinkingLevelChange("high"); });
   a.unmount();
   const b = await mountSession("b");
+  await until(() => finish, "the pick still went to the chat it was made for");
   const reads = callsTo("GET", "/api/sessions/a").length;
   await act(async () => { finish({ status: 504, value: { code: "thinking_level_timeout" } }); await command; });
   assert.equal(callsTo("GET", "/api/sessions/a").length, reads, "departed command must not refresh or notify");
@@ -7106,11 +7152,12 @@ test("a thinking confirmation arriving after a branch switch cannot overwrite it
   world.holds.push({ match: (method, url) => method === "GET" && url === "/api/sessions/s1?meta=1",
     produce: () => new Promise((resolve) => { finish = resolve; }) });
   let command;
-  await act(async () => { command = w.latest.handleThinkingLevelChange("auto"); await sleep(10); });
+  await act(async () => { command = w.latest.handleThinkingLevelChange("auto"); });
+  await until(() => finish, "the confirmation read did not start");
   await act(async () => { await w.changeLeaf("other"); });
   await act(async () => { finish({ value: { info: { configuredThinkingLevel: "auto", thinkingLevel: "low" } } }); await command; });
   assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["high", "high"]);
-  assert.equal(w.latest.thinkingLevelPending, false);
+  assert.equal(w.latest.thinkingLevelDisabled, true, "still on the branch");
 });
 test("both thinking confirmation reads carry the deadline the picker waits under", async () => {
   resetWorld();
@@ -7126,7 +7173,7 @@ test("both thinking confirmation reads carry the deadline the picker waits under
   await act(async () => { await w.latest.handleThinkingLevelChange("auto"); });
   assert.equal(signals.length, 2, "the state and metadata reads both confirm the mode");
   assert.ok(signals.every((signal) => signal instanceof AbortSignal), "a stalled read is aborted at the deadline, not awaited forever");
-  assert.equal(w.latest.thinkingLevelPending, false);
+  assert.equal(w.latest.thinkingLevelDisabled, false);
 });
 
 test("the thinking confirmation deadline aborts at its limit and can be cancelled", async () => {
@@ -7168,7 +7215,6 @@ test("the thinking picker stays closed until a branch send's live level is confi
   assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["high", "high"]);
   const state = holdNext((method, url) => method === "GET" && url === "/api/sessions/s1/state");
   await act(async () => { await w.latest.handleSend("next prompt"); await sleep(20); });
-  assert.equal(w.latest.thinkingLevelPending, false, "the branch gate is not the thinking-command flag");
   assert.equal(w.latest.thinkingLevelDisabled, true, "the branch's mode is not selectable as the live baseline");
   await act(async () => { await w.latest.handleCycleThinkingLevel(); });
   assert.equal(callsTo("POST", "/api/agent/s1").filter(({ body }) => ["set_thinking_level", "cycle_thinking_level"].includes(body?.type)).length, 0,
@@ -7231,7 +7277,8 @@ test("an expired branch confirmation leaves the live thinking level unknown", as
   const afterDeadline = [w.latest.thinkingLevelDisabled, w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel];
   await act(async () => { state.release({ running: true, state: { configuredThinkingLevel: "medium", thinkingLevel: "medium" } }); });
   const afterLateResponse = [w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel];
-  await act(async () => { await w.latest.handleThinkingLevelChange("high"); });
+  let change;
+  await act(async () => { change = w.latest.handleThinkingLevelChange("high"); t.mock.timers.tick(THINKING_COALESCE_MS); await change; });
   const sent = callsTo("POST", "/api/agent/s1").filter(({ body }) => body?.type === "set_thinking_level").map(({ body }) => body.level);
   assert.deepEqual({ afterDeadline, afterLateResponse, sent }, {
     afterDeadline: [false, undefined, undefined], afterLateResponse: [undefined, undefined], sent: ["high"],
@@ -7301,28 +7348,222 @@ test("reconnect recovers a missed mode change from summary while the wrapper is 
   assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["auto", "low"]);
 });
 
-test("idle catch-up cannot overwrite a pending thinking command", async () => {
+test("idle catch-up cannot flip a pending thinking change back", async () => {
   resetWorld();
   primeSession("s1", [userMsg("u0", "q")]);
   Object.assign(world.sessions.get("s1"), { thinkingLevel: "low" });
   const w = await mountSession("s1");
-  let releaseCommand;
-  world.holds.push({
-    match: (method, url) => method === "POST" && url === "/api/agent/s1",
-    produce: () => new Promise((resolve) => { releaseCommand = () => resolve({ value: { success: true, data: {} } }); }),
-  });
+  const held = holdThinkingLevel();
   let command;
-  await act(async () => { command = w.latest.handleThinkingLevelChange("high"); await sleep(20); });
-  assert.equal(w.latest.thinkingLevelPending, true);
+  await act(async () => { command = w.latest.handleThinkingLevelChange("high"); });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.thinkingLevelDisabled], ["high", false], "the pick shows at once and the selector stays enabled");
   await act(async () => { await w.latest.handleThinkingLevelChange("high"); });
-  assert.equal(callsTo("POST", "/api/agent/s1").filter(({ body }) => body?.type === "set_thinking_level").length, 1);
+  await until(() => held.finish, "the command did not go out");
+  assert.equal(thinkingCommands().length, 1, "picking the shown level again sends nothing");
   await act(async () => { publishSessionsChanged(["s1"]); });
   await settle();
-  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel, w.latest.thinkingLevel], [undefined, "low", "low"]);
+  assert.equal(w.latest.configuredThinkingLevel, "high", "the transcript catch-up does not flip the composer back");
   world.agents.set("s1", { running: true, state: { thinkingLevel: "high" } });
-  await act(async () => { releaseCommand(); await command; });
-  assert.equal(w.latest.thinkingLevel, "high");
-  assert.equal(w.latest.thinkingLevelPending, false);
+  await act(async () => { held.finish({ value: { success: true, data: {} } }); await command; });
+  assert.deepEqual([w.latest.thinkingLevel, w.latest.observedThinkingLevel], ["high", "high"]);
+});
+
+// ---------------------------------------------------------------------------
+// Thinking changes: shown at once, one command in flight, ordered before a message
+// ---------------------------------------------------------------------------
+
+test("a thinking pick shows at once and survives omp's own stale event while its command is out", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  Object.assign(world.sessions.get("s1"), { configuredThinkingLevel: "low", thinkingLevel: "low" });
+  world.agents.set("s1", { running: true, state: { configuredThinkingLevel: "low", thinkingLevel: "low" } });
+  const w = await mountSession("s1");
+  const held = holdThinkingLevel();
+  let change;
+  await act(async () => { change = w.latest.handleThinkingLevelChange("high"); });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.thinkingLevelDisabled], ["high", false], "the pick shows before anything is sent");
+  await until(() => held.finish, "the command did not go out");
+  // Reads that still know omp's old level: its event and a transcript catch-up.
+  await act(async () => { lastEs().emit({ type: "thinking_level_changed", configured: "low", thinkingLevel: "low" }); });
+  await act(async () => { await publishSessionsChanged(["s1"]); });
+  await settle();
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.thinkingLevelDisabled], ["high", false], "no late read flips the composer back while the change is out");
+  // The read-back after the command is authoritative: it may report another level than asked for.
+  world.agents.set("s1", { running: true, state: { configuredThinkingLevel: "medium", thinkingLevel: "medium" } });
+  Object.assign(world.sessions.get("s1"), { configuredThinkingLevel: "medium", observedThinkingLevel: "medium", thinkingLevel: "medium" });
+  await act(async () => { held.finish({ value: { success: true, data: {} } }); await change; });
+  await settle();
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel, w.latest.thinkingLevelDisabled], ["medium", "medium", false],
+    "what omp confirmed shows once the change is over");
+});
+
+test("three quick thinking picks send one command with the last level", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  Object.assign(world.sessions.get("s1"), { configuredThinkingLevel: "auto", thinkingLevel: "low" });
+  applyThinkingOnCommand("s1");
+  const w = await mountSession("s1");
+  assert.equal(w.latest.configuredThinkingLevel, "auto");
+  const changes = [];
+  await act(async () => {
+    changes.push(w.latest.handleThinkingLevelChange("low"), w.latest.handleThinkingLevelChange("medium"), w.latest.handleThinkingLevelChange("high"));
+    await sleep(THINKING_COALESCE_MS / 2);
+  });
+  assert.deepEqual([w.latest.configuredThinkingLevel, thinkingCommands()], ["high", []], "the last pick shows before anything is sent");
+  await act(async () => { await Promise.all(changes); });
+  assert.deepEqual(thinkingCommands(), [["/api/agent/s1", "high"]]);
+  assert.equal(w.latest.configuredThinkingLevel, "high");
+});
+
+test("a pick made while a thinking command is out goes when it settles, and the first read-back leaves it alone", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  Object.assign(world.sessions.get("s1"), { configuredThinkingLevel: "auto", thinkingLevel: "low" });
+  const w = await mountSession("s1");
+  const first = holdThinkingLevel();
+  let low, medium;
+  await act(async () => { low = w.latest.handleThinkingLevelChange("low"); });
+  await until(() => first.finish, "the first command did not go out");
+  await act(async () => { medium = w.latest.handleThinkingLevelChange("medium"); });
+  assert.deepEqual([w.latest.configuredThinkingLevel, thinkingCommands()], ["medium", [["/api/agent/s1", "low"]]], "the newer pick shows while one command is out");
+  const second = holdThinkingLevel();
+  world.agents.set("s1", { running: true, state: { configuredThinkingLevel: "low", thinkingLevel: "low" } });
+  await act(async () => { first.finish({ value: { success: true, data: {} } }); await sleep(20); });
+  assert.deepEqual(thinkingCommands(), [["/api/agent/s1", "low"], ["/api/agent/s1", "medium"]], "the remembered pick goes at once");
+  assert.equal(w.latest.configuredThinkingLevel, "medium", "the first read-back does not flip the newer pick");
+  world.agents.set("s1", { running: true, state: { configuredThinkingLevel: "medium", thinkingLevel: "medium" } });
+  await act(async () => { second.finish({ value: { success: true, data: {} } }); await Promise.all([low, medium]); });
+  assert.equal(w.latest.configuredThinkingLevel, "medium");
+});
+
+test("a remembered pick is skipped when omp just confirmed that very level", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  Object.assign(world.sessions.get("s1"), { configuredThinkingLevel: "high", thinkingLevel: "high" });
+  const w = await mountSession("s1");
+  const held = holdThinkingLevel();
+  let xhigh, back;
+  await act(async () => { xhigh = w.latest.handleThinkingLevelChange("xhigh"); });
+  await until(() => held.finish, "the command did not go out");
+  await act(async () => { back = w.latest.handleThinkingLevelChange("high"); });
+  assert.equal(w.latest.configuredThinkingLevel, "high");
+  // omp clamped xhigh to high: the read-back confirms the level the user went back to.
+  await act(async () => { held.finish({ value: { success: true, data: {} } }); await Promise.all([xhigh, back]); });
+  assert.deepEqual(thinkingCommands(), [["/api/agent/s1", "xhigh"]], "the pick omp just confirmed is not sent again");
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.thinkingLevelDisabled], ["high", false]);
+});
+
+test("a failure of an older thinking command does not undo the newer pick", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  Object.assign(world.sessions.get("s1"), { configuredThinkingLevel: "low", thinkingLevel: "low" });
+  const w = await mountSession("s1");
+  const first = holdThinkingLevel();
+  let medium, high;
+  await act(async () => { medium = w.latest.handleThinkingLevelChange("medium"); });
+  await until(() => first.finish, "the first command did not go out");
+  await act(async () => { high = w.latest.handleThinkingLevelChange("high"); });
+  const second = holdThinkingLevel();
+  await act(async () => { first.finish({ error: "Unsupported level" }, 400); await sleep(20); });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.notices], ["high", []], "the refused older pick neither flips the newer one nor explains itself");
+  assert.deepEqual(thinkingCommands(), [["/api/agent/s1", "medium"], ["/api/agent/s1", "high"]], "the newer pick goes anyway");
+  Object.assign(world.sessions.get("s1"), { configuredThinkingLevel: "high", observedThinkingLevel: "high", thinkingLevel: "high" });
+  await act(async () => { second.finish({ value: { success: true, data: {} } }); await Promise.all([medium, high]); });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.notices], ["high", []]);
+});
+
+test("the cycle hotkey steps the selector's ladder from the level on screen through the set path", async () => {
+  resetWorld();
+  world.models = { models: {}, modelList: [{ id: "m1", name: "M1", provider: "test" }], defaultModel: null, thinkingLevels: { "test:m1": ["off", "low", "high"] } };
+  primeSession("s1", [userMsg("u0", "q")]);
+  Object.assign(world.sessions.get("s1"), { model: { provider: "test", modelId: "m1" }, configuredThinkingLevel: "low", thinkingLevel: "low" });
+  applyThinkingOnCommand("s1");
+  const w = await mountSession("s1");
+  let cycle;
+  await act(async () => { cycle = w.latest.handleCycleThinkingLevel(); });
+  assert.deepEqual([w.latest.configuredThinkingLevel, thinkingCommands()], ["high", []], "the next level shows at once, before anything is sent");
+  await act(async () => { await cycle; });
+  await act(async () => { await w.latest.handleCycleThinkingLevel(); });
+  await act(async () => { await w.latest.handleCycleThinkingLevel(); });
+  assert.deepEqual(thinkingCommands(), [["/api/agent/s1", "high"], ["/api/agent/s1", "auto"], ["/api/agent/s1", "off"]], "low, high, auto, off: the selector's order, wrapping");
+  assert.equal(callsTo("POST", "/api/agent/s1").some(({ body }) => body?.type === "cycle_thinking_level"), false);
+  assert.equal(w.latest.configuredThinkingLevel, "off");
+});
+
+test("a message sent right after a thinking change waits for the level command's answer, then goes", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  Object.assign(world.sessions.get("s1"), { configuredThinkingLevel: "low", thinkingLevel: "low" });
+  const w = await mountSession("s1");
+  const held = holdThinkingLevel();
+  let change, result;
+  await act(async () => {
+    change = w.latest.handleThinkingLevelChange("high");
+    const sending = w.latest.handleSend("run with high").then((outcome) => { result = outcome; });
+    await sleep(20);
+    assert.deepEqual([thinkingCommands(), world.outbox.map((entry) => entry.message), result],
+      [[["/api/agent/s1", "high"]], [], undefined], "the pick goes out at once and the message waits for its answer");
+    held.finish({ value: { success: true, data: {} } });
+    await sending;
+  });
+  assert.deepEqual([result, world.outbox.map((entry) => entry.message)], [{ status: "accepted" }, ["run with high"]], "the message is stored once the level is answered");
+  await act(async () => { lastEs().open(); await sleep(20); }); // the dispatcher sees the session observed
+  const types = postedSince(0).map((body) => body?.type);
+  assert.ok(types.indexOf("set_thinking_level") < types.indexOf("prompt"), `the prompt follows the level command: ${types.join(", ")}`);
+  assert.equal(types.filter((type) => type === "prompt").length, 1);
+  await act(async () => { await change; });
+});
+
+test("a message still goes when the thinking command before it never answers", async (t) => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  Object.assign(world.sessions.get("s1"), { configuredThinkingLevel: "low", thinkingLevel: "low" });
+  const w = await mountSession("s1");
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const held = holdThinkingLevel();
+  let change, result;
+  await act(async () => {
+    change = w.latest.handleThinkingLevelChange("high");
+    const sending = w.latest.handleSend("go anyway").then((outcome) => { result = outcome; });
+    await Promise.resolve();
+    t.mock.timers.tick(2_000);
+    await sending;
+  });
+  assert.deepEqual([result, thinkingCommands(), w.latest.configuredThinkingLevel], [{ status: "accepted" }, [["/api/agent/s1", "high"]], "high"],
+    "the wait is bounded; the pick stays on screen and its command is still out");
+  await act(async () => { held.finish({ value: { success: true, data: {} } }); await change; });
+});
+
+test("a pending thinking pick belongs to its chat: switching chats still sends it there and never shows it on the other", async () => {
+  resetWorld();
+  for (const id of ["a", "b"]) primeSession(id, [userMsg("u0", id)]);
+  Object.assign(world.sessions.get("a"), { configuredThinkingLevel: "low", thinkingLevel: "low" });
+  Object.assign(world.sessions.get("b"), { configuredThinkingLevel: "auto", thinkingLevel: "low" });
+  // The sidebar switches chats by unmounting one chat and mounting the other.
+  const mount = (sid) => ownRoot(renderHook(() => useAgentSession({ session: sessionInfo(sid), newSessionCwd: null }), { wrapper: TestRoot }));
+  const first = mount("a");
+  await settle();
+  const held = holdThinkingLevel();
+  let change;
+  await act(async () => { change = first.result.current.handleThinkingLevelChange("high"); });
+  assert.equal(first.result.current.configuredThinkingLevel, "high");
+  await act(async () => { first.unmount(); });
+  const second = mount("b");
+  await settle();
+  assert.equal(second.result.current.configuredThinkingLevel, "auto", "the other chat shows its own level");
+  await until(() => held.finish, "the pick still went to the chat it was made for");
+  assert.deepEqual(thinkingCommands(), [["/api/agent/a", "high"]]);
+  // Back on the first chat while its command is still out: the pick is what shows, and its read-back lands here.
+  await act(async () => { second.unmount(); });
+  const back = mount("a");
+  await settle();
+  assert.equal(back.result.current.configuredThinkingLevel, "high", "back on its chat, the pick on its way is what shows");
+  const reads = callsTo("GET", "/api/sessions/a/state").length;
+  world.agents.set("a", { running: true, state: { configuredThinkingLevel: "high", thinkingLevel: "high" } });
+  await act(async () => { held.finish({ value: { success: true, data: {} } }); await change; });
+  assert.deepEqual([back.result.current.configuredThinkingLevel, back.result.current.observedThinkingLevel], ["high", "high"]);
+  assert.equal(callsTo("GET", "/api/sessions/a/state").length, reads + 1, "the read-back lands on the chat it belongs to");
+  back.unmount();
 });
 
 test("failed cold-read reconnects never issue process-starting registrations", async (t) => {

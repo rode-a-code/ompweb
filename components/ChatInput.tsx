@@ -2093,7 +2093,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       }
 
       // Shift+Tab cycles the thinking levels the selector offers, wrapping
-      // round, like omp's terminal UI. Leave focus movement to menus and IME.
+      // round, like omp's terminal UI, from the level on screen (the hook shows
+      // a pending change at once, so quick presses step through the levels).
+      // Leave focus movement to menus and IME.
       if (e.key === "Tab" && e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
         if (isComposing || historyMenuOpen || slashMenuOpen || atMenuOpen) return;
         if (!onThinkingLevelChange) return;
@@ -2460,7 +2462,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         : configuredThinkingLevel && configuredThinkingLevel !== "auto"
           ? t("chatInput.intelligenceIndexOtherLevel", { value: thinkingIntelligence.value, level: configuredThinkingLevel })
           : t("chatInput.intelligenceIndexModel", { value: thinkingIntelligence.value });
-  // A pending change or an earlier branch can lock an already open picker.
+  // An earlier branch or its pending live confirmation can lock an already open picker; a change on its way cannot.
   useEffect(() => {
     if (thinkingDisabled) setThinkingDropdownOpen(false);
   }, [thinkingDisabled]);

@@ -76,7 +76,26 @@ test("Shift+Tab cycles the selector's thinking levels and wraps, even during a r
   assert.deepEqual(changes, ["high", "auto", "off", "low"], "wraps round");
 });
 
-test("Shift+Tab stays in the composer while the previous thinking change is pending", (t) => {
+test("Shift+Tab steps from the level on screen while earlier picks are still on their way", (t) => {
+  t.after(cleanup);
+  const changes = [];
+  const props = { onSend() {}, availableThinkingLevels: ["off", "low", "high"], onThinkingLevelChange: level => changes.push(level) };
+  const view = render(React.createElement(ChatInput, { ...props, configuredThinkingLevel: "low" }));
+  const textarea = view.container.querySelector("textarea");
+  const trigger = view.container.querySelector(".composer-thinking-control > button");
+  fireEvent.click(trigger);
+  // The hook shows each pick at once; nothing disables the control in between.
+  for (const shown of ["low", "high", "auto"]) {
+    view.rerender(React.createElement(ChatInput, { ...props, configuredThinkingLevel: shown }));
+    assert.equal(trigger.disabled, false, `${shown}: the selector stays enabled`);
+    assert.ok(view.container.querySelector('[role="menu"]'), `${shown}: the open picker stays open`);
+    const notPrevented = fireEvent.keyDown(textarea, { key: "Tab", shiftKey: true });
+    assert.equal(notPrevented, false, "focus does not escape");
+  }
+  assert.deepEqual(changes, ["high", "auto", "off"]);
+});
+
+test("Shift+Tab stays in the composer and sends nothing while an earlier branch disables the selector", (t) => {
   t.after(cleanup);
   const changes = [];
   const view = render(React.createElement(ChatInput, {
@@ -87,7 +106,7 @@ test("Shift+Tab stays in the composer while the previous thinking change is pend
     onThinkingLevelChange: (level) => changes.push(level),
   }));
   const notPrevented = fireEvent.keyDown(view.container.querySelector("textarea"), { key: "Tab", shiftKey: true });
-  assert.equal(notPrevented, false, "focus does not escape while thinking is pending");
+  assert.equal(notPrevented, false, "focus does not escape while the selector is disabled");
   assert.deepEqual(changes, []);
 });
 

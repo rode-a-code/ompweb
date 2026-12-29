@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo, useReducer } from "react";
+import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo, useReducer, useSyncExternalStore } from "react";
 import type {
   AgentMessage,
   BashExecutionMessage,
@@ -24,7 +24,7 @@ import { normalizeToolCalls } from "@/lib/normalize";
 import { hasContentToHold, hasVisibleAssistantContent } from "@/lib/assistant-response";
 import { useFollowBottom } from "@/hooks/useFollowBottom";
 import { captureScrollDistance } from "@/lib/chat-lazy-load";
-import type { ThinkingModelMeta } from "@/lib/thinking-levels";
+import { resolveAvailableThinkingLevels, selectableThinkingLevels, type ThinkingModelMeta } from "@/lib/thinking-levels";
 import { HostOfflineError, TransportLostError, getOutboxScope, rememberOutboxScope, sendAgentCommand, setSessionAdvisorSpawn } from "@/lib/agent-client";
 import type { HostStatus } from "@/lib/hosts/host";
 import type { SessionReadValue } from "@/lib/hosts/session-ops";
@@ -344,6 +344,63 @@ function observedLevel(source?: Pick<AgentStateResponse, "thinkingLevel" | "obse
  * at 30 s, so a stalled state or metadata read must not keep the picker disabled past it. */
 export const THINKING_CONFIRM_TIMEOUT_MS = 30_000;
 
+/** How long a thinking pick waits for the next one before its command goes, so stepping over several levels with
+ *  Shift+Tab sends one command. A message on its way flushes it at once. */
+export const THINKING_COALESCE_MS = 250;
+
+/** How long a send waits at most, counted from the thinking command's own start. Until then the message is stored
+ *  nowhere, so this stays short. Omp having to start first takes longer and needs no wait: the command is already with
+ *  the server, which hands it to the starting omp before it delivers the message. */
+const THINKING_SEND_WAIT_MS = 2_000;
+
+/** A thinking level the user picked for a session and omp has not confirmed yet. `level` undefined asks omp for its own
+ *  next level (a model whose ladder is unknown here), so there is nothing to show for it. */
+interface ThinkingWish {
+  level: ThinkingLevelOption | undefined;
+}
+
+/** A session's thinking changes on their way to omp: the chain sending them (null once idle), the command it sent last
+ *  (its wish, when it went and its answer, before the read-back), the coalescing timer and the callers waiting for the
+ *  change they made to settle. */
+interface ThinkingQueue {
+  delivery: Promise<void> | null;
+  command: { wish: ThinkingWish; sentAt: number; answered: Promise<void>; done: boolean } | null;
+  timer: ReturnType<typeof setTimeout> | null;
+  waiters: Set<() => void>;
+}
+
+// Wishes and queues live outside the hook: a chat switch unmounts the hook that made a pick (ChatWindow is keyed by
+// session), while its command must still reach its session, alone, and a chat mounted meanwhile must show the wish.
+const thinkingWishes = new Map<string, ThinkingWish>();
+const thinkingQueues = new Map<string, ThinkingQueue>();
+let thinkingWishesRevision = 0;
+const thinkingWishListeners = new Set<() => void>();
+function setThinkingWish(sid: string, wish: ThinkingWish | null) {
+  if (wish) thinkingWishes.set(sid, wish);
+  else thinkingWishes.delete(sid);
+  thinkingWishesRevision += 1;
+  for (const notify of thinkingWishListeners) notify();
+}
+
+/** What the chat showing a session lends a thinking command that settles after a chat switch (the sending chat may be
+ *  unmounted by then): its confirming read of the level and its notice board. Keyed by session. */
+interface ThinkingReader {
+  confirm: (sid: string) => Promise<string | undefined>;
+  notify: (notice: { message: string; type?: NoticeType }) => void;
+}
+const thinkingReaders = new Map<string, ThinkingReader>();
+function subscribeThinkingWishes(notify: () => void) {
+  thinkingWishListeners.add(notify);
+  return () => { thinkingWishListeners.delete(notify); };
+}
+/** Drops every wish and queue with whatever is still in flight for them: a test's fresh world. */
+export function resetThinkingDelivery() {
+  thinkingWishes.clear();
+  thinkingQueues.clear();
+  thinkingReaders.clear();
+  thinkingWishesRevision += 1;
+}
+
 /** Aborts after `ms` unless cancelled: an AbortController and a timer, not AbortSignal.timeout, because older
  * browsers lack it. */
 export function thinkingConfirmDeadline(ms = THINKING_CONFIRM_TIMEOUT_MS): { signal: AbortSignal; cancel: () => void } {
@@ -568,12 +625,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [{ configuredThinkingLevel, observedThinkingLevel }, setSessionThinking] = useState<{
     configuredThinkingLevel?: string; observedThinkingLevel?: string;
   }>({});
-  const [thinkingLevelPending, setThinkingLevelPending] = useState(false);
-  // Separate from thinkingLevelPending: the branch-to-live confirmation must not be released early by the
-  // finally in ensureNewSession or changeThinking.
+  // True only while the branch-to-live confirmation runs: its own flag, so nothing else releases it early.
   const [branchConfirmPending, setBranchConfirmPending] = useState(false);
   const branchConfirmationRef = useRef<symbol | null>(null);
-  const thinkingPendingRef = useRef(false);
+  // The thinking level the user picked for a session and omp has not confirmed yet (module scope, so it outlives the
+  // chat that picked it). The composer shows it at once and every other read (polls, events, transcript sync) fills
+  // the confirmed pair behind it until the read-back after its command lands.
+  useSyncExternalStore(subscribeThinkingWishes, () => thinkingWishesRevision, () => thinkingWishesRevision);
   // A model update need not report a mode or an observation. Only a new
   // value for the same field, or a real branch change, supersedes its read.
   const thinkingModeSeqRef = useRef(0);
@@ -1025,6 +1083,15 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     [isNew, newSessionModel, newSessionDefaultModel, currentModelOverride, liveModelMeta, data?.context.model, pendingModel],
   );
 
+  // The levels the composer's selector offers for the display model, in its order: the cycle hotkey steps them from
+  // the level on screen like Shift+Tab does. Null when neither the catalog nor the live state knows the model.
+  const thinkingLadder = useMemo(() => {
+    const available = displayModel
+      ? resolveAvailableThinkingLevels(modelThinkingLevels[`${displayModel.provider}:${displayModel.modelId}`], displayModel, liveModelMeta)
+      : null;
+    return available ? selectableThinkingLevels(available) : null;
+  }, [displayModel, modelThinkingLevels, liveModelMeta]);
+
   // Without live omp state (new or idle session), predict omp's own answer
   // from the catalog: Claude low priority is the shared config setting
   // (global); the flex tier is per session and starts off.
@@ -1292,12 +1359,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // idle-disposed session restarts omp, which re-resolves the model from the
   // session file — the freshly resolved model (and clamped thinking level)
   // must reach the composer so the ladder/active level match reality.
+  // Answers the configured thinking level a confirming read reported (undefined when it did not).
   const refreshLiveModelState = useCallback(async (
     sid: string, confirmThinking = false, confirmedInitialThinking?: string,
     confirmation?: { signal: AbortSignal; isCurrent: () => boolean },
-  ) => {
-    if (confirmation && !confirmation.isCurrent()) return;
+  ): Promise<string | undefined> => {
+    if (confirmation && !confirmation.isCurrent()) return undefined;
     const token = beginAuthoritativeModelSync();
+    let confirmed: string | undefined;
     const branch = branchRevisionRef.current;
     const observationToken = thinkingObservationSeqRef.current;
     const modeToken = confirmThinking ? ++thinkingModeSeqRef.current : undefined;
@@ -1309,7 +1378,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         fetch(`/api/sessions/${encodeURIComponent(sid)}/state`, { signal }).then((res) => res.ok ? res.json() as Promise<{ running: boolean; state?: AgentStateResponse }> : null).catch(() => null),
         confirmThinking ? readSessionMetadata(sid, signal) : undefined,
       ]);
-      if (!hookAliveRef.current || sessionIdRef.current !== sid || branchRevisionRef.current !== branch || (confirmation && !confirmation.isCurrent())) return;
+      if (!hookAliveRef.current || sessionIdRef.current !== sid || branchRevisionRef.current !== branch || (confirmation && !confirmation.isCurrent())) return confirmed;
       if (agentState) updateGoal((view) => view.applyState(goalRead, agentState));
       const modelCurrent = token === authoritativeModelSeqRef.current;
       if (catchUp.view().leafId === null && modeToken === thinkingModeSeqRef.current) {
@@ -1320,10 +1389,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setSessionThinking((prev) => ({ configuredThinkingLevel: configured,
           observedThinkingLevel: observationCurrent ? observed : prev.observedThinkingLevel }));
         if (observationCurrent && observed !== undefined) setThinkingLevel(observed);
+        confirmed = configured;
       } else if (!confirmThinking && modelCurrent && agentState?.state) applyLiveThinking(agentState.state);
-      if (!modelCurrent) return;
+      if (!modelCurrent) return confirmed;
       if (agentState) applyAuthoritativeModel(toThinkingModelMeta(agentState.state?.model), token);
-      if (!agentState) return;
+      if (!agentState) return confirmed;
       // Fast mode is family-scoped in omp: switching to a fast-supported
       // model flips the child's state without any event, so the composer
       // toggle must re-sync from the refreshed state.
@@ -1347,7 +1417,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } finally {
       deadline?.cancel();
     }
+    return confirmed;
   }, [applyAuthoritativeModel, applyLiveThinking, beginAuthoritativeModelSync, catchUp, goalView, updateGoal]);
+  const refreshLiveModelStateRef = useRef(refreshLiveModelState);
+  refreshLiveModelStateRef.current = refreshLiveModelState;
 
   const confirmBranchLiveThinking = useCallback(async (sid: string, catchUpFirst = false) => {
     const branch = branchRevisionRef.current;
@@ -1779,7 +1852,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (!isNew) return sessionIdRef.current;
     if ((newSessionCreationId || newSessionPoolId || newSessionProjectId) && !pooled) throw new Error(translate("agentSession.invalidPoolTarget"));
     if (ensuringNewSessionRef.current) return ensuringNewSessionRef.current;
-    setThinkingLevelPending(true);
 
     const promise = (async () => {
       const selectedModel = newSessionModel ?? newSessionDefaultModel;
@@ -1869,7 +1941,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       return await promise;
     } finally {
       ensuringNewSessionRef.current = null;
-      if (hookAliveRef.current) setThinkingLevelPending(false);
     }
   }, [advisorEnabled, isNew, pooled, newSessionCwd, newSessionHostId, newSessionCreationId, newSessionPoolId, newSessionProjectId, newSessionInitialization, onNewSessionInitialization, newSessionModel, newSessionDefaultModel, toolPreset, thinkingLevel, promoteNewSession, addNotice]);
 
@@ -2072,7 +2143,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // resets retry backoff and catches up the persisted transcript.
       const attached = () => {
         restore();
-        if (resuming && !thinkingPendingRef.current && !catchUp.view().leafId) void refreshLiveModelState(sid, true, typeof readInitialThinking === "string" ? readInitialThinking : undefined);
+        if (resuming && !thinkingQueues.has(sid) && !catchUp.view().leafId) void refreshLiveModelState(sid, true, typeof readInitialThinking === "string" ? readInitialThinking : undefined);
         readInitialThinking = false;
         resuming = false;
         void catchUp.request();
@@ -2690,18 +2761,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       && sessionIdRef.current === sid
     ) {
       await delay(BASH_STATE_RECONCILE_MS);
-      // A hidden tab does not poll the server: it waits for the page to be shown again, then checks at once.
-      if (document.visibilityState !== "visible") {
-        await new Promise<void>((resolve) => {
-          const onVisible = () => {
-            if (document.visibilityState !== "visible") return;
-            document.removeEventListener("visibilitychange", onVisible);
-            resolve();
-          };
-          document.addEventListener("visibilitychange", onVisible);
-        });
-        if (bashRecoveryIdRef.current !== recoveryId || sessionIdRef.current !== sid) return;
-      }
       try {
         const res = await fetch(`/api/agent/${encodeURIComponent(sid)}?systemPrompt=0`);
         if (!res.ok) continue;
@@ -2808,8 +2867,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   // Recovery net for missed SSE events: while a prompt or compaction runs, verify
   // against the server periodically and whenever the tab returns to the
-  // foreground or the network comes back. The interval pauses while the tab is
-  // hidden; returning to the foreground reconciles immediately.
+  // foreground or the network comes back. This fixes missed `agent_end` events
+  // from background tabs or half-open connections.
   useEffect(() => {
     const reconcile = () => {
       // Read the ref on every tick: for brand-new sessions the id is
@@ -2822,29 +2881,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         reconcileBtw(sid);
       }
     };
-    let interval: NodeJS.Timeout | undefined;
-    const stopInterval = () => {
-      if (interval === undefined) return;
-      clearInterval(interval);
-      interval = undefined;
-    };
-    const startInterval = () => {
-      if (interval !== undefined || !(agentRunning || isCompacting) || document.visibilityState !== "visible") return;
-      interval = setInterval(reconcile, AGENT_STATE_RECONCILE_MS);
-    };
     const onVisible = () => {
-      if (document.visibilityState !== "visible") {
-        stopInterval();
-        return;
-      }
-      startInterval();
-      reconcile();
+      if (document.visibilityState === "visible") reconcile();
     };
-    startInterval();
+    const interval = agentRunning || isCompacting ? setInterval(reconcile, AGENT_STATE_RECONCILE_MS) : undefined;
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("online", reconcile);
     return () => {
-      stopInterval();
+      clearInterval(interval);
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("online", reconcile);
     };
@@ -2898,8 +2942,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
     wasRunningForGaugeRef.current = true;
     let cancelled = false;
-    let id: NodeJS.Timeout | undefined;
-    const sample = () => {
+    const id = setInterval(() => {
       const sid = sessionIdRef.current;
       if (!sid) return;
       const revision = scheduledRevisionRef.current;
@@ -2911,27 +2954,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           applyGaugeState(data?.state, revision);
         })
         .catch(() => {});
-    };
-    const stop = () => {
-      if (id === undefined) return;
-      clearInterval(id);
-      id = undefined;
-    };
-    const start = () => {
-      if (id !== undefined) return;
-      id = setInterval(sample, 2000);
-    };
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") start();
-      else stop();
-    };
-    if (document.visibilityState === "visible") start();
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      cancelled = true;
-      stop();
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
+    }, 2000);
+    return () => { cancelled = true; clearInterval(id); };
   }, [agentRunning, applyGaugeState]);
 
   // A different session starts from a clean slate — no stale gauge carry-over.
@@ -3882,9 +3906,128 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     },
   };
 
+  // A thinking change shows in the composer at once and reaches omp one request at a time per session. Picks within
+  // THINKING_COALESCE_MS of each other become one command; a pick made while a command is out is remembered and goes
+  // when that one settles (skipped when omp just confirmed that very level), so a failure of the older request never
+  // undoes the newer choice. Until the read-back after its command lands the wanted level stays on screen, and every
+  // other read (polls, events, transcript sync) only fills the confirmed pair behind it.
+  const deliverThinking = useCallback(async (sid: string): Promise<void> => {
+    for (;;) {
+      const queue = thinkingQueues.get(sid);
+      const wish = thinkingWishes.get(sid);
+      if (!queue || !wish) {
+        thinkingQueues.delete(sid);
+        return;
+      }
+      const waiting = queue.waiters;
+      queue.waiters = new Set();
+      thinkingModeSeqRef.current += 1;
+      authoritativeModelSeqRef.current += 1;
+      modelCommandPendingRef.current += 1;
+      let outcome: "confirmed" | "refused" | "unknown" = "confirmed";
+      let failure: unknown;
+      let confirmed: string | undefined;
+      try {
+        const request = sendAgentCommand(sid, wish.level === undefined ? { type: "cycle_thinking_level" } : { type: "set_thinking_level", level: wish.level });
+        const answer = () => { command.done = true; };
+        const command: NonNullable<ThinkingQueue["command"]> = { wish, sentAt: Date.now(), answered: request.then(answer, answer), done: false };
+        queue.command = command;
+        try {
+          await request;
+        } catch (error) {
+          failure = error;
+          outcome = thinkingDeliveryUnknown(error) ? "unknown" : "refused";
+        }
+        // The chat showing the session now (the one that picked it, or a later mount of it) reads the level back, which
+        // also settles a newer pick made meanwhile (skipped when omp just confirmed that level). That newer choice is
+        // the one on screen, so the request it replaced keeps silent about its own failure.
+        const reader = thinkingReaders.get(sid);
+        const superseded = thinkingWishes.get(sid) !== wish;
+        if (reader) {
+          if (outcome === "refused") {
+            if (!superseded) reader.notify({ type: "error", message: failure instanceof Error ? failure.message : String(failure) });
+          } else {
+            if (outcome === "unknown" && !superseded) reader.notify({ type: "warning", message: translate("agentSession.thinkingChangeUnconfirmed") });
+            confirmed = await reader.confirm(sid);
+          }
+        }
+      } finally {
+        modelCommandPendingRef.current -= 1;
+      }
+      // Over: the read-back (or a definite refusal) put the confirmed pair back on screen, unless a newer choice waits.
+      if (thinkingWishes.get(sid) === wish) setThinkingWish(sid, null);
+      for (const resolve of waiting) resolve();
+      const newest = thinkingWishes.get(sid);
+      if (!newest || (outcome !== "refused" && newest.level !== undefined && newest.level === confirmed)) {
+        if (newest) setThinkingWish(sid, null);
+        for (const resolve of queue.waiters) resolve();
+        thinkingQueues.delete(sid);
+        return;
+      }
+    }
+  }, []);
+
+  /** A message on its way runs with the level just picked: the session's wanted level goes out now, and the message
+   *  waits until omp answered it, not for the read-back (bounded: a slow or hung command must not hold the message back). */
+  const settleThinkingLevel = useCallback(async (sid: string) => {
+    const queue = thinkingQueues.get(sid);
+    if (!queue) return;
+    if (queue.timer !== null) {
+      clearTimeout(queue.timer);
+      queue.timer = null;
+      queue.delivery = deliverThinking(sid);
+    }
+    const deadline = (queue.command?.sentAt ?? Date.now()) + THINKING_SEND_WAIT_MS;
+    while (queue.command && !(queue.command.done && queue.command.wish === (thinkingWishes.get(sid) ?? queue.command.wish))) {
+      const left = deadline - Date.now();
+      if (left <= 0) return;
+      // An answered command with a newer pick behind it: the chain sends that one after its read-back.
+      await Promise.race([queue.command.done ? delay(50) : queue.command.answered, delay(left)]);
+    }
+  }, [deliverThinking]);
+
+  // Hotkeys and picker commits share delivery, ownership and read-back rules. Answers once the change settled.
+  const changeThinking = useCallback(async (level?: ThinkingLevelOption): Promise<void> => {
+    if (catchUp.view().leafId !== null || branchConfirmationRef.current !== null) return;
+    let sid = sessionIdRef.current;
+    if (!sid) {
+      // A new chat carries its level into the spawn, so no command goes for it; one whose session is being created
+      // already takes the pick too, and its command follows once the session exists.
+      if (level !== undefined) setThinkingLevel(level);
+      // A failed creation already explained itself elsewhere; the pick stays the draft's level.
+      const creating = isNew ? ensuringNewSessionRef.current : null;
+      sid = creating ? await creating.catch(() => null) : null;
+      if (!sid) return;
+    }
+    if (level !== undefined && (thinkingWishes.get(sid)?.level ?? configuredThinkingLevel) === level) return;
+    const queue: ThinkingQueue = thinkingQueues.get(sid) ?? { delivery: null, command: null, timer: null, waiters: new Set() };
+    thinkingQueues.set(sid, queue);
+    setThinkingWish(sid, { level });
+    // One command at a time: a pick while one is out is remembered for the delivery under way; otherwise it goes
+    // after a short pause, so stepping over several levels sends one command (a message on its way flushes it).
+    if (!queue.delivery && queue.timer === null) {
+      queue.timer = setTimeout(() => {
+        queue.timer = null;
+        queue.delivery = deliverThinking(sid);
+      }, THINKING_COALESCE_MS);
+    }
+    return new Promise<void>((resolve) => { queue.waiters.add(resolve); });
+  }, [catchUp, configuredThinkingLevel, deliverThinking, isNew]);
+
+  /** Ctrl/⌘+Alt+T steps the selector's ladder from the level on screen, like Shift+Tab; omp picks its own next level
+   *  only for a model whose ladder is unknown here. */
+  const handleCycleThinkingLevel = useCallback((): Promise<void> => {
+    if (!thinkingLadder) return changeThinking();
+    const shown = isNew && !sessionIdRef.current ? thinkingLevel
+      : thinkingWishes.get(sessionIdRef.current ?? "")?.level ?? configuredThinkingLevel;
+    return changeThinking(thinkingLadder[(thinkingLadder.indexOf(shown ?? "") + 1) % thinkingLadder.length]);
+  }, [changeThinking, configuredThinkingLevel, isNew, thinkingLadder, thinkingLevel]);
+
   /** Holds a message in the outbox (docs/specs/2026-11-04-message-outbox-design.md): true once this browser has
    * stored it, after which omp-web delivers it whatever this tab does next. It shows as a held bubble until omp has it. */
   const holdMessage = useCallback(async (sid: string, mode: OutboxMode, message: string, images?: Pick<AttachedImage, "data" | "mimeType">[], uploads?: string[], uploadProofs?: Record<string, string>, replaces?: string) => {
+    // It runs with the thinking level just picked: that command goes out first.
+    await settleThinkingLevel(sid);
     try {
       await addToOutbox({
         id: newOutboxId(),
@@ -3909,7 +4052,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (!eventSourceRef.current) void connectEvents(sid, "connected");
     }
     return true;
-  }, [addNotice, connectEvents, advisorEnabled, resumeFollow]);
+  }, [addNotice, connectEvents, advisorEnabled, resumeFollow, settleThinkingLevel]);
 
   const snapshotRunEntries = useCallback(async (sid: string) => {
     // Read immediately before dispatch, not from React's last rendered state:
@@ -4056,6 +4199,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
             const previousEntryIds = await snapshotRunEntries(sid);
             if (promptRunIdRef.current === promptRunId) runPreviousEntryIdsRef.current = previousEntryIds;
           }
+          // The first prompt runs with the thinking level just picked too.
+          await settleThinkingLevel(sid);
           promptIssued = true;
           queuedBehindShell = isQueuedWhileShellRunning(await sendAgentCommand(sid, {
             type: "prompt",
@@ -4125,7 +4270,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       dispatch({ type: "end" });
       return mayHaveRun ? { status: "accepted" } : { status: "rejected", recoveryKey: sessionIdRef.current ?? recoveryKey };
     }
-  }, [catchUp, eventCoalescer, isNew, pooled, newSessionPoolId, newSessionProjectId, newSessionCwd, newSessionHostId, newSessionModel, session, ensureNewSession, ensureEventsConnected, promoteNewSession, onSessionCreated, waitForPromptSettlement, addNotice, refreshSubagentRoster, clearLiveToolResults, clearTerminalReconcileTimer, snapshotRunEntries, holdMessage, confirmBranchLiveThinking, resumeFollow]);
+  }, [catchUp, eventCoalescer, isNew, pooled, newSessionPoolId, newSessionProjectId, newSessionCwd, newSessionHostId, newSessionModel, session, ensureNewSession, ensureEventsConnected, promoteNewSession, onSessionCreated, waitForPromptSettlement, addNotice, refreshSubagentRoster, clearLiveToolResults, clearTerminalReconcileTimer, snapshotRunEntries, holdMessage, confirmBranchLiveThinking, resumeFollow, settleThinkingLevel]);
 
   /** Abort the running agent and send the message as a fresh prompt
    * (abort_and_prompt). Only valid mid-run; the old turn's agent_end is
@@ -4700,42 +4845,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       modelCommandPendingRef.current -= 1;
     }
   }, [addNotice, refreshLiveModelState]);
-
-  // Hotkeys and picker commits share delivery, ownership and read-back rules.
-  const changeThinking = useCallback(async (level?: ThinkingLevelOption) => {
-    if (catchUp.view().leafId !== null || ensuringNewSessionRef.current || thinkingPendingRef.current || branchConfirmationRef.current !== null) return;
-    const sid = sessionIdRef.current;
-    if (!sid) {
-      if (level !== undefined) setThinkingLevel(level);
-      return;
-    }
-    if (level !== undefined && configuredThinkingLevel === level) return;
-    const branch = branchRevisionRef.current;
-    const current = () => hookAliveRef.current && sessionIdRef.current === sid && branchRevisionRef.current === branch;
-    thinkingPendingRef.current = true;
-    setThinkingLevelPending(true);
-    thinkingModeSeqRef.current += 1;
-    authoritativeModelSeqRef.current += 1;
-    modelCommandPendingRef.current += 1;
-    try {
-      try {
-        await sendAgentCommand(sid, level === undefined ? { type: "cycle_thinking_level" } : { type: "set_thinking_level", level });
-      } catch (error) {
-        if (!current()) return;
-        if (!thinkingDeliveryUnknown(error)) {
-          addNotice({ type: "error", message: error instanceof Error ? error.message : String(error) });
-          return;
-        }
-        addNotice({ type: "warning", message: translate("agentSession.thinkingChangeUnconfirmed") });
-      }
-      if (current()) await refreshLiveModelState(sid, true);
-    } finally {
-      modelCommandPendingRef.current -= 1;
-      thinkingPendingRef.current = false;
-      if (hookAliveRef.current) setThinkingLevelPending(false);
-    }
-  }, [addNotice, catchUp, configuredThinkingLevel, refreshLiveModelState]);
-  const handleCycleThinkingLevel = useCallback(() => changeThinking(), [changeThinking]);
 
   /** Stop an in-progress automatic retry from the retry banner. */
   const handleAbortRetry = useCallback(async () => {
@@ -5464,6 +5573,15 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [attachLiveRun]);
 
+  // The chat showing a session lends the thinking delivery its confirming read and notice board ( ThinkingReader): a
+  // command that settles after a chat switch is reported by the chat mounted now, not by the one that sent it.
+  useEffect(() => {
+    const sid = sessionIdRef.current;
+    if (!sid) return;
+    const reader: ThinkingReader = { confirm: (id) => refreshLiveModelStateRef.current(id, true), notify: addNotice };
+    thinkingReaders.set(sid, reader);
+    return () => { if (thinkingReaders.get(sid) === reader) thinkingReaders.delete(sid); };
+  });
   useEffect(() => {
     onSystemPromptChange?.(systemPrompt);
   }, [systemPrompt, onSystemPromptChange]);
@@ -5572,8 +5690,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     // State
     data, loading, error, cacheState, cachedAt, activeLeafId, messages, entryIds, showPreCompactionHistory, historyViewLoad, streamState,
     agentRunning, modelNames, modelList, modelsLoading, modelError, modelThinkingLevels, modelThinkingLevelMaps, newSessionModel, toolPreset, sessionToolPreset, thinkingLevel, fastModeEnabled, fastModeActive, slowModeSupported, slowModeEnabled, slowModeScope, usageLimit, scheduledPrompt, autoRetryEnabled, interruptMode, autoCompactionEnabled, steeringMode, followUpMode,
-    configuredThinkingLevel: isNew && !sessionIdRef.current ? thinkingLevel : configuredThinkingLevel,
-    observedThinkingLevel, thinkingLevelPending, thinkingLevelDisabled: thinkingLevelPending || branchConfirmPending || catchUp.view().leafId !== null,
+    // A chat in the making shows its own level; a live session the one the user picked until omp confirms it; an
+    // earlier branch keeps its own.
+    configuredThinkingLevel: isNew && !sessionIdRef.current ? thinkingLevel
+      : catchUp.view().leafId === null ? thinkingWishes.get(sessionIdRef.current ?? "")?.level ?? configuredThinkingLevel : configuredThinkingLevel,
+    observedThinkingLevel, thinkingLevelDisabled: branchConfirmPending || catchUp.view().leafId !== null,
     liveModelMeta,
     retryInfo, contextUsage, systemPrompt, forkingEntryId, editingEntryId,
     isCompacting, compactError, compactResult, tokensPerSecond, currentModel, displayModel, isAutoModelSelection: !displayModel, sessionStats, agentPhase,

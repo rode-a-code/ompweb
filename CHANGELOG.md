@@ -4,6 +4,16 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ---
 
+## [v0.9.0-rode.22] - 2026-12-29
+
+### Changed
+- **Changing the thinking level is instant,** also in a chat whose agent has stopped and has to start again. The picker stays usable meanwhile, quick changes count as one, and a message sent right after a change runs with the new level.
+- A chat in a tab you are not looking at keeps its state up to date again; rode.21 had paused that.
+
+### Fixed
+- **"Update and restart" no longer says "The release or the connected hosts changed" again and again.** Sessions that start or stop while the plan is open no longer make it invalid, and if ompweb cannot update itself, it now shows the real reason.
+- **Intelligence scores per thinking level** now also show for Claude Opus, Sonnet and Fable and for DeepSeek V4.1 Flash.
+
 ## [v0.9.0-rode.21] - 2026-12-29
 
 ### Added
@@ -19,7 +29,7 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 - **Models are listed newest first**, in each provider and in the search. An older version never stands above a newer one of the same family.
 - The tools control is hidden. Settings → Interface & Behavior → "Show the tools control" brings it back.
 - The context popover says when it is still counting tokens and cost.
-- **Less data and memory:** pictures you sent load as small previews and in full only when opened, and a hidden tab stops asking the server for updates.
+- **Less data and memory:** pictures you sent load as small previews and in full only when opened.
 
 ## [v0.9.0-rode.20] - 2026-12-28
 

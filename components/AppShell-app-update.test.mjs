@@ -45,15 +45,22 @@ test("a commit carries exactly the approval the user gave, naming the plan", asy
   }]);
 });
 
-test("a refused commit surfaces its HTTP status so a changed plan is re-reviewed", async (t) => {
-  stubFetch(t, () => Response.json({ error: "The upgrade plan no longer matches the connected hosts" }, { status: 409 }));
+test("a refused commit surfaces its code so a changed plan is re-reviewed", async (t) => {
+  stubFetch(t, () => Response.json({ error: "The upgrade plan no longer matches the connected hosts", code: "plan_changed" }, { status: 409 }));
   const error = await commitAppUpdate("attempt-1", { planId: "plan-1", force: false }).catch((cause) => cause);
   assert.ok(error instanceof AppUpdateApiError);
   assert.equal(error.status, 409);
   assert.equal(isStaleAppUpdatePlanError(error), true);
 });
 
-test("only plan-mismatch statuses trigger a re-prepare; other failures stay failures", async (t) => {
+test("a server that cannot be restarted shows its reason instead of asking to review the plan again", async (t) => {
+  stubFetch(t, () => Response.json({ error: "The server cannot be restarted safely: started by cmd.exe", code: "not_controllable" }, { status: 409 }));
+  const error = await commitAppUpdate("attempt-1", { planId: "plan-1", force: false }).catch((cause) => cause);
+  assert.equal(isStaleAppUpdatePlanError(error), false);
+  assert.match(error.message, /started by cmd\.exe/);
+});
+
+test("only plan-mismatch codes trigger a re-prepare; other failures stay failures", async (t) => {
   stubFetch(t, (index) => index === 0
     ? Response.json({ error: "Disk full" }, { status: 500 })
     : new Response("{}", { status: 503 }));

@@ -63,7 +63,7 @@ export class AppUpdateTransportError extends Error {
 }
 
 export class AppUpdateApiError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(message: string, readonly status: number, readonly code?: string) {
     super(message);
     this.name = "AppUpdateApiError";
   }
@@ -91,8 +91,10 @@ export async function fetchAppUpdateJson<T>(input: string, init?: RequestInit, e
     throw new Error(response.ok ? "Invalid update response" : `HTTP ${response.status}: invalid update response`);
   }
 
-  const data = payload as T & { error?: unknown };
-  if (typeof data.error === "string" && data.error.trim()) throw new AppUpdateApiError(data.error, response.status);
+  const data = payload as T & { error?: unknown; code?: unknown };
+  if (typeof data.error === "string" && data.error.trim()) {
+    throw new AppUpdateApiError(data.error, response.status, typeof data.code === "string" ? data.code : undefined);
+  }
   if (data.error != null) throw new Error("Invalid update error response");
   if (!response.ok) throw new AppUpdateApiError(`HTTP ${response.status}`, response.status);
   if (expectedStatus !== undefined && response.status !== expectedStatus) {
@@ -131,9 +133,13 @@ export function commitAppUpdate(attemptId: string, approval: UpgradeApproval): P
   );
 }
 
-/** The server refused the commit because the plan expired or the candidate/hosts changed: review a new plan, never reuse the approval. */
+const STALE_PLAN_CODES = new Set(["plan_changed", "plan_expired", "plan_mismatch", "force_approval_required", "approval_changed", "lease_expired", "lease_mismatch", "invalid_state", "attempt_not_found"]);
+
+/** The server refused the commit because the plan expired or the candidate/hosts changed: review a new plan, never reuse
+ * the approval. Every other refusal (a server that cannot be restarted, updates in progress) would come back with each
+ * new plan, so it is a failure that shows its own reason. */
 export function isStaleAppUpdatePlanError(error: unknown): boolean {
-  return error instanceof AppUpdateApiError && (error.status === 409 || error.status === 410 || error.status === 412);
+  return error instanceof AppUpdateApiError && error.code !== undefined && STALE_PLAN_CODES.has(error.code);
 }
 
 /** A prepared attempt is still a proposal, even if a previous commit failed after recording approval. */

@@ -532,8 +532,9 @@ async function startSelfUpdate(attemptId: string, approval: UpgradeApproval, res
     if (localHost.kind !== "separate" && !serverUrl) throw unsupported("The local host's link to this server could not be identified");
     await controllable("The detached update worker cannot be started safely", () =>
       launchDetachedUpgrade({ command: process.execPath, args: ["--version"], cwd: installSpawnCwd(), env: helperEnvironment() }));
-    // Unknown activity is not consent: only explicit Force permits interruption.
-    const interruptSessions = confirmed.force && localHost.kind === "shared" && local !== null && (local.sessionProcesses !== 0 || local.activeTurns !== 0);
+    // Only explicit Force permits interruption, and it covers sessions started since the plan was made: refusing them
+    // here would stop the update after other hosts already changed.
+    const interruptSessions = confirmed.force && localHost.kind === "shared";
 
     const attemptDir = join(attemptsDir(true)!, attemptId);
     mkdirSync(attemptDir, { mode: 0o700, recursive: true });

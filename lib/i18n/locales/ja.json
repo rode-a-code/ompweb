@@ -206,7 +206,7 @@
   "appUpdateDialog.checkStatus": "状態を確認",
   "appUpdateDialog.planLoading": "リリースと接続中のホストを確認しています…",
   "appUpdateDialog.planFailed": "更新プランを準備できませんでした。",
-  "appUpdateDialog.planChanged": "プランの表示後にリリースまたは接続中のホストが変更されました。更新する前に、再作成されたプランを確認してください。",
+  "appUpdateDialog.planChanged": "プランの表示後にリリース、接続中のホスト、または実行中のセッションが変更されました。更新する前に、再作成されたプランを確認してください。",
   "appUpdateDialog.planExpired": "この更新プランは有効期限が切れています。プランを更新して現在のホストを確認してください。",
   "appUpdateDialog.planRefresh": "プランを更新",
   "appUpdateDialog.planHostsTitle": "この更新の影響を受けるホスト",

@@ -177,11 +177,18 @@ export function getApprovedReleasePin(attemptId: string): ApprovedReleasePin {
   return pin;
 }
 
+/** What an approval is bound to. Sessions are left out on purpose: they start and stop while the plan is on screen, and
+ * interrupting them is what Force approves. */
 function inventoryIdentity(inventory: HostUpgradeInventory[]) {
-  return inventory.map(({ host, sessionProcesses, sessionIds }) => ({
-    id: host.id, version: host.ompwebVersion ?? null, protocol: host.hostVersion,
-    maintenance: host.apiVersion ?? null, sessions: sessionIds, processes: sessionProcesses,
+  return inventory.map(({ host }) => ({
+    id: host.id, version: host.ompwebVersion ?? null, protocol: host.hostVersion, maintenance: host.apiVersion ?? null,
   })).sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/** Sessions started on a host this plan replaces, after a plan that named none: they need a plan that asks for Force. */
+function startedSessions(plan: UpgradePlan, inventory: HostUpgradeInventory[]): boolean {
+  return inventory.some(({ host, sessionProcesses }) => (sessionProcesses ?? 0) > 0
+    && plan.hosts.some((participant) => participant.id === host.id && participant.needsUpgrade));
 }
 
 function snapshot(inventory: HostUpgradeInventory[]): string {
@@ -285,7 +292,8 @@ export async function approveUpgradePlan(attemptId: string, approval: UpgradeApp
   const identity: unknown = JSON.parse(readFileSync(identityFile, "utf8"));
   const [candidate, inventory, available] = await Promise.all([candidateIdentity(plan.targetVersion, isRecord(identity) && isRecord(identity.pin) && identity.pin.npm !== undefined), getHostUpgradeInventory(), checkNpmUpdate(true)]);
   if (!isRecord(identity) || identity.release !== candidate.fingerprint || identity.snapshot !== snapshot(inventory)
-    || available.availableVersion !== plan.targetVersion || !available.updateAvailable) {
+    || available.availableVersion !== plan.targetVersion || !available.updateAvailable
+    || !approval.force && startedSessions(plan, inventory)) {
     throw new UpgradePlanError("plan_changed", "The candidate release, registered hosts or affected sessions changed; review a new upgrade plan", 412);
   }
   if (!plan.approved) {
@@ -339,7 +347,7 @@ async function coordinateHosts(attemptId: string): Promise<UpgradePlan> {
           throw new UpgradePlanError("plan_changed", `${participant.label}: the committed participant no longer has its approved release receipt`, 412);
         }
       } else if (JSON.stringify(host) !== JSON.stringify(approvedInventory.find((item: unknown) => isRecord(item) && item.id === host.id))) {
-        throw new UpgradePlanError("plan_changed", `${participant.label}: the approved host version, protocol or session inventory changed`, 412);
+        throw new UpgradePlanError("plan_changed", `${participant.label}: the approved host version or protocol changed`, 412);
       }
     }
   };

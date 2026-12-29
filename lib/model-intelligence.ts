@@ -448,12 +448,15 @@ export interface IntelligenceModel {
  * The omp level a row's effort word means, and whether the word named that
  * effort. A word that is no effort ("Default Fallback", "thinking") and a row
  * without one stand for the level omp asks for by default; a model that
- * cannot think only has "off".
+ * cannot think only has "off". A label can carry both, in either order:
+ * "Low, Default Fallback" is the low effort.
  */
 function levelForLabel(label: string | null, model: IntelligenceModel): { level: string; explicit: boolean } | null {
   if (label !== null) {
-    const normalized = normalizeEffortLabel(label);
-    if (normalized in EFFORT_LEVELS) return { level: EFFORT_LEVELS[normalized], explicit: true };
+    for (const part of label.split(",")) {
+      const normalized = normalizeEffortLabel(part);
+      if (normalized in EFFORT_LEVELS) return { level: EFFORT_LEVELS[normalized], explicit: true };
+    }
   }
   if (label === null && model.thinkingLevels?.length === 1 && model.thinkingLevels[0] === "off") return { level: "off", explicit: false };
   return model.defaultThinkingLevel ? { level: model.defaultThinkingLevel, explicit: false } : null;
@@ -473,6 +476,14 @@ function rowIndex(rows: IntelligenceRow[]): RowIndex {
       const group = index.get(base);
       if (group) group.push(row);
       else index.set(base, [row]);
+    }
+    // "DeepSeek V4.1 Flash 1214" is a dated snapshot. The one whose slug has no date is the current model, which
+    // providers list without a date.
+    for (const group of [...index.values()]) {
+      const dated = /^(.*\S)\s+\d{4}$/.exec(splitEffortLabel(group[0].name).base);
+      if (!dated) continue;
+      const current = normalizeModelKey(dated[1]);
+      if (!index.has(current) && group.some((row) => normalizeModelKey(row.slug) === current)) index.set(current, group);
     }
     rowIndexes.set(rows, index);
   }

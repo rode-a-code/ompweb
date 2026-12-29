@@ -208,7 +208,7 @@
   "appUpdateDialog.checkStatus": "檢查狀態",
   "appUpdateDialog.planLoading": "正在檢查版本與已連線的主機…",
   "appUpdateDialog.planFailed": "無法準備更新計畫。",
-  "appUpdateDialog.planChanged": "顯示計畫後，版本或已連線的主機發生了變更。更新前請先檢視重新整理後的計畫。",
+  "appUpdateDialog.planChanged": "顯示計畫後，版本、已連線的主機或其執行中的工作階段發生了變更。更新前請先檢視重新整理後的計畫。",
   "appUpdateDialog.planExpired": "此更新計畫已過期。請重新整理計畫以檢視目前的主機。",
   "appUpdateDialog.planRefresh": "重新整理計畫",
   "appUpdateDialog.planHostsTitle": "受此更新影響的主機",
