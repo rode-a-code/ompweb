@@ -42,7 +42,7 @@ export async function GET(
 ) {
   const { id } = await params;
   // Default stays the full shape; `?systemPrompt=0` drops the ~13 KB prompt
-  // from the 15 s state poll. Any other value (including "1") keeps it.
+  // from the state polls. Any other value (including "1") keeps it.
   const includeSystemPrompt = new URL(req.url).searchParams.get("systemPrompt") !== "0";
 
   try {

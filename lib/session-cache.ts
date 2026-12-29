@@ -1,4 +1,5 @@
 import type { SessionData } from "@/hooks/useAgentSession-stream";
+import { parseCategoryAssignments, parseCategoryList, type SessionCategories } from "./session-categories";
 import { isRecord } from "./type-guards";
 import type { ManagedProject, SessionInfo } from "./types";
 
@@ -28,6 +29,7 @@ const SESSION_PREFIX = "session:";
 export interface CachedSessionList {
   sessions: SessionInfo[];
   pinnedSessionIds: string[];
+  categories: SessionCategories;
   savedAt: number;
 }
 
@@ -205,7 +207,9 @@ function parseCachedList(raw: unknown): CachedSessionList | null {
   const pinnedSessionIds = Array.isArray(raw.pinnedSessionIds)
     ? raw.pinnedSessionIds.filter((id): id is string => typeof id === "string")
     : [];
-  return { sessions, pinnedSessionIds, savedAt: raw.savedAt };
+  const cached = isRecord(raw.categories) ? raw.categories : {};
+  const list = parseCategoryList(cached.categories) ?? [];
+  return { sessions, pinnedSessionIds, categories: { categories: list, sessions: parseCategoryAssignments(cached.sessions, list) }, savedAt: raw.savedAt };
 }
 
 /** The session list this browser last received from the server, or null without one. */
@@ -218,11 +222,11 @@ export async function getCachedList(): Promise<CachedSessionList | null> {
   }
 }
 
-export async function putCachedList(value: { sessions: SessionInfo[]; pinnedSessionIds: string[] }): Promise<void> {
+export async function putCachedList(value: { sessions: SessionInfo[]; pinnedSessionIds: string[]; categories: SessionCategories }): Promise<void> {
   if (!sessionCacheEnabled()) return;
   try {
     await serialized(() => transact("readwrite", (store) => {
-      store.put({ id: LIST_KEY, sessions: value.sessions, pinnedSessionIds: value.pinnedSessionIds, savedAt: Date.now() });
+      store.put({ id: LIST_KEY, sessions: value.sessions, pinnedSessionIds: value.pinnedSessionIds, categories: value.categories, savedAt: Date.now() });
     }));
   } catch {
     // Quota or a missing store: the next live load paints without a cache.

@@ -90,15 +90,16 @@ const OMP_ENV_NAME = /^\.env(?:\.|$)/i;
 const OMP_SECRET_NAME = /^(?:\.?agent\.db(?:[-.~].*)?|\.?models\.(?:yml|yaml|json)(?:[.~].*|-(?:backup|bak|old)(?:[.~-].*)?)?|\.env(?:\..*)?)$/i;
 /** omp-web's own auth material (#295): the session-signing key
  * (`web-auth-secret.json`), the daemon bearer token (`host.json`), the VAPID
- * private key's database (`notifications.db`, SQLite sidecars included) and
- * the password hash (`web-service.env`). They live one level below the
+ * private key's database (`notifications.db`, SQLite sidecars included), the
+ * Artificial Analysis API key (`aa-api-key.json`, lib/model-intelligence.ts)
+ * and the password hash (`web-service.env`). They live one level below the
  * directories the loop below scans — `<agentDir>/omp-web/`, with
  * `web-service.env` directly in the agent dir — so they need their own
  * scoped check. Deliberately NOT a blanket ".db under a config root" rule:
  * an unrelated database under a config root stays readable (#394), and the
  * deliberately viewable omp-web files (`hosts.json`,
  * `transport-metrics.jsonl`, ...) keep their names out of this list. */
-const OMP_WEB_SECRET_NAME = /^(?:web-auth-secret\.json|host\.json|notifications\.db|web-service\.env)(?:[-.~].*)?$/i;
+const OMP_WEB_SECRET_NAME = /^(?:web-auth-secret\.json|host\.json|notifications\.db|web-service\.env|aa-api-key\.json)(?:[-.~].*)?$/i;
 const credentialPolicyUnavailable = () => new HostOpError(503, "credential_policy_unavailable", "Credential exclusions cannot be verified while their filesystem metadata is unreadable");
 
 /** Request metadata failures retain a 404; incomplete credential ownership metadata throws a 503. */

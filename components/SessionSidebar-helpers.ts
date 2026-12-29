@@ -173,6 +173,29 @@ function savePinnedSessionsCollapsed(collapsed: boolean): void {
     // ignore storage quota / privacy-mode errors
   }
 }
+/** The categories the list is filtered to (category ids and "none" for no category), per browser. */
+const CATEGORY_FILTER_STORAGE_KEY = "omp-web:category-filter";
+
+function loadCategoryFilter(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(CATEGORY_FILTER_STORAGE_KEY) ?? "[]");
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCategoryFilter(chosen: readonly string[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (chosen.length > 0) window.localStorage.setItem(CATEGORY_FILTER_STORAGE_KEY, JSON.stringify(chosen));
+    else window.localStorage.removeItem(CATEGORY_FILTER_STORAGE_KEY);
+  } catch {
+    // ignore storage quota / privacy-mode errors
+  }
+}
+
 /** The Workers row is collapsed until opened; an opened one stays open in this browser. */
 const WORKERS_OPEN_STORAGE_KEY = "omp-web:workers-open";
 
@@ -322,6 +345,7 @@ export {
   livePlace,
   loadExpandedProjects,
   loadPinnedSessionsCollapsed,
+  loadCategoryFilter,
   loadProjectSortMode,
   loadSidebarView,
   loadUnreadSessionIds,
@@ -331,6 +355,7 @@ export {
   saveExpandedProjects,
   savePinnedSessionsCollapsed,
   saveProjectSortMode,
+  saveCategoryFilter,
   saveSidebarView,
   saveUnreadSessionIds,
   saveWorkersOpen,

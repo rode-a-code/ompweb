@@ -92,7 +92,12 @@ test("the gallery lists images with captions and times and opens the lightbox th
   const viewer = await screen.findByRole("dialog", { name: "Image preview" });
   assert.equal(viewer.querySelector("img.image-lightbox-img").getAttribute("src"), "/api/media/first");
   assert.equal(viewer.querySelector(".image-lightbox-counter").textContent, "2 / 2");
-  fireEvent.click(screen.getByRole("button", { name: "Next image" }));
+  const next = screen.getByRole("button", { name: "Next image" });
+  assert.equal(next.getAttribute("aria-disabled"), "true", "no wrap at the last image");
+  fireEvent.click(next);
+  assert.equal(viewer.querySelector("img.image-lightbox-img").getAttribute("src"), "/api/media/first");
+  assert.equal(viewer.querySelector(".image-lightbox-counter").textContent, "2 / 2");
+  fireEvent.click(screen.getByRole("button", { name: "Previous image" }));
   assert.equal(viewer.querySelector("img.image-lightbox-img").getAttribute("src"), "/api/media/second");
   assert.equal(viewer.querySelector(".image-lightbox-counter").textContent, "1 / 2");
 

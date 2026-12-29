@@ -3,7 +3,8 @@
 import { ToggleSwitch } from "@/components/ui/ToggleSwitch";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useTransition, cloneElement, isValidElement, type ReactElement, type ReactNode } from "react";
-import { getSubmitDuringRunBehavior, getWordCompletionMode, setSubmitDuringRunBehavior, setWordCompletionMode, type SubmitDuringRunBehavior, type WordCompletionMode } from "@/lib/composer-prefs";
+import { getSubmitDuringRunBehavior, getWordCompletionMode, setShowToolsControl, setSubmitDuringRunBehavior, setWordCompletionMode, useShowToolsControl, type SubmitDuringRunBehavior, type WordCompletionMode } from "@/lib/composer-prefs";
+import { isMacPlatform } from "@/lib/navigation-history";
 import { setCameraAreaMode, useCameraAreaMode, type CameraAreaMode } from "@/lib/camera-area-pref";
 import { setPhoneTabsMode, usePhoneTabsMode, type PhoneTabsMode } from "@/lib/phone-tabs-pref";
 import type { ProcessDetails } from "@/lib/process-details-pref";
@@ -42,7 +43,9 @@ import { BROWSER_TRANSPORTS, type BrowserTransport } from "@/lib/event-stream-pr
 import { setConnectionDiagnosticsEnabled, useConnectionDiagnosticsEnabled } from "@/lib/connection-diagnostics-prefs";
 import { clearSessionCache, sessionCacheEnabled, setSessionCacheEnabled } from "@/lib/session-cache";
 import { LoadTimingsSection } from "./LoadTimingsSection";
+import { SessionCategoryEditor } from "./SessionCategories";
 import type { GithubActionsOperation, GithubActionsPermission, GithubActionsPermissions } from "@/lib/web-settings";
+import { IntelligenceKeySetting } from "./IntelligenceKeySetting";
 const SettingsTabLoading = () => {
   const { t } = useI18n();
   return <div role="status" style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-muted)", fontSize: "var(--text-sm)" }}>{t("settingsConfig.loadingSettings")}</div>;
@@ -167,11 +170,14 @@ const SETTING_INDEX: SettingIndexEntry[] = [
   { id: "host-resources-visible", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.hostResourcesVisible", descKey: "settingsConfig.hostResourcesVisibleDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Host resources", fallbackDesc: "Show host resources in the sidebar, above Settings.", scope: "UI" },
   { id: "hide-tabs-with-sidebar", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.hideTabsWithSidebar", descKey: "settingsConfig.hideTabsWithSidebarDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Hide tabs when the sidebar is open", fallbackDesc: "Collapse the sidebar to see open session tabs again. No sessions are closed.", scope: "UI" },
   { id: "provider-usage", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.providerUsage", descKey: "settingsConfig.providerUsageDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Provider usage limits", fallbackDesc: "Show provider usage in the sidebar, above Settings.", scope: "UI" },
+  { id: "session-categories", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.sessionCategories", descKey: "settingsConfig.sessionCategoriesDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Session categories", fallbackDesc: "Mark sessions to see which to focus on. Each shows as a letter beside the name in the sidebar.", scope: "UI" },
   { id: "chat-font-size", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.chatFontSize", descKey: "settingsConfig.chatFontSizeDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Chat Font Size", fallbackDesc: "Adjust text size for conversation messages, code blocks, and markdown output.", scope: "UI" },
   { id: "ui-scale", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.uiScale", descKey: "settingsConfig.uiScaleDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Interface Scale", fallbackDesc: "Adjust overall UI zoom and display density across sidebars, dialogs, buttons, and toolbars.", scope: "UI" },
   { id: "touch-targets", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.touchTargets", descKey: "settingsConfig.touchTargetsDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Touch Targets", fallbackDesc: "Adjust interactive target sizes for buttons and toolbar controls.", scope: "UI" },
   { id: "message-during-active-run", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.messageDuringActiveRun", descKey: "settingsConfig.messageDuringActiveRunDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Message during active run", fallbackDesc: "What composer does on submit while agent runs. Steer interrupts; Queue follow-up delivers after finish.", scope: "UI" },
+  { id: "show-tools-control", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.showToolsControl", descKey: "settingsConfig.showToolsControlDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Show the tools control", fallbackDesc: "Show the tool preset badge and the Tools entry in the + menu. New sessions still use the saved preset.", scope: "UI" },
   { id: "word-completion", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.wordCompletion", descKey: "settingsConfig.wordCompletionDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Word completion", fallbackDesc: "Ghost text from omp's word prediction; Tab or → accepts. Auto enables it only with a mouse or trackpad (not on touch keyboards).", scope: "UI" },
+  { id: "keyboard-shortcuts", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.keyboardShortcuts", descKey: "settingsConfig.keyboardShortcutsDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Keyboard shortcuts", fallbackDesc: "Every keyboard shortcut, with Mac symbols on a Mac.", scope: "UI" },
   { id: "browser-transport", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.browserTransport", descKey: "settingsConfig.browserTransportDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Browser connection", fallbackDesc: "How browsers receive live updates and send chat commands: one WebSocket that picks up where it left off after a dropped connection (the default), or server-sent events + HTTP. A browser whose proxy blocks WebSockets falls back to server-sent events on its own. Every open browser switches within a few seconds.", scope: "UI" },
   { id: "connection-diagnostics", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.connectionDiagnostics", descKey: "settingsConfig.connectionDiagnosticsDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Show connection diagnostics", fallbackDesc: "Adds a Connection tab to the right panel showing the connection this browser uses (WebSocket or server-sent events), its status and delivery latency statistics. Applies to this browser only.", scope: "UI" },
   { id: "session-cache", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.cacheSessions", descKey: "settingsConfig.cacheSessionsDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Cache sessions on this device", fallbackDesc: "Keeps the session list and your most recent transcripts in this browser so the app opens instantly, even offline. They stay on this device until you clear them or turn this off.", scope: "UI" },
@@ -189,6 +195,7 @@ const SETTING_INDEX: SettingIndexEntry[] = [
   { id: "personality", tab: "models", sectionKey: "settingsConfig.modelDefaults", labelKey: "settingsConfig.personality", descKey: "settingsConfig.personalityDesc", fallbackSection: "AI Model Defaults", fallbackLabel: "Personality", fallbackDesc: "Style included in OMP's system prompt.", scope: "Native OMP" },
   { id: "thinking-blocks", tab: "models", sectionKey: "settingsConfig.modelDefaults", labelKey: "settingsConfig.thinkingBlocks", descKey: "settingsConfig.thinkingBlocksDesc", fallbackSection: "AI Model Defaults", fallbackLabel: "Hide Thinking Blocks", fallbackDesc: "Hide model reasoning from output view.", scope: "Native OMP" },
   { id: "external-thinking", tab: "models", sectionKey: "settingsConfig.modelDefaults", labelKey: "settingsConfig.externalThinking", descKey: "settingsConfig.externalThinkingDesc", fallbackSection: "AI Model Defaults", fallbackLabel: "External Thinking", fallbackDesc: "Private scratchpad reasoning via think tool.", scope: "Native OMP" },
+  { id: "intelligence-key", tab: "models", sectionKey: "settingsConfig.modelDefaults", labelKey: "settingsConfig.aaKey", descKey: "settingsConfig.aaKeyDesc", fallbackSection: "AI Model Defaults", fallbackLabel: "Artificial Analysis key", fallbackDesc: "A free API key that adds the Artificial Analysis Intelligence Index to the model picker, for each thinking level. Saved on this server only.", scope: "UI" },
   // Context Compaction
   { id: "automatic-compaction", tab: "intelligence", sectionKey: "settingsConfig.contextCompaction", labelKey: "settingsConfig.automaticCompaction", descKey: "settingsConfig.automaticCompactionDesc", fallbackSection: "Context Compaction", fallbackLabel: "Automatic Compaction", fallbackDesc: "Compact context before model context limit is hit.", scope: "Native OMP" },
   { id: "continue-after-compaction", tab: "intelligence", sectionKey: "settingsConfig.contextCompaction", labelKey: "settingsConfig.continueAfterCompaction", descKey: "settingsConfig.continueAfterCompactionDesc", fallbackSection: "Context Compaction", fallbackLabel: "Continue After Compaction", fallbackDesc: "Resume task execution after compaction completes.", scope: "Native OMP" },
@@ -1105,6 +1112,62 @@ function CompactionMethodOrder({ value, onChange, ...aria }: { value: readonly C
  * agents. Interface, System, usage, hosts and notifications belong to this browser or this server only. */
 const CLUSTER_CONFIG_TABS: readonly SettingsTab[] = ["safety", "models", "providers", "intelligence", "agents", "mcp", "skills", "plugins"];
 
+function KeyboardShortcutsSection() {
+  const { t } = useI18n();
+  const highlightId = useContext(SettingsHighlightContext);
+  const ref = useRef<HTMLElement>(null);
+  const highlighted = highlightId !== null
+    && (highlightId === "keyboard-shortcuts" || highlightId === slugify(t("settingsConfig.keyboardShortcuts")));
+  useEffect(() => {
+    if (highlighted && ref.current) ref.current.scrollIntoView?.({ behavior: "smooth", block: "center" });
+  }, [highlighted]);
+  const mac = isMacPlatform();
+  const chord = (...keys: string[]) => mac ? keys.join("") : keys.join("+");
+  const mod = mac ? "⌘" : "Ctrl";
+  const alt = mac ? "⌥" : "Alt";
+  const ctrl = mac ? "⌃" : "Ctrl";
+  const rows: Array<{ label: string; keys: string[] }> = [
+    { label: t("settingsConfig.shortcutCommandPalette"), keys: [chord(mod, "K")] },
+    { label: t("settingsConfig.shortcutNewSession"), keys: [chord(ctrl, alt, "N")] },
+    { label: t("settingsConfig.shortcutBackForward"), keys: mac ? ["⌘[", "⌘]"] : ["Alt+←", "Alt+→"] },
+    { label: t("settingsConfig.shortcutStopAgent"), keys: ["Esc"] },
+    { label: t("settingsConfig.shortcutModelPicker"), keys: [chord(alt, "M")] },
+    { label: t("settingsConfig.shortcutFocusComposer"), keys: [chord(alt, "I")] },
+    { label: t("settingsConfig.shortcutSessionTabs"), keys: mac ? ["⌥⇧]", "⌥⇧["] : ["Alt+Shift+]", "Alt+Shift+["] },
+    { label: t("settingsConfig.shortcutCycleModel"), keys: [chord(ctrl, alt, "M")] },
+    { label: t("settingsConfig.shortcutCycleThinking"), keys: [chord(ctrl, alt, "T")] },
+    { label: t("settingsConfig.shortcutThinkingNext"), keys: [chord(mac ? "⇧" : "Shift", "Tab")] },
+  ];
+  return (
+    <section
+      ref={ref}
+      data-search-id="keyboard-shortcuts"
+      aria-labelledby="keyboard-shortcuts-heading"
+      style={{
+        marginTop: 8,
+        width: "100%",
+        boxSizing: "border-box",
+        ...(highlighted ? { border: "1px solid var(--accent)", boxShadow: "0 0 0 2px var(--accent)", borderRadius: "var(--radius-card)", padding: 10 } : {}),
+      }}
+    >
+      <h3 id="keyboard-shortcuts-heading" className="display-serif" style={{ fontSize: "var(--text-lg)", fontWeight: 600, margin: "8px 0 4px", color: "var(--text)" }}>{t("settingsConfig.keyboardShortcuts")}</h3>
+      <p style={{ margin: "0 0 10px", fontSize: 12, color: "var(--text-muted)" }}>{t("settingsConfig.keyboardShortcutsDesc")}</p>
+      <dl style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto", gap: "8px 14px", margin: 0, alignItems: "center" }}>
+        {rows.map((row) => (
+          <div key={row.label} style={{ display: "contents" }}>
+            <dt style={{ fontSize: 12, color: "var(--text-muted)" }}>{row.label}</dt>
+            <dd style={{ margin: 0, display: "flex", gap: 4, justifyContent: "flex-end", flexWrap: "wrap" }}>
+              {row.keys.map((key) => (
+                <kbd key={key} style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text)", padding: "2px 6px", border: "1px solid var(--border)", borderRadius: 5, background: "var(--bg-subtle)", whiteSpace: "nowrap" }}>{key}</kbd>
+              ))}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
 export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCallsDefaultCollapsedChange, hideToolActivity, onHideToolActivityChange, processDetails, onProcessDetailsChange, neverFoldActivity, onNeverFoldActivityChange, showToolCallsUnfolded, onShowToolCallsUnfoldedChange, expandThinkingByDefault, onExpandThinkingByDefaultChange, onHideThinkingBlockChange, hostResourcesVisible, onHostResourcesVisibleChange, hideTabsWithSidebar, onHideTabsWithSidebarChange, providerUsageVisible, onProviderUsageVisibleChange, scopeNativeSelectAll, onScopeNativeSelectAllChange, openUrlAutomatically, onOpenUrlAutomaticallyChange, cwd, remoteHost, cluster, sessionId, onModelsSaved, onPluginsReloaded, appUpdate, onRefreshAppUpdate, onRequestAppUpdate, onSelectTab, onClose }: {
   activeTab: SettingsTab;
   toolCallsDefaultCollapsed: boolean;
@@ -1177,6 +1240,7 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
   const openModelRolesRef = useRef(false);
   const [submitBehavior, setSubmitBehavior] = useState<SubmitDuringRunBehavior>(() => getSubmitDuringRunBehavior());
   const [wordCompletion, setWordCompletion] = useState<WordCompletionMode>(() => getWordCompletionMode());
+  const showToolsControl = useShowToolsControl();
   const phoneTabs = usePhoneTabsMode();
   const cameraArea = useCameraAreaMode();
   const connectionDiagnostics = useConnectionDiagnosticsEnabled();
@@ -1642,6 +1706,9 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
                   <NativeSetting searchId="provider-usage" label={t("settingsConfig.providerUsage")} description={t("settingsConfig.providerUsageDesc")} scope="UI">
                     <ToggleSwitch checked={providerUsageVisible} onChange={onProviderUsageVisibleChange} />
                   </NativeSetting>
+                  <NativeSetting searchId="session-categories" label={t("settingsConfig.sessionCategories")} description={t("settingsConfig.sessionCategoriesDesc")} scope="UI">
+                    <SessionCategoryEditor />
+                  </NativeSetting>
                   <NativeSetting searchId="chat-font-size" label={t("settingsConfig.chatFontSize")} description={t("settingsConfig.chatFontSizeDesc")} scope="UI">
                     <ThemedSelect
                       style={nativeSelectStyle}
@@ -1768,6 +1835,9 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
                       ]}
                     />
                   </NativeSetting>
+                  <NativeSetting searchId="show-tools-control" label={t("settingsConfig.showToolsControl")} description={t("settingsConfig.showToolsControlDesc")} scope="UI">
+                    <ToggleSwitch checked={showToolsControl} onChange={setShowToolsControl} />
+                  </NativeSetting>
                   <BrowserTransportSetting />
                   <NativeSetting searchId="connection-diagnostics" label={t("settingsConfig.connectionDiagnostics")} description={t("settingsConfig.connectionDiagnosticsDesc")} scope="UI">
                     <ToggleSwitch checked={connectionDiagnostics} onChange={setConnectionDiagnosticsEnabled} />
@@ -1791,6 +1861,7 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
                     busy={clearingCache}
                     onConfirm={() => void clearCachedSessions()}
                   />
+                  <KeyboardShortcutsSection />
                   <NativeSetting searchId="load-timings" label={t("settingsConfig.loadTimings")} description={t("settingsConfig.loadTimingsDesc")} scope="UI">
                     <LoadTimingsSection />
                   </NativeSetting>
@@ -1917,6 +1988,12 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
                       onChange={(checked) => patchSettings({ externalThinking: checked })}
                     />
                   </NativeSetting>
+                  {/* This server's own key: never mirrored to cluster members. */}
+                  {!cluster && (
+                    <NativeSetting searchId="intelligence-key" scope="UI" label={t("settingsConfig.aaKey")} description={t("settingsConfig.aaKeyDesc")}>
+                      <IntelligenceKeySetting onSaved={onModelsSaved} />
+                    </NativeSetting>
+                  )}
                 </div>
               </div>
             )}

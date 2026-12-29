@@ -2,8 +2,9 @@
 
 import React, { useRef, useState, useCallback, useEffect, useLayoutEffect, useImperativeHandle, forwardRef, memo, KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { Brain, ChevronDown, ClipboardPaste, CornerDownRight, ListChecks, Loader2, Maximize2, Mic, Paperclip, Plus, RotateCw, Shrink, Snail, Sparkles, Terminal, Wrench, X, Zap } from "lucide-react";
-import { getSubmitDuringRunBehavior, isWordCompletionEnabled } from "@/lib/composer-prefs";
+import { Brain, Camera, ChevronDown, ClipboardPaste, CornerDownRight, FolderOpen, Image as ImageIcon, ListChecks, Loader2, Maximize2, Mic, Paperclip, Plus, RotateCw, Shrink, Snail, Sparkles, Terminal, Wrench, X, Zap } from "lucide-react";
+import { getSubmitDuringRunBehavior, isWordCompletionEnabled, useShowToolsControl } from "@/lib/composer-prefs";
+import { FOCUS_COMPOSER_EVENT, OPEN_MODEL_PICKER_EVENT } from "@/hooks/useKeyboardShortcuts";
 import type { BuiltinSlashCommandResult, CompactResultInfo, PromptSendOptions, PromptSubmissionResult, QueuedMessages, SlashCommandInfo } from "@/hooks/useAgentSession";
 import type { ActivePlan } from "@/lib/web-mode-state";
 import type { GoalControls } from "@/lib/web-goal";
@@ -37,7 +38,9 @@ import {
   uploadRecovery,
   type AttachedUpload,
 } from "./ChatInput-uploads";
-import { discardUpload, uploadFile, UploadFailedError, type UploadHandle } from "@/lib/event-stream";
+import { discardUpload, retryOutboxNow, uploadFile, UploadFailedError, type UploadHandle } from "@/lib/event-stream";
+import { queuedHeldMessages, type HeldMessage } from "@/hooks/useAgentSession-queue";
+import { HeldStatus } from "./MessageView";
 import { randomUUID } from "@/lib/random-uuid";
 import { MAX_UPLOAD_BYTES, MAX_UPLOADS_PER_MESSAGE } from "@/lib/upload-limits";
 import { hostProjectKey, LOCAL_HOST_ID } from "@/lib/project-ordering";
@@ -54,13 +57,14 @@ import {
 } from "./ChatInput-slash-commands";
 import {
   COMPOSER_MODELS_STORAGE_KEY,
-  compareModelOptions,
-  filterModelOptions,
   formatTokenCount,
+  intelligenceForLevel,
   readVisibleModelKeys,
+  searchModelOptions,
   type ModelOption,
 } from "./ChatInput-model-options";
-import { ModelPickerPanel } from "./ChatInput-model-picker";
+import { sortModelEntries } from "@/lib/model-order";
+import { IntelligenceValue, ModelPickerPanel } from "./ChatInput-model-picker";
 import { ComposerModeStatus, formatResetClock, ModelErrorBanner, QueuedActionButton, ScheduledPromptBanner, type ScheduledPromptView } from "./ChatInput-banners";
 import { CHAT_COLUMN_MAX_WIDTH } from "@/lib/chat-layout";
 import {
@@ -85,7 +89,7 @@ import {
 } from "@/lib/slash-autocomplete";
 import { FolderIcon, getFileIcon } from "./FileIcons";
 import { useIsMobile } from "@/hooks/useIsMobile";
-import { COMPOSER_TEXTAREA_MAX_DEFAULT, COMPOSER_TEXTAREA_MAX_VAR, useSoftKeyboardOpen } from "@/hooks/useSoftKeyboardOpen";
+import { COMPOSER_TEXTAREA_MAX_DEFAULT, COMPOSER_TEXTAREA_MAX_VAR, touchPointer, useSoftKeyboardOpen } from "@/hooks/useSoftKeyboardOpen";
 import { useWordPrediction, type PredictWord, type PredictWordFeedback } from "@/hooks/useWordPrediction";
 import { acceptGhost } from "@/lib/word-prediction";
 import { GhostMirror } from "@/components/GhostMirror";
@@ -191,7 +195,16 @@ interface Props {
   model?: { provider: string; modelId: string } | null;
   isAutoModelSelection?: boolean;
   modelNames?: Record<string, string>;
-  modelList?: { id: string; name: string; provider: string; supportsFastMode?: boolean }[];
+  modelList?: {
+    id: string;
+    name: string;
+    provider: string;
+    supportsFastMode?: boolean;
+    releaseDate?: string;
+    revision?: string;
+    intelligence?: number;
+    intelligenceByLevel?: Record<string, number>;
+  }[];
   modelError?: string | null;
   modelsLoading?: boolean;
   onModelChange?: (provider: string, modelId: string) => void;
@@ -235,6 +248,10 @@ interface Props {
   onCancelScheduledPrompt?: (id: number) => void;
   onSendScheduledPromptNow?: (id: number) => void;
   queuedMessages?: QueuedMessages | null;
+  /** This browser's unconfirmed outbox entries (first leg): a queued prompt matching one shows its live status. */
+  heldMessages?: readonly HeldMessage[];
+  /** Retry a failed outbox entry, as the held bubble's Retry does. */
+  onRetryHeldMessage?: (id: string) => void;
   inputHistory?: string[];
   /** True while the advisor model is actively reviewing the running turn. */
   advisorActive?: boolean;
@@ -388,7 +405,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   onAbortCompaction, isCompacting, compactResult,
   configuredThinkingLevel, observedThinkingLevel, thinkingLevelDisabled, useDraftThinkingDefault, onThinkingLevelChange, availableThinkingLevels, thinkingLevelMap, modelNameOverride,
   toolPreset, onToolPresetChange, sessionToolPreset, isNewSession,
-  retryInfo, queuedMessages, inputHistory = [], onAbortRetry, scheduledPrompt, onCancelScheduledPrompt, onSendScheduledPromptNow,
+  retryInfo, queuedMessages, heldMessages = [], onRetryHeldMessage, inputHistory = [], onAbortRetry, scheduledPrompt, onCancelScheduledPrompt, onSendScheduledPromptNow,
   slashCommands, slashCommandsLoading, onLoadSlashCommands,
   onBuiltinCommand,
   onAudioUnlock,
@@ -424,6 +441,14 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const keyboardCompact = useSoftKeyboardOpen().open && isMobile;
   // Read per render so a Settings change applies on the next keystroke.
   const wordCompletionOn = isWordCompletionEnabled();
+  const showToolsControl = useShowToolsControl();
+  // Phones and touch devices get direct gallery/camera/file entries in the + menu.
+  // Read after mount so initial hydration matches the server markup.
+  const [touchPointerDevice, setTouchPointerDevice] = useState(false);
+  useEffect(() => {
+    setTouchPointerDevice(touchPointer());
+  }, []);
+  const touchAttach = isMobile || touchPointerDevice;
   const wordPrediction = useWordPrediction(
     wordCompletionOn ? onPredictWord : undefined,
     wordCompletionOn ? onPredictWordFeedback : undefined,
@@ -482,6 +507,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const contextContainer = isMobile ? sessionInfoContainer : composerContextContainer;
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [plusExpanded, setPlusExpanded] = useState<"tools" | "advisor" | null>(null);
+  const [thinkingAnnouncement, setThinkingAnnouncement] = useState("");
   // Full-screen editing surface for long prompts; shares the composer's draft
   // value, so closing it (or sending from it) keeps the same text.
   const [editorFullscreen, setEditorFullscreen] = useState(false);
@@ -551,6 +577,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const slashMenuRef = useRef<HTMLDivElement>(null);
   const atMenuRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const photosInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
   const isComposingRef = useRef(false);
   const lastCompositionEndAtRef = useRef(0);
   const slashCommandsRequestedRef = useRef(false);
@@ -918,6 +946,11 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
 
   const processFilesRef = useRef(processFiles);
   processFilesRef.current = processFiles;
+  const handlePickedFiles = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    processFiles(files);
+    e.target.value = "";
+  }, [processFiles]);
   const pasteClipboardImage = useCallback(async () => {
     markInputEdited();
     setPlusMenuOpen(false);
@@ -1918,20 +1951,28 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
 
   // ── Queued follow-up bar ────────────────────────────────────────────────
   // Texts are mirrored locally; mutations wait for native acknowledgement.
+  const queuedHeld = queuedHeldMessages(queuedMessages, heldMessages);
   const queuedEntries = [
     ...(queuedMessages?.followUp ?? []).map((text, index) => ({
       kind: "follow-up" as const,
       text,
       origin: queuedMessages?.messageOrigins?.followUp[index] ?? null,
+      held: queuedHeld.followUp[index] ?? null,
     })),
     ...(queuedMessages?.steering ?? []).map((text, index) => ({
       kind: "steer" as const,
       text,
       origin: queuedMessages?.messageOrigins?.steering[index] ?? null,
+      held: queuedHeld.steering[index] ?? null,
     })),
   ];
   const firstQueued = queuedEntries[0] ?? null;
   const queuedCount = queuedEntries.length;
+  // A queued prompt whose outbox record the server has not confirmed yet shows that record's live status, exactly as
+  // the held bubble does. The bubble owns the live region, so the strip's copy is not announced a second time.
+  const queuedHeldStatus = (held: HeldMessage) => (
+    <HeldStatus held={held} onRetry={onRetryHeldMessage} onRetryNow={retryOutboxNow} announce={false} />
+  );
 
   const [queueExpanded, setQueueExpanded] = useState(false);
   const [queueActionPending, setQueueActionPending] = useState(false);
@@ -2051,6 +2092,27 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         return;
       }
 
+      // Shift+Tab cycles the thinking levels the selector offers, wrapping
+      // round, like omp's terminal UI. Leave focus movement to menus and IME.
+      if (e.key === "Tab" && e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        if (isComposing || historyMenuOpen || slashMenuOpen || atMenuOpen) return;
+        if (!onThinkingLevelChange) return;
+        e.preventDefault();
+        if (thinkingLevelDisabled) return;
+        const levels = selectableThinkingLevels(availableThinkingLevels);
+        if (levels.length === 0) return;
+        const currentIndex = configuredThinkingLevel ? levels.indexOf(configuredThinkingLevel) : -1;
+        const next = levels[(currentIndex + 1) % levels.length];
+        if (next !== configuredThinkingLevel) {
+          onThinkingLevelChange(next);
+          const mapped = thinkingLevelMap && Object.hasOwn(thinkingLevelMap, next) ? thinkingLevelMap[next] : undefined;
+          const label = next === "auto"
+            ? (useDraftThinkingDefault ? t("chatInput.thinkingAuto") : t("chatInput.reasoningAuto"))
+            : mapped && mapped !== next ? `${next} → ${mapped}` : next;
+          setThinkingAnnouncement(t("chatInput.thinkingChanged", { level: label }));
+        }
+        return;
+      }
 
       if (historyMenuOpen && !isComposing) {
         if (e.key === "ArrowDown") {
@@ -2202,7 +2264,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         }
       }
     },
-    [isMobile, isStreaming, onSteer, onFollowUp, onAbort, onMinimize, slashMenuOpen, slashQuery, filteredSlashCommands, slashActiveIndex, applySlashCommand, sendQueued, handleSend, getNextSlashIndex, atMenuOpen, atQuery, atMatches, atActiveIndex, applyAtCompletion, historyMenuOpen, inputHistory, historyActiveIndex, applyHistoryInput, value, toggleDictation, wordPrediction, setValue, settingGoal, sessionLoading, t]
+    [isMobile, isStreaming, onSteer, onFollowUp, onAbort, onMinimize, slashMenuOpen, slashQuery, filteredSlashCommands, slashActiveIndex, applySlashCommand, sendQueued, handleSend, getNextSlashIndex, atMenuOpen, atQuery, atMatches, atActiveIndex, applyAtCompletion, historyMenuOpen, inputHistory, historyActiveIndex, applyHistoryInput, value, toggleDictation, wordPrediction, setValue, settingGoal, sessionLoading, t, availableThinkingLevels, configuredThinkingLevel, thinkingLevelDisabled, onThinkingLevelChange, thinkingLevelMap, useDraftThinkingDefault]
   );
 
 
@@ -2263,22 +2325,33 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     };
   }, []);
 
+  // Newest released first (lib/model-order.ts), whatever the server sent.
   const modelOptions: ModelOption[] = React.useMemo(() => {
+    const sortOptions = (options: ModelOption[]) => sortModelEntries(options, { collator: modelCollator, keyOf: (option) => option.modelId });
     if (modelList && modelList.length > 0) {
-      return modelList.map((m) => ({ provider: m.provider, modelId: m.id, name: m.name }))
-        .filter((m) => visibleModelKeys === null || visibleModelKeys.has(`${m.provider}:${m.modelId}`))
-        .sort((a, b) => compareModelOptions(modelCollator, a, b));
+      return sortOptions(modelList
+        .map((m) => ({
+          provider: m.provider,
+          modelId: m.id,
+          name: m.name,
+          releaseDate: m.releaseDate,
+          revision: m.revision,
+          intelligence: m.intelligence,
+          intelligenceByLevel: m.intelligenceByLevel,
+        }))
+        .filter((m) => visibleModelKeys === null || visibleModelKeys.has(`${m.provider}:${m.modelId}`)));
     }
-    return Object.entries(modelNames ?? {}).map(([modelId, name]) => ({
+    return sortOptions(Object.entries(modelNames ?? {}).map(([modelId, name]) => ({
       provider: model?.provider ?? "unknown",
       modelId,
       name,
-    })).sort((a, b) => compareModelOptions(modelCollator, a, b));
+    })));
   }, [modelList, modelNames, model?.provider, visibleModelKeys, modelCollator]);
 
+  // Search results: name/id matches above provider-only matches, then newest first.
   const filteredModelOptions = React.useMemo(
-    () => filterModelOptions(modelOptions, modelSearchQuery, locale),
-    [locale, modelOptions, modelSearchQuery],
+    () => searchModelOptions(modelOptions, modelSearchQuery, locale, model?.provider),
+    [locale, modelOptions, modelSearchQuery, model?.provider],
   );
 
   // Grouping for the nested picker lives in ChatInput-model-picker (providers rail + models pane).
@@ -2294,6 +2367,23 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   // loading chip, so "no models" can only appear after the fetch settled.
   const showModelsLoading = Boolean(modelsLoading) && !modelError;
   const modelSelectorDisabled = showModelsLoading && modelOptions.length === 0;
+
+  // Global shortcuts: Alt+M opens the model picker; Alt+I focuses the message box.
+  useEffect(() => {
+    const openModelPicker = () => {
+      if (!onModelChange || modelSelectorDisabled) return;
+      setModelDropdownOpen(true);
+    };
+    const focusComposer = () => {
+      textareaRef.current?.focus();
+    };
+    window.addEventListener(OPEN_MODEL_PICKER_EVENT, openModelPicker);
+    window.addEventListener(FOCUS_COMPOSER_EVENT, focusComposer);
+    return () => {
+      window.removeEventListener(OPEN_MODEL_PICKER_EVENT, openModelPicker);
+      window.removeEventListener(FOCUS_COMPOSER_EVENT, focusComposer);
+    };
+  }, [onModelChange, modelSelectorDisabled]);
 
   const compactSavedTokens = compactResult
     ? Math.max(0, compactResult.tokensBefore - compactResult.estimatedTokensAfter)
@@ -2353,6 +2443,23 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     () => selectableThinkingLevels(availableThinkingLevels),
     [availableThinkingLevels],
   );
+  // Artificial Analysis Intelligence Index of the current model, for the
+  // chosen thinking level (components/ChatInput-model-options.ts).
+  const currentModelOption = model
+    ? modelOptions.find((o) => o.modelId === model.modelId && o.provider === model.provider)
+    : undefined;
+  const thinkingIntelligence = intelligenceForLevel(currentModelOption, configuredThinkingLevel);
+  // Artificial Analysis is credited for its per-level scores only; omp's own
+  // number is the catalog score for the model and says so.
+  const thinkingIntelligenceTitle = !thinkingIntelligence
+    ? undefined
+    : thinkingIntelligence.source === "omp"
+      ? t("chatInput.catalogScoreValue", { value: thinkingIntelligence.value })
+      : thinkingIntelligence.exact
+        ? t("chatInput.intelligenceIndexLevel", { value: thinkingIntelligence.value, level: configuredThinkingLevel ?? "" })
+        : configuredThinkingLevel && configuredThinkingLevel !== "auto"
+          ? t("chatInput.intelligenceIndexOtherLevel", { value: thinkingIntelligence.value, level: configuredThinkingLevel })
+          : t("chatInput.intelligenceIndexModel", { value: thinkingIntelligence.value });
   // A pending change or an earlier branch can lock an already open picker.
   useEffect(() => {
     if (thinkingDisabled) setThinkingDropdownOpen(false);
@@ -2454,6 +2561,13 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     padding: "7px 10px", border: 0, borderRadius: 5,
     background: "transparent", color: "var(--text-muted)",
     cursor: "pointer", fontSize: 12, textAlign: "left",
+  };
+  const attachRowButtonStyle: React.CSSProperties = {
+    display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
+    gap: 4, minHeight: 48, minWidth: 44, padding: "6px 2px",
+    border: "1px solid var(--border)", borderRadius: 8,
+    background: "var(--bg-subtle)", color: "var(--text-muted)",
+    cursor: "pointer", fontSize: 10.5, lineHeight: 1.15, textAlign: "center",
   };
 
   // Phone width: the primary action is an icon button; its label stays for screen
@@ -2590,7 +2704,10 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
           void handleQueueAction(activeDeleteTarget, "delete");
         }}
       />
-      {/* Hidden file input */}
+      {/* Announces Shift+Tab thinking-level changes to screen readers. */}
+      <span className="sr-only" data-thinking-announcement aria-live="polite" aria-atomic="true">{thinkingAnnouncement}</span>
+      {/* Hidden file inputs: Files stays the general picker; touch devices get
+          a gallery picker (no capture) and the camera directly. */}
       <input
         ref={fileInputRef}
         type="file"
@@ -2600,12 +2717,28 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         accept="*/*"
         multiple
         style={{ display: "none" }}
-        onChange={(e) => {
-          const files = Array.from(e.target.files ?? []);
-          processFiles(files);
-          e.target.value = "";
-        }}
+        onChange={handlePickedFiles}
       />
+      {touchAttach && (
+        <>
+          <input
+            ref={photosInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            style={{ display: "none" }}
+            onChange={handlePickedFiles}
+          />
+          <input
+            ref={cameraInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            style={{ display: "none" }}
+            onChange={handlePickedFiles}
+          />
+        </>
+      )}
       <div style={{ maxWidth: CHAT_COLUMN_MAX_WIDTH, margin: "0 auto" }}>
         <ModelErrorBanner error={modelError} />
         <ComposerModeStatus goalControls={goalControls} plan={activePlan} />
@@ -3082,49 +3215,57 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               <div style={{
                 padding: "5px 8px 5px 12px",
                 display: "flex",
-                alignItems: "center",
-                gap: 8,
+                flexDirection: "column",
+                gap: 2,
                 minWidth: 0,
               }}>
-                <span style={{
-                  flexShrink: 0,
-                  fontSize: 10,
-                  fontWeight: 600,
-                  letterSpacing: "0.06em",
-                  textTransform: "uppercase",
-                  color: "var(--text-muted)",
-                }}>
-                  {firstQueued?.kind === "steer" ? t("chatInput.queuedSteer") : t("chatInput.queuedFollowUp")}
-                </span>
-                <span
-                  title={firstQueued?.text}
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                    fontSize: 12,
+                <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                  <span style={{
+                    flexShrink: 0,
+                    fontSize: 10,
+                    fontWeight: 600,
+                    letterSpacing: "0.06em",
+                    textTransform: "uppercase",
                     color: "var(--text-muted)",
-                  }}
-                >
-                  {firstQueued?.origin?.kind === "session" && firstQueued.origin.session
-                    ? `[From ${firstQueued.origin.session.name?.trim() || "Untitled session"}] `
-                    : firstQueued?.origin?.kind === "github" && firstQueued.origin.github
-                      ? `[${firstQueued.origin.github.repo}#${firstQueued.origin.github.number}] `
-                      : ""}
-                  {firstQueued?.text}
-                </span>
-                <QueuedActionButton disabled={queueActionPending || !onRemoveQueuedMessage} onClick={handleQueuedEdit} title={t("chatInput.queuedEditTitle")}>
-                  {t("chatInput.queuedEdit")}
-                </QueuedActionButton>
-                <QueuedActionButton disabled={queueActionPending || !onRemoveQueuedMessage} onClick={handleQueuedDelete} title={t("chatInput.queuedDeleteTitle")}>
-                  {t("chatInput.queuedDelete")}
-                </QueuedActionButton>
-                {firstQueued?.kind === "follow-up" && (
-                  <QueuedActionButton disabled={submissionBlocked || queueActionPending || !onPromoteQueuedToSteer} onClick={handleQueuedSteer} title={t("chatInput.queuedSteerTitle")} accent>
-                    {t("chatInput.queuedSteerAction")}
+                  }}>
+                    {firstQueued?.kind === "steer" ? t("chatInput.queuedSteer") : t("chatInput.queuedFollowUp")}
+                  </span>
+                  <span
+                    title={firstQueued?.text}
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                      fontSize: 12,
+                      color: "var(--text-muted)",
+                    }}
+                  >
+                    {firstQueued?.origin?.kind === "session" && firstQueued.origin.session
+                      ? `[From ${firstQueued.origin.session.name?.trim() || "Untitled session"}] `
+                      : firstQueued?.origin?.kind === "github" && firstQueued.origin.github
+                        ? `[${firstQueued.origin.github.repo}#${firstQueued.origin.github.number}] `
+                        : ""}
+                    {firstQueued?.text}
+                  </span>
+                  <QueuedActionButton disabled={queueActionPending || !onRemoveQueuedMessage} onClick={handleQueuedEdit} title={t("chatInput.queuedEditTitle")}>
+                    {t("chatInput.queuedEdit")}
                   </QueuedActionButton>
+                  <QueuedActionButton disabled={queueActionPending || !onRemoveQueuedMessage} onClick={handleQueuedDelete} title={t("chatInput.queuedDeleteTitle")}>
+                    {t("chatInput.queuedDelete")}
+                  </QueuedActionButton>
+                  {firstQueued?.kind === "follow-up" && (
+                    <QueuedActionButton disabled={submissionBlocked || queueActionPending || !onPromoteQueuedToSteer} onClick={handleQueuedSteer} title={t("chatInput.queuedSteerTitle")} accent>
+                      {t("chatInput.queuedSteerAction")}
+                    </QueuedActionButton>
+                  )}
+                </div>
+                {/* Its own line, so the state never takes the message's width on a phone. */}
+                {firstQueued?.held && (
+                  <div data-queued-status style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "2px 8px", fontSize: 12, minWidth: 0 }}>
+                    {queuedHeldStatus(firstQueued.held)}
+                  </div>
                 )}
               </div>
             ) : (
@@ -3132,11 +3273,11 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 <div style={{
                   padding: "5px 8px 5px 12px",
                   display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
+                  flexDirection: "column",
+                  gap: 2,
                   borderBottom: queueExpanded ? "1px solid var(--border)" : "none",
                 }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, minWidth: 0 }}>
                   <button
                     type="button"
                     onClick={() => setQueueExpanded((prev) => !prev)}
@@ -3210,6 +3351,12 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                       {queueExpanded ? t("chatInput.collapseQueued") : t("chatInput.expandQueued")}
                     </button>
                   </div>
+                  </div>
+                  {!queueExpanded && firstQueued?.held && (
+                    <div data-queued-status style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "2px 8px", fontSize: 12, minWidth: 0 }}>
+                      {queuedHeldStatus(firstQueued.held)}
+                    </div>
+                  )}
                 </div>
                 {queueExpanded && (
                   <div style={{
@@ -3225,14 +3372,14 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                       <div
                         key={`${entry.kind}:${idx}:${entry.text}`}
                         style={{
-                          padding: "4px 8px 4px 12px",
                           display: "flex",
-                          alignItems: "center",
-                          gap: 8,
+                          flexDirection: "column",
+                          gap: 2,
                           background: "var(--bg-panel)",
                           fontSize: 12,
                         }}
                       >
+                        <div style={{ padding: "4px 8px 4px 12px", display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
                         <span style={{
                           flexShrink: 0,
                           fontSize: 9.5,
@@ -3281,6 +3428,12 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                           <QueuedActionButton disabled={submissionBlocked || queueActionPending || !onPromoteQueuedToSteer} onClick={() => void handleQueueAction(entry, "steer")} title={t("chatInput.queuedSteerTitle")} accent>
                             {t("chatInput.queuedSteerAction")}
                           </QueuedActionButton>
+                        )}
+                        </div>
+                        {entry.held && (
+                          <div data-queued-status style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "2px 8px", padding: "0 8px 4px 12px", fontSize: 12, minWidth: 0 }}>
+                            {queuedHeldStatus(entry.held)}
+                          </div>
                         )}
                       </div>
                     ))}
@@ -3523,17 +3676,77 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                     <Plus size={12} strokeWidth={2} style={{ color: "var(--text-muted)", flexShrink: 0 }} aria-hidden="true" />
                     <span className="picker-panel-title">{t("chatInput.plusMenu")}</span>
                   </div>
-                  <button
-                    role="menuitem"
-                    type="button"
-                    onClick={() => { setPlusMenuOpen(false); fileInputRef.current?.click(); }}
-                    title={t("chatInput.attachFile")}
-                    style={attachmentMenuItemStyle}
-                  >
-                    <Paperclip size={12} strokeWidth={1.8} style={{ flexShrink: 0 }} aria-hidden="true" />
-                    <span style={{ flex: 1 }}>{t("chatInput.attachFile")}</span>
-                  </button>
-                  {canReadClipboardImages && (
+                  {touchAttach ? (
+                    <div
+                      role="group"
+                      aria-label={t("chatInput.attachFile")}
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: `repeat(${canReadClipboardImages ? 4 : 3}, minmax(44px, 1fr))`,
+                        gap: 6,
+                        padding: "6px 8px 8px",
+                      }}
+                    >
+                      <button
+                        role="menuitem"
+                        type="button"
+                        onClick={() => { setPlusMenuOpen(false); photosInputRef.current?.click(); }}
+                        title={t("chatInput.attachPhotos")}
+                        aria-label={t("chatInput.attachPhotos")}
+                        style={attachRowButtonStyle}
+                      >
+                        <ImageIcon size={16} strokeWidth={1.8} aria-hidden="true" />
+                        <span>{t("chatInput.attachPhotos")}</span>
+                      </button>
+                      <button
+                        role="menuitem"
+                        type="button"
+                        onClick={() => { setPlusMenuOpen(false); cameraInputRef.current?.click(); }}
+                        title={t("chatInput.attachCamera")}
+                        aria-label={t("chatInput.attachCamera")}
+                        style={attachRowButtonStyle}
+                      >
+                        <Camera size={16} strokeWidth={1.8} aria-hidden="true" />
+                        <span>{t("chatInput.attachCamera")}</span>
+                      </button>
+                      <button
+                        role="menuitem"
+                        type="button"
+                        onClick={() => { setPlusMenuOpen(false); fileInputRef.current?.click(); }}
+                        title={t("chatInput.attachFiles")}
+                        aria-label={t("chatInput.attachFiles")}
+                        style={attachRowButtonStyle}
+                      >
+                        <FolderOpen size={16} strokeWidth={1.8} aria-hidden="true" />
+                        <span>{t("chatInput.attachFiles")}</span>
+                      </button>
+                      {canReadClipboardImages && (
+                        <button
+                          role="menuitem"
+                          type="button"
+                          onClick={() => void pasteClipboardImage()}
+                          title={t("chatInput.pasteImage")}
+                          aria-label={t("chatInput.pasteImage")}
+                          style={attachRowButtonStyle}
+                        >
+                          <ClipboardPaste size={16} strokeWidth={1.8} aria-hidden="true" />
+                          <span>{t("chatInput.pasteImage")}</span>
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <button
+                      role="menuitem"
+                      type="button"
+                      onClick={() => { setPlusMenuOpen(false); fileInputRef.current?.click(); }}
+                      title={t("chatInput.attachFile")}
+                      style={attachmentMenuItemStyle}
+                    >
+                      <Paperclip size={12} strokeWidth={1.8} style={{ flexShrink: 0 }} aria-hidden="true" />
+                      <span style={{ flex: 1 }}>{t("chatInput.attachFile")}</span>
+                    </button>
+                  )}
+                  {!touchAttach && canReadClipboardImages && (
                     <button
                       role="menuitem"
                       type="button"
@@ -3557,7 +3770,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                       <span style={{ flex: 1 }}>{t("chatInput.expandEditor")}</span>
                     </button>
                   )}
-                  {onToolPresetChange && (
+                  {onToolPresetChange && showToolsControl && (
                     <>
                       <button
                         role="menuitem"
@@ -3817,6 +4030,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                         const isActive = configuredThinkingLevel === lvl;
                         const mapped = thinkingLevelMap && Object.hasOwn(thinkingLevelMap, lvl) ? thinkingLevelMap[lvl] : undefined;
                         const displayLabel = lvl === "auto" ? autoOptionLabel : mapped && mapped !== lvl ? `${lvl} → ${mapped}` : lvl;
+                        // Each level's own Artificial Analysis score, when measured.
+                        const levelScore = lvl === "auto" ? undefined : currentModelOption?.intelligenceByLevel?.[lvl];
                         return (
                           <button
                             className="picker-row picker-thinking-card"
@@ -3831,6 +4046,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                             </span>
                             <ThinkingGlyph level={lvl} />
                             <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", textTransform: "capitalize" }}>{displayLabel}</span>
+                            {levelScore !== undefined && <IntelligenceValue className="picker-row-meta" value={levelScore} source="aa" />}
                           </button>
                         );
                       })}
@@ -3841,6 +4057,26 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                     </div>
                   </div>
                 )}
+              </div>
+            )}
+
+            {/* The selected model's score beside the thinking level: the
+                Artificial Analysis Intelligence Index for that level, else
+                its best level, else omp's catalog score. Bare number on
+                phones so the row stays one line. */}
+            {thinkingIntelligence && (
+              <div
+                role="img"
+                aria-label={thinkingIntelligenceTitle}
+                title={thinkingIntelligenceTitle}
+                style={{
+                  display: "inline-flex", alignItems: "center", gap: 3, flexShrink: 0,
+                  height: "var(--control-height-sm)", padding: "0 4px",
+                  color: "var(--text-dim)", fontSize: "var(--text-sm)", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap",
+                }}
+              >
+                {!isMobile && <Brain size={12} strokeWidth={1.8} aria-hidden="true" />}
+                <span aria-hidden="true">{thinkingIntelligence.value}</span>
               </div>
             )}
 
@@ -3944,7 +4180,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 the preset (applies to new sessions). Phone width drops it so
                 the row stays one line: the + menu's Tools entry changes the
                 preset and the restricted-toolset banner flags a narrowed one. */}
-            {onToolPresetChange && !isMobile && (
+            {onToolPresetChange && showToolsControl && !isMobile && (
               <button
                 type="button"
                 onClick={() => { setPlusMenuOpen(true); setPlusExpanded("tools"); }}

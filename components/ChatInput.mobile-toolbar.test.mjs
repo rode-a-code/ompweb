@@ -56,6 +56,7 @@ test("a phone's toolbar drops the tools badge and the expand button but keeps th
 test("a phone still reaches the tool preset and the full-screen editor through the + menu", () => {
   const phone = stubPhone();
   cleanups.push(() => phone.restore());
+  localStorage.setItem("omp-web:show-tools-control", "true");
   const presets = [];
   const { view, toolbar } = renderComposer({ onToolPresetChange: (preset) => presets.push(preset) });
   fireEvent.change(view.container.querySelector("textarea"), { target: { value: "draft survives" } });
@@ -141,6 +142,7 @@ test("a desktop composer never trims its padding, even with a keyboard laid over
 test("a desktop toolbar keeps the badge, the expand button and the labelled Send, as before", () => {
   const desktop = stubDesktop();
   cleanups.push(() => desktop.restore());
+  localStorage.setItem("omp-web:show-tools-control", "true");
   const { view, toolbar } = renderComposer();
   assert.equal(toolsBadge(toolbar)?.textContent, "tools: default (4)");
   const expand = within(toolbar).getByRole("button", { name: "Expand editor" });
@@ -153,9 +155,84 @@ test("a desktop toolbar keeps the badge, the expand button and the labelled Send
   fireEvent.click(within(toolbar).getByRole("button", { name: "More actions" }));
   const items = within(screen.getByRole("menu", { name: "More actions" })).getAllByRole("menuitem").map((item) => item.textContent.trim());
   assert.equal(items.includes("Expand editor"), false, "desktop has the button instead");
+  assert.ok(items.includes("Attach files"), "desktop keeps one attach entry");
+  assert.equal(items.includes("Photos"), false);
+  assert.equal(items.includes("Camera"), false);
   fireEvent.click(expand);
   act(() => {});
   assert.ok(screen.getByRole("dialog", { name: "Edit message" }));
+});
+
+test("the tools control is hidden by default, while a restricted preset still warns and can be restored", () => {
+  const desktop = stubDesktop();
+  cleanups.push(() => desktop.restore());
+  const presets = [];
+  const { view, toolbar } = renderComposer({
+    onToolPresetChange: (preset) => presets.push(preset),
+    toolPreset: "default",
+    sessionToolPreset: "default",
+    isNewSession: true,
+  });
+  assert.equal(toolsBadge(toolbar), undefined, "no badge by default");
+  fireEvent.click(within(toolbar).getByRole("button", { name: "More actions" }));
+  const items = within(screen.getByRole("menu", { name: "More actions" })).getAllByRole("menuitem").map((item) => item.textContent.trim());
+  assert.equal(items.some((text) => text.startsWith("Tool preset")), false, "no tools entry by default");
+  fireEvent.click(within(toolbar).getByRole("button", { name: "More actions" }));
+
+  const banner = view.getByRole("status");
+  assert.match(banner.textContent, /restricted|limited|Few tools|only/i);
+  fireEvent.click(within(banner).getByRole("button", { name: /Restore full tools/ }));
+  assert.deepEqual(presets, ["full"]);
+});
+
+test("turning the tools control setting on brings back the badge and the + menu entry", () => {
+  const desktop = stubDesktop();
+  cleanups.push(() => desktop.restore());
+  localStorage.setItem("omp-web:show-tools-control", "true");
+  const { toolbar } = renderComposer({ toolPreset: "default" });
+  assert.equal(toolsBadge(toolbar)?.textContent, "tools: default (4)");
+  fireEvent.click(within(toolbar).getByRole("button", { name: "More actions" }));
+  const menu = screen.getByRole("menu", { name: "More actions" });
+  assert.ok(within(menu).getByRole("menuitem", { name: /Tool preset/ }));
+});
+
+test("with the control on, the badge shows the preset and its tool count, preferring the session's spawn preset", () => {
+  const desktop = stubDesktop();
+  cleanups.push(() => desktop.restore());
+  localStorage.setItem("omp-web:show-tools-control", "true");
+  for (const [props, label] of [
+    [{ toolPreset: "full" }, "tools: full"],
+    [{ toolPreset: "default" }, "tools: default (4)"],
+    [{ toolPreset: "none" }, "tools: none (0)"],
+    [{ toolPreset: "default", sessionToolPreset: "full" }, "tools: full"],
+    [{ toolPreset: "full", sessionToolPreset: "default" }, "tools: default (4)"],
+  ]) {
+    const { view, toolbar } = renderComposer(props);
+    assert.equal(toolsBadge(toolbar)?.textContent, label, JSON.stringify(props));
+    view.unmount();
+  }
+});
+
+test("a phone's + menu attaches through Photos, Camera and Files with their own pickers", () => {
+  const phone = stubPhone();
+  cleanups.push(() => phone.restore());
+  const { view, toolbar } = renderComposer();
+  fireEvent.click(within(toolbar).getByRole("button", { name: "More actions" }));
+  const menu = screen.getByRole("menu", { name: "More actions" });
+  for (const name of ["Photos", "Camera", "Files"]) {
+    const button = within(menu).getByRole("menuitem", { name });
+    assert.ok(parseInt(button.style.minHeight, 10) >= 44, `${name} is at least 44 px high`);
+  }
+  const inputs = [...view.container.querySelectorAll('input[type="file"]')];
+  const files = inputs.find((input) => input.getAttribute("accept") === "*/*");
+  assert.ok(files, "Files keeps the general picker");
+  assert.equal(files.multiple, true);
+  const photos = inputs.find((input) => input.getAttribute("accept") === "image/*" && !input.hasAttribute("capture"));
+  assert.ok(photos, "Photos has its own image picker without capture");
+  assert.equal(photos.multiple, true);
+  const camera = inputs.find((input) => input.getAttribute("accept") === "image/*" && input.getAttribute("capture") === "environment");
+  assert.ok(camera, "Camera captures with the environment camera");
+  assert.equal(camera.multiple, false);
 });
 
 // ---- stylesheet ----------------------------------------------------------------

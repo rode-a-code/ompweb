@@ -463,7 +463,7 @@ export function readSubagentTranscriptPage(sessionFilePath: string, fromByte = 0
   const completeText = lastNewline >= 0 ? body.slice(0, lastNewline + 1) : "";
   const entries = completeText.length > 0 ? parseJsonlLenient<SessionEntry>(completeText) : [];
   const messages = entries
-    .map((entry) => entryToUiMessage(entry, {}))
+    .map((entry) => entryToUiMessage(entry, { deferToolResultImages: true }))
     .filter((message): message is AgentMessage => message !== null);
   const nextByte = startByte + Buffer.byteLength(completeText, "utf8");
   return { sessionFile: sessionFilePath, fromByte: startByte, nextByte, reset, messages, totalBytes: size };

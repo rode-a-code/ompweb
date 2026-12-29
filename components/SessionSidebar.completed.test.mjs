@@ -156,7 +156,8 @@ test("recent but already seen sessions show no check and stay in the running-onl
   await mount();
   for (const title of ["Background task", "Open task", "Seen task"]) assert.equal(hasCheck(title), false, title);
 
-  await userEvent.click(screen.getByRole("button", { name: "Show running sessions only" }));
+  await userEvent.click(screen.getByRole("button", { name: "Filter sessions" }));
+  await userEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Show running sessions only" }));
   // Nothing runs, yet the recent-runs retention keeps the finished sessions listed.
   assert.ok(screen.getByText("Seen task"));
   assert.equal(hasCheck("Seen task"), false);

@@ -4,6 +4,23 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ---
 
+## [v0.9.0-rode.21] - 2026-12-29
+
+### Added
+- **Session categories.** Mark a session from its ⋯ menu as Productive, Side or Research; a coloured letter shows beside its name in the sidebar and in its tab. The sidebar's filter shows one category at a time. Change names, letters and colours in Settings → Interface & Behavior → "Session categories".
+- **Intelligence score** (Artificial Analysis) in the model picker and beside the thinking level. With a free API key (Settings → AI Model Defaults) it follows the thinking level; without one each model shows a single score.
+- **More keyboard shortcuts:** Shift+Tab in the message box changes the thinking level, Alt+M opens the model picker (type, then Enter or the arrow keys), Alt+I goes to the message box, Alt+Shift+] and Alt+Shift+[ switch tabs. Settings → Interface & Behavior lists all of them.
+- **Arrow keys in the enlarged picture view** step through the chat's pictures; on a phone, swipe.
+- **Photos, Camera and Files** are separate buttons in the phone's + menu.
+
+### Changed
+- **A message shows what really happens to it:** sending with its progress, connecting, no connection with the time until the next try and "Try now", waiting for an earlier message, or on the server and waiting to send.
+- **"View earlier history" loads the whole conversation in one go** and shows that it is loading and how much has arrived.
+- **Models are listed newest first**, in each provider and in the search. An older version never stands above a newer one of the same family.
+- The tools control is hidden. Settings → Interface & Behavior → "Show the tools control" brings it back.
+- The context popover says when it is still counting tokens and cost.
+- **Less data and memory:** pictures you sent load as small previews and in full only when opened, and a hidden tab stops asking the server for updates.
+
 ## [v0.9.0-rode.20] - 2026-12-28
 
 ### Changed

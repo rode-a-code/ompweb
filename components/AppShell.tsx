@@ -2256,6 +2256,7 @@ export function AppShell({ appName }: { appName: string }) {
         }}
       />
       <CommandPaletteMount
+        openSessionTabs={openSessionTabs}
         onSelectSession={handleSelectSession}
         onNewSession={() => {
           // An empty cwd is truthy, so showChat would render the shell while

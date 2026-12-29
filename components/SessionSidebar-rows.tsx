@@ -29,6 +29,9 @@ import {
   SidebarIconButton,
   SidebarPortalMenu,
 } from "./SessionSidebar-chrome";
+import { CategoryMenuItems, SCROLLING_MENU_STYLE } from "./SessionCategories";
+import { useSessionCategory } from "@/hooks/useSessionCategories";
+import { assignSessionCategory } from "@/lib/session-category-store";
 import { firstMessageLabel } from "@/lib/session-title";
 
 /** Where a row belongs, named beside it where the list mixes hosts or workspaces: its host's name (or its workspace's, with
@@ -1260,6 +1263,15 @@ const SessionItem = memo(function SessionItem({
   const inputRef = useRef<HTMLInputElement>(null);
   const contentButtonRef = useRef<HTMLButtonElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
+  // Read from the store rather than passed down: a category change re-renders
+  // exactly this row, whatever memo boundaries are above it.
+  const category = useSessionCategory(session.id);
+  const [categoryMenuOpen, setCategoryMenuOpen] = useState(false);
+  const categoryButtonRef = useRef<HTMLButtonElement>(null);
+  const chooseCategory = async (categoryId: string | null) => {
+    if (!(await assignSessionCategory(session.id, categoryId))) toast.error(t("sessionCategories.saveFailed"));
+    onRenamed?.();
+  };
   const title = session.name || firstMessageLabel(session.firstMessage).slice(0, 50) || session.id.slice(0, 12);
   const hostReasonId = useId();
   // A session's composer draft is keyed by its id (ChatWindow's `draftKey`).
@@ -1428,7 +1440,7 @@ const SessionItem = memo(function SessionItem({
           aria-hidden="true"
           style={{
             position: "absolute",
-            left: 20 + depth * 14,
+            left: depth * 14,
             top: 0,
             bottom: 0,
             width: 2,
@@ -1446,7 +1458,7 @@ const SessionItem = memo(function SessionItem({
           title={matchesExpanded ? t("sessionSidebar.hideMatches") : t("sessionSidebar.showMatches")}
           aria-label={matchesExpanded ? t("sessionSidebar.hideMatches") : t("sessionSidebar.showMatches")}
           aria-expanded={matchesExpanded}
-          style={{ position: "absolute", left: depth * 14, top: 3, display: "flex", alignItems: "center", justifyContent: "center", width: 20, height: 24, padding: 0, border: "none", background: "none", color: "var(--text-dim)", cursor: "pointer" }}
+          style={{ position: "absolute", left: depth * 14, top: 3, display: "flex", alignItems: "center", justifyContent: "flex-start", width: 20, height: 24, padding: 0, border: "none", background: "none", color: "var(--text-dim)", cursor: "pointer" }}
         >
           <ChevronRight size={12} strokeWidth={1.8} aria-hidden="true" style={{ transform: matchesExpanded ? "rotate(90deg)" : "none", transition: "transform var(--dur-fast) var(--ease-out-warm)" }} />
         </button>
@@ -1456,6 +1468,28 @@ const SessionItem = memo(function SessionItem({
       ) : (
         <>
           {depth > 0 && <GitBranch size={11} strokeWidth={2} style={{ flexShrink: 0, color: "var(--text-dim)" }} aria-hidden="true" />}
+          {category ? (
+            <>
+              <button
+                type="button"
+                ref={categoryButtonRef}
+                className="category-badge"
+                // In the row's left gutter, so names never move; past the match chevron when there is one.
+                style={{ left: depth * 14 + (onToggleMatches ? 13 : 8) }}
+                data-category-color={category.color}
+                title={category.name}
+                aria-label={t("sessionCategories.badge", { name: category.name })}
+                aria-haspopup="menu"
+                aria-expanded={categoryMenuOpen}
+                onClick={(event) => { event.stopPropagation(); setCategoryMenuOpen((open) => !open); }}
+              >
+                {category.letter}
+              </button>
+              <SidebarPortalMenu anchor={categoryButtonRef} open={categoryMenuOpen} onClose={() => setCategoryMenuOpen(false)} placement="below" align="start" minWidth={150} style={SCROLLING_MENU_STYLE}>
+                <CategoryMenuItems current={category.id} onChoose={(id) => void chooseCategory(id)} />
+              </SidebarPortalMenu>
+            </>
+          ) : null}
           {hostNode?.unavailableReason && <span id={hostReasonId} className="sr-only">{hostNode.unavailableReason}</span>}
           <button ref={contentButtonRef} type="button" className="session-item-button" aria-current={isSelected ? "true" : undefined} aria-describedby={hostNode?.unavailableReason ? hostReasonId : undefined} onKeyDown={(event) => { if (event.key === "Delete" && !deleting) { event.preventDefault(); setConfirmDelete(true); } }} style={{ display: "flex", alignItems: "center", flex: 1, minWidth: 0 }}>
             <span title={title} style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--text)", fontSize: 12.5, fontWeight: isSelected ? 600 : 500, lineHeight: 1.35, letterSpacing: "-0.005em" }}>
@@ -1527,7 +1561,7 @@ const SessionItem = memo(function SessionItem({
                 <button type="button" ref={menuButtonRef} className="session-item-icon-button session-item-menu-button" onClick={(event) => { event.stopPropagation(); setMenuPoint(null); setActionMenuOpen((open) => !open); }} title={t("projects.actions")} aria-label={t("projects.actions")} aria-expanded={actionMenuOpen} style={{ display: "flex", alignItems: "center", justifyContent: "center", padding: 0, lineHeight: 0, border: "none", borderRadius: "var(--radius-control)", background: actionMenuOpen ? "var(--bg-selected)" : "transparent", color: actionMenuOpen ? "var(--text)" : "var(--text-dim)", cursor: "pointer" }}>
                   <MoreHorizontal size={14} strokeWidth={2} aria-hidden="true" />
                 </button>
-                <SidebarPortalMenu anchor={menuButtonRef} open={actionMenuOpen} onClose={() => setActionMenuOpen(false)} placement="below" point={menuPoint} minWidth={150}>
+                <SidebarPortalMenu anchor={menuButtonRef} open={actionMenuOpen} onClose={() => setActionMenuOpen(false)} placement="below" point={menuPoint} minWidth={150} style={SCROLLING_MENU_STYLE}>
                   {onTogglePin && <button type="button" role="menuitem" data-menu-shortcut="p" aria-keyshortcuts="P" className="sidebar-menu-item" onClick={(event) => { event.stopPropagation(); setActionMenuOpen(false); onTogglePin(!pinned); }} style={{ display: "block", width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text-muted)", cursor: "pointer", textAlign: "left", fontSize: 11 }}><span>{pinned ? t("sessionSidebar.unpin") : t("sessionSidebar.pin")}</span><kbd style={{ float: "right", marginLeft: 16, color: "var(--text-dim)", fontFamily: "inherit" }}>P</kbd></button>}
                   {onMovePin && (
                     <>
@@ -1536,6 +1570,7 @@ const SessionItem = memo(function SessionItem({
                     </>
                   )}
                   {onToggleWorker && <button type="button" role="menuitem" data-menu-shortcut="w" aria-keyshortcuts="W" className="sidebar-menu-item" onClick={(event) => { event.stopPropagation(); setActionMenuOpen(false); onToggleWorker(!worker); }} style={{ display: "block", width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text-muted)", cursor: "pointer", textAlign: "left", fontSize: 11 }}><span>{worker ? t("sessionSidebar.notAWorker") : t("sessionSidebar.markAsWorker")}</span><kbd style={{ float: "right", marginLeft: 16, color: "var(--text-dim)", fontFamily: "inherit" }}>W</kbd></button>}
+                  <CategoryMenuItems current={category?.id} onChoose={(id) => void chooseCategory(id)} />
  <button type="button" role="menuitem" data-menu-shortcut="a" aria-keyshortcuts="A" className="sidebar-menu-item" onClick={(event) => { event.stopPropagation(); setActionMenuOpen(false); void handleArchive(); }} disabled={archiveBlocked} title={archiveTitle} style={{ display: "block", width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: archiveBlocked ? "var(--text-dim)" : "var(--text-muted)", cursor: archiveBlocked ? "not-allowed" : "pointer", textAlign: "left", fontSize: 11, opacity: archiveBlocked ? 0.55 : 1 }}><span>{t("sessionSidebar.archive")}</span><kbd style={{ float: "right", marginLeft: 16, color: "var(--text-dim)", fontFamily: "inherit" }}>A</kbd></button>
                   <button type="button" role="menuitem" data-menu-shortcut="r" aria-keyshortcuts="R" className="sidebar-menu-item" onClick={(event) => { startRename(event); setActionMenuOpen(false); }} style={{ display: "block", width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text-muted)", cursor: "pointer", textAlign: "left", fontSize: 11 }}><span>{t("sessionSidebar.rename")}</span><kbd style={{ float: "right", marginLeft: 16, color: "var(--text-dim)", fontFamily: "inherit" }}>R</kbd></button>
                   <button type="button" role="menuitem" data-menu-shortcut="c" aria-keyshortcuts="C" className="sidebar-menu-item" onClick={(event) => { event.stopPropagation(); setActionMenuOpen(false); void handleCopyTranscript(); }} disabled={copyingTranscript} style={{ display: "block", width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text-muted)", cursor: copyingTranscript ? "default" : "pointer", textAlign: "left", fontSize: 11, opacity: copyingTranscript ? 0.55 : 1 }}><span>{t("sessionSidebar.copyTranscript")}</span><kbd style={{ float: "right", marginLeft: 16, color: "var(--text-dim)", fontFamily: "inherit" }}>C</kbd></button>

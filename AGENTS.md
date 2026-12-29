@@ -108,25 +108,26 @@ server/
   dev.ts              dev entry (`bun --hot`): serves the HTML import with HMR; re-runs itself once with OMP_WEB_PUBLIC_* set so `bunfig.toml` can inline them
   app.ts              `startServer`: `Bun.serve` + route table + gate + SPA fallback; `startProduction` (listen, `register()`, Ready line); `parseListenArgs`
   routes.ts           the API route table (see "Adding an API route"); `routePattern`, `dispatch`
-  http.ts             `finalizeResponse` (security headers, gzip for pages, static files and the aggregate `/api/sessions` list only), `serveFile` (dist/, public/, KaTeX), `renderIndex`
+  http.ts             `finalizeResponse` (security headers, zstd/gzip for pages, static files, the aggregate `/api/sessions` list and the session/state reads), `serveFile` (dist/, public/, KaTeX), `renderIndex`
   client-env.ts       build-time constants for the browser bundle (app version, event-stream worker hash)
 app/
   index.html          the SPA shell, the bundler entry; #root holds static copies of RouteLoadingFallback and (swapped in on /login by an inline script) LoginForm's first render, painted before the bundle runs
   client.tsx          browser entry: renders `LoginForm` on `/login`, else `AppShell` (a path check, no router)
   boot.ts             runs first in client.tsx: installs the sidebar history bridge before AppShell registers popstate listeners
 app/api/
-  sessions/route.ts               GET  list all sessions (+ pinnedSessionIds, workerSessionIds, notWorkerSessionIds)
+  sessions/route.ts               GET  list all sessions (+ pinnedSessionIds, workerSessionIds, notWorkerSessionIds, categories, sessionCategories)
+  session-categories/route.ts     GET `{ categories, sessions }`; PATCH one edit (`{ op: add | update | move | delete }`), so an old list never undoes another device's edits
   sessions/search/route.ts        GET ?q= — NDJSON { scores } batches (titles + transcripts); closing the request stops the scan
   sessions/[id]/route.ts          GET/PATCH/DELETE session; GET ?meta=1 answers the navigation shape (tree + leaf, no transcript), ?includeState=alive the split liveness shape (`running` = a turn in flight, `alive` = the child exists; every other `includeState` value keeps the historical `running` = live-wrapper meaning)
   sessions/[id]/context/route.ts  GET ?leafId= — context for a specific leaf; answers a strong ETag for the exact bytes and 304 on a matching If-None-Match
-  sessions/[id]/route.ts          GET/PATCH ({ name } rename, { pinned, pinBefore? } pin/move, { worker } mark as worker or not one)/DELETE session
+  sessions/[id]/route.ts          GET/PATCH ({ name } rename, { pinned, pinBefore? } pin/move, { worker } mark as worker or not one, { category } set or clear)/DELETE session
   sessions/[id]/context/route.ts  GET ?leafId= — context for a specific leaf
   sessions/[id]/matches/route.ts  GET ?q=&limit= — best `limit` search hits in the active conversation (best match, then newest); Load more asks for a longer prefix
   sessions/[id]/export/route.ts   GET exported HTML for a session
   sessions/[id]/local-file/route.ts GET ?uri=local://<file> → `{ path, sessionId }`: the absolute path of a file in the session's own local:// directory, resolved on the owning host's daemon, and the canonical session that owns it (a live alias resolves to its current id; the tab must store that, since the alias goes with its wrapper). The open_file host tool then reads it through /api/files with that `sessionId`; 400 `invalid_local_uri` / `not_a_file`, 404 `session_not_found` / `file_not_found`, 403 on a symlink out, 501 `workspace_unsupported` for a host daemon that predates `resolveLocalFile`
   sessions/[id]/usage/route.ts    GET the session's usage from its files whole (every branch and compaction, each helper transcript), read incrementally on the owning host's daemon (`session-usage.ts`); 404 until omp has written the file, 501 from a daemon that predates the op
   agent/new/route.ts              POST { cwd, message, toolNames?, provider?, modelId? }
-  agent/[id]/route.ts             GET state (?systemPrompt=0 drops the ~13 KB prompt from the poll) | POST any channel command
+  agent/[id]/route.ts             GET state (?systemPrompt=0 drops the ~13 KB prompt; the state polls pass it) | POST any channel command
   events/route.ts                 GET multiplexed SSE | POST subscribe/unsubscribe channels
   events/link/route.ts            GET WebSocket upgrade: the browser link (lib/browser-link.ts), bound to the request's web session; gated like every API route, 426 without an upgrade
   transport-metrics/route.ts      GET { now } (the SSE clock probe) | POST { samples } → <agent dir>/omp-web/transport-metrics.jsonl
@@ -152,7 +153,8 @@ app/api/
   github-repo/route.ts            GET ?cwd= — GitHub owner/repo of the checkout (for #N links)
   media/[hash]/route.ts           GET tool-result image by sha256 (?thumb=1 → 480px WebP preview)
   home/route.ts                   GET user home directory
-  models/route.ts                 GET { models, modelList, defaultModel }
+  models/route.ts                 GET { models, modelList, defaultModel, anthropicSlowMode }; each modelList row carries `releaseDate` (models.dev), `revision`, `identity` (lineage), `intelligence` (omp's catalog `int`), `intelligenceByLevel` (Artificial Analysis) and is ordered by lib/model-order.ts: release date newest first, then revision highest first, then undated/versionless, ties by name (one key per entry, so the order is transitive); the dates and scores come from lib/model-intelligence.ts, which matches ids without provider namespace or `[1m]`/`:thinking`/`@date` suffixes, gives an undated model the date of its lineage's nearest dated lower revision (or its lineage's newest date when newer than all, so a brand-new model is on top at once), and pulls a lower revision's date down to the earliest date of any strictly higher revision of the same class and family (another family or no class is untouched), fetches both in the background at most once a day into `<agentDir>/omp-web/` and never delays the answer
+  models/intelligence-key/route.ts GET { keySet, source, scores } (never the key) | PUT { key } (printable ASCII only; fetch would echo anything else) keep Artificial Analysis's key on this server in `<agentDir>/omp-web/aa-api-key.json` (empty: remove; `AA_API_KEY` wins; the file is an omp-web secret for lib/file-access.ts), waits up to 8 s for the score fetch and adds `refresh`: { state: "ok", models } | "rejected" | "failed" | "loading"
   models-config/route.ts          GET/PUT — read/write ~/.omp/agent/models.yml
   models-config/test/route.ts     POST test a configured model/provider
   omp-settings/route.ts           GET/PUT native config.yml settings (allow-listed)
@@ -260,6 +262,9 @@ lib/
   session-pin-registry.ts  on-disk pinned sessions (~/.omp/agent/omp-web/session-pins.json)
   session-workers.ts    pure worker-session helpers: the first-message detector, mark parse/set/unset, Workers-row grouping (client + tests)
   session-worker-registry.ts  on-disk worker marks (~/.omp/agent/omp-web/session-workers.json)
+  session-categories.ts        pure category helpers: types, limits, parse/set/move/forget, the sidebar filter (client + tests)
+  session-category-registry.ts on-disk categories and assignments (~/.omp/agent/omp-web/session-categories.json)
+  session-category-store.ts    browser copy of the categories: server publishes, optimistic writes with rollback
   session-cache.ts     browser: IndexedDB copy of the session list, the workspaces and the newest tip view of recent transcripts (`ompweb-session-cache`; paints a screen before the server answers; cached workspaces only paint: they never prune expansion keys or fix the auto-selected project; Settings toggle `ompweb.sessionCache.enabled`)
   load-timing.ts       shared load-timing schema (enums and numbers only, never a free string) and the `Server-Timing` helper
   load-timing-client.ts  browser: `startSessionLoad()` opens a session record, `markLoad()` marks plus resource timings fill it and the app-load record; a session record ends at `transcript-painted` (after React's commit, not when the data arrives); each is POSTed to `/api/load-timings` a second after it ends
@@ -287,7 +292,9 @@ components/
   ChatWindow.tsx      chat composition + completion sound wrapper
   AppWorker.tsx       mounted once in app/client.tsx: registers the worker, shows the update and install toasts
   CacheStatusBanner.tsx  "Cached – updating…" pill / read-only "Offline" bar above the transcript (one line while the phone keyboard is up)
-  ChatInput.tsx       input bar + model/thinking/tools/compact controls
+  ChatInput.tsx       input bar + model/thinking/tools/compact controls; the model picker lists newest released first (lib/model-order.ts) with each model's score (Artificial Analysis Intelligence Index per level, else omp's catalog score, named as such), the bottom bar shows that score for the selected model and thinking level
+  ChatInput-model-picker.tsx  nested model picker (provider rail + models pane; search results are flat across providers), the score per row, same-name twins told apart by their id tail, and the Artificial Analysis credit (only when it has per-level scores)
+  IntelligenceKeySetting.tsx Settings → AI Model Defaults: Artificial Analysis API key field (saved on the server, never shown again)
   ComposerPanels.tsx  composer-attached /btw + todo + subagent panels (collapsible, live states)
   BtwPanel.tsx        /btw side-question panel (stream, cancel, copy, follow-up) + history dialog
   SessionSearchMatches.tsx  a search result's hits under its sidebar row (10 at a time + "Load more…")
@@ -295,7 +302,7 @@ components/
   SubagentTranscript.tsx  read-only conversation in the main pane; the parent ChatWindow stays mounted
   MessageView.tsx     renders one message (user/assistant/toolCall/toolResult)
   CommandPalette.tsx  ⌘K/Ctrl+K palette (cmdk): session switch, new session, theme
-  ImageLightbox.tsx   full-screen image viewer for chat images (ClickableImage) and shown-image galleries; previous/next across several images, native modal dialog
+  ImageLightbox.tsx   full-screen image viewer for chat images (ClickableImage) and shown-image galleries; previous/next/swipe across the transcript's loaded images in reading order (arrow keys, Home/End, no wrap), native modal dialog that owns every key while open
   ShownImage.tsx      show_image transcript card: running placeholder, error line, reserved-box image(s), caption, tap opens the lightbox
   ShownImagesGallery.tsx  session gallery dialog (newest first) + `useSessionShownImages` (the existing full context route); header entry point in AppShell
   BranchNavigator.tsx in-session branch switcher
@@ -375,7 +382,7 @@ The table is static imports, not a runtime glob, so `bun build --compile` (`scri
 - Bun's 10 s `idleTimeout` stays on: it reaps sockets that stall before or during a request, and it also cuts a handler still working after 10 s. So `handle` (`server/app.ts`) calls `server.timeout(request, 0)` for an `/api/` request that `proxy()` reports as `"authenticated"` (never `"public"`) and puts the 10 s back once the handler returns or throws: the setting outlives the response on a keep-alive socket. A handler whose response stays open without traffic (SSE `/api/events`, the login SSE, the clone/search/bash-output/file streams) calls `disableIdleTimeout` from the route context (`dispatch`, `server/routes.ts`) to keep it off until that stream ends or is cancelled; a new stream must do the same, or it is cut after 10 s idle. The host link is no longer an idle-lift stream: it is a WebSocket, and an upgraded socket is outside the HTTP idle timeout (so is the browser link, `/api/events/link`). `server/app.ts` passes `upgrade` in the route context (`server.upgrade(request, { data })`) and one `websocket` handler: a socket whose `ws.data.kind` is `"browser"` goes to `browserLink` (`lib/browser-link.ts`, with the close code: 1000/1001 end the link, anything else keeps it for a resume), any other to `hostLinkSocket`. Bun's WebSocket limits (`maxPayloadLength`, `backpressureLimit`, `idleTimeout`) are per server, so browser links share the host link's; `browserLink` caps its own frames at a piece (256 KiB). A handler that upgraded returns `undefined`, which `dispatch` and `handle` pass through without `finalizeResponse` or the idle-timeout restore. `maxRequestBodySize` is left at Bun's 128 MiB default, above the 101 MB upload cap; do not lower it.
 - Bun's router matches the **raw** path, while `request.url` is normalized (`..` and `%2e%2e` resolved). The gate and handlers read `request.url`, so each route re-matches the normalized path against its own `URLPattern` after the gate and answers 404 if it no longer matches. Never serve a gated route under an ungated path.
 - Redirects carry a relative `Location` (`request.url` is always `http://` under Bun, so an absolute URL would leave https behind a TLS proxy).
-- `Response.redirect()` headers are immutable; `finalizeResponse` (`server/http.ts`) copies every answer into a fresh `Response` to set the security headers and gzip. Do not mutate a handler's response headers elsewhere.
+- `Response.redirect()` headers are immutable; `finalizeResponse` (`server/http.ts`) copies every answer into a fresh `Response` to set the security headers and compression (zstd or gzip). Do not mutate a handler's response headers elsewhere.
 - `globalThis` state survives `bun --hot` re-evaluation, and `register()` (`instrumentation.node.ts`) runs once per process behind a `globalThis` guard in `server/dev.ts`. New server singletons use the `globalThis` registry pattern of `rpc-manager.ts`.
 - Dev (`npm run dev`) serves the SPA from the HTML import with HMR, bundled in memory, and re-runs itself once with `OMP_WEB_PUBLIC_*` set because `bunfig.toml` inlines them from the environment Bun started with. Dev pages carry `script-src blob:` in their CSP (HMR updates run as blob scripts); production does not.
 - `OMP_WEB_PACKAGE_DIR` (set by the launcher) is the root for `dist/`, `public/` and KaTeX; `process.cwd()` is the fallback for dev and tests. The compiled binary sets it to its own directory (unless set) before any server module loads, so every runtime file must come from that root: a module's `import.meta.url` in the binary is Bun's virtual `/$bunfs/`, which no other process can read. A new file the server or daemon reads at runtime also goes into `scripts/build-binary.ts`'s copy list.
@@ -1196,21 +1203,27 @@ wait for that commit:
   a streamed block mounts expanded, and folding it when the step commits would
   hide it in a closed row, which reads as the block collapsing on its own.
 
-### Tool-result images (`lib/media-cache.ts`, `/api/media/[hash]`)
-- Tool-result images never reach the browser as base64. History (`deferMedia`)
-  and live frames (`AgentSessionWrapper.emit`, which also feeds the replay
-  snapshot) replace each image with `{type:"image", mimeType, url:"/api/media/<sha256>"}`.
-  User-message and custom-message images stay inline.
+### Chat images (`lib/media-cache.ts`, `/api/media/[hash]`)
+- Chat images never reach the browser as base64 in deferred reads. History
+  (`deferMedia`) and live tool frames (`AgentSessionWrapper.emit`, which also
+  feeds the replay snapshot) replace each image with
+  `{type:"image", mimeType, url:"/api/media/<sha256>"}`. That covers user,
+  custom and tool-result messages, including the earlier-history and sync pages;
+  held messages and live user echoes stay inline.
 - The hash is omp's blob address (sha256 of the bytes): blob refs map directly
   (a missing blob becomes the `[image unavailable …]` text), inline images are
   hashed and copied to `<omp-web dir>/media/`. omp writes blobs in place, so the
   route serves the copy until the blob has the copy's size. A daily sweep (run
   on the next media write) deletes copies omp now holds and files older than
   30 days.
-- `ToolCallBlock` shows `?thumb=1` (480px WebP made once with `Bun.Image`, which
-  applies EXIF orientation, and cached next to the copies; full image if the
-  bytes do not decode) and opens the full
-  image in the lightbox. The route serves only PNG/JPEG/GIF/WebP by magic bytes.
+- Message bubbles and `ToolCallBlock` show `?thumb=1` (480px WebP made once with
+  `Bun.Image`, which applies EXIF orientation, and cached next to the copies;
+  full image if the bytes do not decode) with `loading="lazy"` and open the full
+  image in the lightbox through `fullSrc`. User-photo slots hold the 240px photo
+  height while loading and release it on load so the chat does not jump. A failed
+  thumbnail is a retry button that also retries on the next `online` event (the
+  saved offline copy has no media bytes). The route serves only PNG/JPEG/GIF/WebP
+  by magic bytes.
 
 ### Streaming message updates (omp deltas)
 A full `message_update` carries the whole message twice (`message` and
@@ -1476,8 +1489,14 @@ during the wait.
   lists or settles its id (an older empty snapshot cannot hide it); seen and
   settled ids prevent late ACKs from resurrecting delivered entries. States:
   Sending (browser, locked while its first-leg command may be in flight),
-  Waiting to send / Waiting for <host> (Delete), Delivering (locked),
-  Not sent (Retry, Delete). Retry (`retryHeldMessage`) holds a new entry with the same text, images, uploads and
+  Waiting for <host> (Delete), Server has it. Waiting to send (held, Delete),
+  Waiting for the agent (delivering, locked), Not sent (Retry, Delete).
+  This browser's sending entry also shows the worker's stage (`{outboxStages}`,
+  in memory only, never stored): connecting (Try now), waiting behind an
+  earlier entry, or a failed try with its reason, countdown and Try now (`wake`
+  reason `retry`), then sending or uploading pictures with the wire-acked bytes
+  as progress (announced once, without it); a tab told no stage (an old worker)
+  says Sending…, and a stage shows its elapsed time after 5 s. Retry (`retryHeldMessage`) holds a new entry with the same text, images, uploads and
   mode and `replaces: <failed id>`, persisted in IndexedDB and sent with `outbox_add`. The server retires a failed
   original of the same session in the transaction that stores the copy, and the worker (or `sw.js`) deletes the
   browser's row of it in the commit that deletes the stored copy; a refused copy leaves it. The `outboxStored` it
@@ -1669,7 +1688,7 @@ during the wait.
 - An open chat subscribes to `running` too: when its session shows up there while the chat has no `session` stream (the run started after the chat loaded: another tab or device, or a send from a chat instance the user switched away from), it reads `GET /api/agent/[id]` and attaches exactly as on load (`attachLiveRun`). Without it the chat stayed idle beside a running badge until a reload.
   - The lookup waits for the chat's own work: its mount load while in flight (a stream attached before that load lands would make its `agent_start` drop the load), a stream of its own still connecting (its readiness wait can still fail and close it), and a local send, `!` command, Edit or manual compaction until it settles. The frame is kept meanwhile, and the operation's release rechecks it (`runningRecheckRef`). A local operation that starts during the lookup makes its answer stale (one generation per operation kind). A failed lookup is retried after 1, 2 and 4 s.
   - Compaction state has one owner at a time. A manual compaction this tab sends holds it until its command settles (`localCompactionsRef`): omp may not have the command yet, so an idle snapshot cannot release it; when it settles during an auto-compaction (`autoCompactingRef`), the control stays with the auto-compaction. Native snapshots (state polls, catch-up, attach, mount) apply only if no compaction started or ended since they were requested (`compactionGenRef`); `setCompacting` keeps `isCompactingRef` and the rendered state together.
-- `useAgentSession` still treats its `session` channel as primary for chat events, but while a run is active it periodically calls `GET /api/agent/[id]` and also reconciles on `visibilitychange`/`online`. This fixes missed `agent_end` events from background tabs or half-open connections.
+- `useAgentSession` still treats its `session` channel as primary for chat events, but while a run is active it periodically calls `GET /api/agent/[id]?systemPrompt=0` and also reconciles on `visibilitychange`/`online`. The periodic polls pause while the tab is hidden and refresh once on return; the terminal `agent_end` read keeps the full state (with the system prompt). This fixes missed `agent_end` events from background tabs or half-open connections.
 - Prompt runs use a monotonic run id; late SSE or slow reconciliation responses from an old run must be ignored so they cannot resurrect stale streaming bubbles.
 
 ### Composer-attached panels (`components/ComposerPanels.tsx`)
@@ -1915,6 +1934,32 @@ during the wait.
   marks of the session. The row menu offers Mark as worker (W) / Not a worker,
   optimistic like a pin write (`writeSessionWorkerMark`).
 
+### Session categories (`lib/session-categories.ts`, `components/SessionCategories.tsx`)
+- A session has at most one category (defaults: Productive P, Side S,
+  Research R). `~/.omp/agent/omp-web/session-categories.json`
+  (`{ version: 1, categories, sessions }`, written like the pin file) holds the
+  list and the assignments; an unreadable file reads as the defaults, and one
+  that cannot be read in full is never overwritten (unknown fields are written
+  back, an unknown color renders neutral). Limits: 12 categories, names of 1-24
+  characters, a letter of 1-2 characters or one emoji, and a fixed color palette
+  (`CATEGORY_COLORS`, hues in `globals.css` under `[data-category-color]`).
+  The client store shows the server's answer with unsent changes on top, and
+  gives a request up after 15 s.
+- `GET /api/sessions` carries `categories` and `sessionCategories` (listed
+  sessions only); `PATCH /api/sessions/[id] { category: id | null }` sets one
+  (unknown id: 409). Deleting a category clears it from its sessions; `DELETE`,
+  archive and session moves update the assignments.
+- Rows read the client store through `useSessionCategory`, not props, so a
+  category change re-renders memoized rows. The badge (solid fill, dark letter)
+  sits in the row's left gutter, so names never move with or without one; it is
+  also in session tabs, not the header. The row menu and the badge offer the
+  same choice; the list is edited in a dialog from that menu or in Settings.
+- The sidebar's filter menu picks categories and "No category"
+  (`omp-web:category-filter`). It narrows Pinned and Workers too (without
+  dissolving those groups as the running filter does); the open session stays
+  listed. While any menu filter is on, a line under the header names it and
+  offers "Show all".
+
 ### Clone a repository as a new workspace (`/api/projects/clone`)
 - The Add-workspace `DirectoryPicker` takes an optional Git URL; "Clone here"
   clones into `<selected dir>/<repo name>`, then registers that directory
@@ -2087,6 +2132,24 @@ during the wait.
   Sessions, wrapped in `.sidebar-nav-buttons`) disable on stack bounds, show
   the platform shortcut in their tooltip, and hide below a 240px sidebar via
   the `.sidebar-shell` container query (the keyboard shortcuts still work).
+- `useGlobalKeyboardShortcuts` also handles Alt+M (open the model picker),
+  Alt+I (focus the message box) and Alt+Shift+[ / ] (previous / next open
+  session tab) by `event.code` so Option+M/I on macOS still work; the session
+  tab cycle is emitted as `omp:cycle-session-tab` and handled by
+  `CommandPaletteMount` against the persisted tab list. Settings → Interface &
+  Behavior → Keyboard shortcuts lists every shortcut (Mac symbols on a Mac).
+  In the message box Shift+Tab cycles the levels the thinking selector offers
+  (wrapping; skipped while a composer menu is open or IME composing) and
+  announces the new level in a polite live region.
+- Composer tool control: the tool preset badge and the + menu's Tools entry
+  show only when `omp-web:show-tools-control` (`lib/composer-prefs.ts`) is on
+  (off by default). The stored preset still applies to new sessions, and the
+  restricted-toolset banner still shows with Restore full tools.
+- Phone attachment menu: on phones and touch pointers the + menu offers Photos
+  (`accept="image/*"`, multiple, no capture), Camera
+  (`accept="image/*" capture="environment"`) and Files as a ≥44 px icon row;
+  all use `processFiles`. Desktop keeps the single Attach files entry (plus
+  Paste image when the clipboard read API exists).
 
 ### Composer word prediction (`hooks/useWordPrediction.ts`, `components/GhostMirror.tsx`)
 - Ghost text comes from omp's `predict_word` command (engine = omp's
@@ -2244,7 +2307,7 @@ during the wait.
 - `show_image` is a **server-answered** host tool (`answerShowImageTool` in `rpc-manager.ts`): it runs with no tab open and is always registered through `set_host_tools` with `loadMode: "essential"` (discoverable host tools become bash commands while bash is active), independent of **Agent tools** (the switch only gates the cross-session/GitHub tools). Startup and adopt registrations send it even with no browser, and the server definitions replace a browser registration of the same name. If an extension already defines `show_image` and omp refuses the registration with `RPC host tool "show_image" conflicts with an existing tool`, the legacy send retries without it and a shared daemon channel remembers the conflict and retries its union without `show_image`, so `open_url`/`notify` still register.
 - The agent passes `path` (absolute, workspace-relative, or `local://`) or `paths` (up to 8) plus an optional `caption`. The file is read on the **session's own host** through its workspace file ops (`resolveLocalFile` for `local://`, then `openFile`/`readFileChunk`/`closeFile`) with the session as owner and transcript context, so the same authorization as `/api/files` applies (workspace/local root or the session transcript's reference; a path in Temp works when the transcript names it). A daemon too old for the ops answers a clear "too old" error. Inputs are capped at 20 MB and accepted only as PNG/JPEG/GIF/WebP by magic bytes. Images are downscaled to 2048 px on the long side and, when over the per-call budget of about 1 MiB, re-encoded to WebP stepping quality and size down until they fit. Animated GIFs up to 1 MiB stay as they are; a larger one is shown as its first frame (WebP) and the result text says so. Keeping the per-call result near 1 MiB keeps repeated `agent_end` lines under the 8 MiB host-link line limit.
 - The tool result is one text block of `Shown to the user: <name> (<w>x<h>)` lines followed by the image blocks (omp stores those as blobs; history and live frames reach the browser through `/api/media/<hash>`). Display history strips tool-result `details`, so the card derives names/dimensions from those text lines and the caption from the call's input; `details` is still filled for live snapshots. A repeated `host_tool_call` after a restart answers again (replay-safe).
-- `MessageView` renders `isShownImageCall` blocks with `ShownImage` (placeholder while running, one error line on failure, reserved aspect box, caption, tap opens the lightbox across the call's images). `chat-transcript-plan` keeps these blocks out of tool folds (they are shown images, not activity).
+- `MessageView` renders `isShownImageCall` blocks with `ShownImage` (placeholder while running, one error line on failure, reserved aspect box, caption, tap opens the lightbox across the transcript's loaded images in reading order, or the call's images outside a transcript). `chat-transcript-plan` keeps these blocks out of tool folds (they are shown images, not activity).
 - The session gallery (`ShownImagesGallery`, opened from the Images button + count in AppShell's chat header actions / phone `…` menu) takes its button, count and immediate list from the loaded transcript ChatWindow already has (`onShownImagesChange`; no fetch per message). Opening the gallery fetches `GET /api/sessions/[id]/context?includePreCompaction=1&deferThinking=1&deferMedia=1` once per open with a loading state, merges older history images after the loaded ones, and keeps the previous list when a refresh fails; an open viewer freezes its image list. Images only in loaded history make the button visible: sessions whose images live only in hidden pre-compaction history (or another branch) show no button today because neither the session list nor the meta answer the shell already reads carries a cheap server-side count. Tapping opens the lightbox across all shown images. There is no "Show in chat" jump: the search-target mechanism needs a text hit in `[data-message-text]`, which a tool-call image never has.
 - Ask forms (`ExtensionDialog` `formElement`) render `<img>`: http(s) as-is, `data:` only for image types, otherwise local paths resolved like markdown images (`resolveLocalFileHref` + `getFileApiUrl` with the chat's host/session/cwd). Inside a `<label>` an image renders as a plain non-clickable `<img>` with a bounded height (picking between pictured options). Inline `<svg>` is serialized with `XMLSerializer` (so `&nbsp;` stays valid XML), sanitized (`parseSvgMarkup`), has theme variables and `currentColor` resolved from the document's computed `--text`/alias values, and is embedded as an image data URI. `<pre class="mermaid">`/`<pre><code class="language-mermaid">` renders through `MermaidBlock` (its CodeBlock Copy is `type="button"` so it never submits the form), and a missing/failed image falls back to its alt text and path. The lightbox is a native modal `<dialog>` (top layer) and `useModalDialog` yields Escape/Tab while any modal `<dialog>` is open, so Escape closes the lightbox and not the ask.
 - File authorization for ask-form and markdown images is unchanged: the existing transcript-reference rule allows an outside-workspace absolute path the session transcript mentions (the ask HTML/tool call is in it), the session cwd covers relative paths, and `isOmpSecretFile` still denies credential files.

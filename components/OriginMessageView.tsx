@@ -24,6 +24,7 @@ function messageImages(message: UserMessage): ImageContent[] {
 }
 
 function imageSource(image: ImageContent): string {
+  if (image.url) return image.url;
   const flat = image as unknown as { data?: string; mimeType?: string };
   return image.source
     ? image.source.type === "base64"
@@ -32,6 +33,27 @@ function imageSource(image: ImageContent): string {
     : flat.data
       ? `data:${flat.mimeType};base64,${flat.data}`
       : "";
+}
+
+/** One origin photo: hold today's tallest photo height until it loads, then let the layout settle. */
+function OriginImage({ image }: { image: ImageContent }) {
+  const [loaded, setLoaded] = useState(false);
+  const mediaUrl = image.url || undefined;
+  const src = mediaUrl ? `${mediaUrl}?thumb=1` : imageSource(image);
+  if (!src) return null;
+  return (
+    <div style={{ height: loaded ? undefined : 240, minWidth: loaded ? undefined : 96, display: "flex", alignItems: "center", justifyContent: "center" }}>
+      <ClickableImage
+        src={src}
+        fullSrc={mediaUrl}
+        alt=""
+        loading="lazy"
+        decoding="async"
+        onLoad={() => setLoaded(true)}
+        style={{ maxWidth: 240, maxHeight: 240, borderRadius: 6, objectFit: "contain", display: "block", border: "1px solid var(--border)" }}
+      />
+    </div>
+  );
 }
 
 function githubEvent(event: GithubMessageOrigin["github"]["events"][number]): string {
@@ -105,10 +127,7 @@ export function OriginMessageView({
           {github?.events.length ? <ul style={{ margin: "0 0 8px", paddingLeft: 18 }}>{github.events.map((event, index) => <li key={`${event.kind}-${index}`}>{githubEvent(event)}</li>)}</ul> : null}
           {images.length > 0 && (
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: body ? 8 : 0 }}>
-              {images.map((image, index) => {
-                const src = imageSource(image);
-                return src ? <ClickableImage key={index} src={src} alt="" style={{ maxWidth: 240, maxHeight: 240, borderRadius: 6, objectFit: "contain", display: "block", border: "1px solid var(--border)" }} /> : null;
-              })}
+              {images.map((image, index) => <OriginImage key={index} image={image} />)}
             </div>
           )}
           <div data-message-text data-entry-id={entryId}><MarkdownBody className="markdown-user-message" cwd={cwd} onOpenFile={onOpenFile} sourceSessionId={sessionId}>{showRaw ? raw : body}</MarkdownBody></div>

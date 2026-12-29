@@ -4,6 +4,7 @@ import { createServerTiming, withServerTiming } from "@/lib/load-timing";
 import { HostOpError } from "@/lib/hosts/link-protocol";
 import { assertLocalListKnown, listSessionsAllHosts } from "@/lib/hosts/session-index";
 import { getRunningRpcSessions } from "@/lib/rpc-manager";
+import { loadSessionCategories } from "@/lib/session-category-registry";
 import { loadSessionPins } from "@/lib/session-pin-registry";
 import { loadSessionWorkerMarks } from "@/lib/session-worker-registry";
 
@@ -36,14 +37,15 @@ export async function GET(req: Request) {
       }), timing);
     }
 
-    // Pins and worker marks are read fresh (a tiny file each) so one made on
-    // another device shows on the next poll. Pins whose session is gone
-    // (deleted or archived elsewhere) are left out, and so are marks: live
-    // sessions not yet flushed to disk keep theirs.
+    // Pins, worker marks and categories are read fresh (a tiny file each) so
+    // one made on another device shows on the next poll. Those of a session
+    // that is gone (deleted or archived elsewhere) are left out: live sessions
+    // not yet flushed to disk keep theirs.
     const listedIds = new Set([...sessions.map((s) => s.id), ...runningSessionIds]);
-    const [pinnedSessionIds, workerMarks] = timing.time("pins", () => [
+    const [pinnedSessionIds, workerMarks, categories] = timing.time("pins", () => [
       loadSessionPins().filter((id) => listedIds.has(id)),
       loadSessionWorkerMarks(),
+      loadSessionCategories(),
     ] as const);
     const body = {
       sessions,
@@ -52,6 +54,8 @@ export async function GET(req: Request) {
       pinnedSessionIds,
       workerSessionIds: workerMarks.workers.filter((id) => listedIds.has(id)),
       notWorkerSessionIds: workerMarks.notWorkers.filter((id) => listedIds.has(id)),
+      categories: categories.categories,
+      sessionCategories: Object.fromEntries(Object.entries(categories.sessions).filter(([id]) => listedIds.has(id))),
     };
     // Gzip and identity carry the same JSON but not the same bytes.
     const { bodyJson, etag } = timing.time("serialise", () => {

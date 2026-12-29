@@ -1,11 +1,11 @@
 "use client";
 import { sendAgentCommand } from "@/lib/agent-client";
-import { registerAbortHandler } from "@/hooks/useKeyboardShortcuts";
+import { FOCUS_COMPOSER_EVENT, OPEN_MODEL_PICKER_EVENT, registerAbortHandler } from "@/hooks/useKeyboardShortcuts";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
-import { ArrowDown, ChevronsDown, ChevronUp, Paperclip, Square } from "lucide-react";
+import { ArrowDown, ChevronsDown, ChevronUp, Loader2, Paperclip, Square } from "lucide-react";
 import type { AgentMessage, SessionInfo, SessionTreeNode, ToolResultMessage, UiCustomFrame } from "@/lib/types";
 import { translate, useI18n } from "@/lib/i18n";
-import { assignTurnKeys, collectToolResults, isPrelude, isUnfinishedTurn, planMessageReveal, planTranscriptRows, planTurnFold, planTurnSegments, splitTurns, type Turn, type TurnKey } from "@/lib/chat-transcript-plan";
+import { assignTurnKeys, collectToolResults, isPrelude, isUnfinishedTurn, planMessageReveal, planTranscriptRows, planTurnFold, planTurnSegments, splitTurns, type TranscriptRow, type Turn, type TurnKey } from "@/lib/chat-transcript-plan";
 import { currentRunStart, INITIAL_FOLD_STATE, nextFoldState, sendingSince, withLiveMessages } from "@/lib/chat-run";
 import { turnStartsOpen, type ProcessDetails } from "@/lib/process-details-pref";
 import { resolveForkTargets, type ForkTarget } from "@/lib/chat-fork";
@@ -22,6 +22,9 @@ import { ChatMinimap, useMessageRefs } from "./ChatMinimap";
 import { ComposerPanels, transcriptMinHeight, useComposerCardVisibility } from "./ComposerPanels";
 import { CacheStatusBanner } from "./CacheStatusBanner";
 import { SessionLoadProgressText } from "./SessionLoadProgressText";
+import { formatBytes } from "./HostResources";
+import { retryOutboxNow } from "@/lib/event-stream";
+import { useSessionLoadProgress } from "@/lib/session-load-progress";
 import { BtwHistoryDialog, type BtwPanelProps } from "./BtwPanel";
 import OmpWebLogo from "./OmpWebLogo";
 import { CHAT_COLUMN_MAX_WIDTH, MINIMAP_WIDTH } from "@/lib/chat-layout";
@@ -48,6 +51,7 @@ import {
   getNextVisibleCount,
   INITIAL_VISIBLE_COUNT,
   restoreScrollTop,
+  VISIBLE_PAGE_SIZE,
 } from "@/lib/chat-lazy-load";
 import { getDraftSummary, type ChatDraft } from "@/lib/draft-store";
 import { isLinkUp, type HostStatus } from "@/lib/hosts/host";
@@ -389,17 +393,30 @@ const Transcript = memo(function Transcript({
   // Anchor the render window while the user is reading history: the plain end-anchored window (total - visibleCount)
   // slides forward as a running agent appends rows, pushing the viewed ones out with no scroll correction. Following
   // again re-engages the end anchor.
-  const anchorStartIndexRef = useRef<number | null>(null);
+  const anchorStartRef = useRef<{ index: number; id: string | null } | null>(null);
   const { startIndex, hasMore } = useMemo(() => {
+    // The first saved entry of a row: what names the same row when the list around it changes.
+    const rowEntryId = (row: TranscriptRow | undefined): string | null => {
+      for (let index = row?.start ?? 0; row && index < row.end; index++) {
+        if (entryIds[index]) return entryIds[index];
+      }
+      return null;
+    };
     const endAnchored = Math.max(0, rows.length - visibleCount);
-    if (following || anchorStartIndexRef.current === null) {
-      anchorStartIndexRef.current = endAnchored;
+    const anchor = anchorStartRef.current;
+    if (following || anchor === null) {
+      anchorStartRef.current = { index: endAnchored, id: rowEntryId(rows[endAnchored]) };
       return { startIndex: endAnchored, hasMore: endAnchored > 0 };
     }
-    const anchored = Math.min(anchorStartIndexRef.current, endAnchored);
-    anchorStartIndexRef.current = anchored;
+    // Rows gained above the anchor (the earlier history) move it with its own row, and show one page of them above it;
+    // the index alone would name another row.
+    const moved = rowEntryId(rows[anchor.index]) === anchor.id ? anchor.index
+      : anchor.id === null ? -1 : rows.findIndex((row) => rowEntryId(row) === anchor.id);
+    const target = moved < 0 ? anchor.index : moved > anchor.index ? Math.max(0, moved - VISIBLE_PAGE_SIZE) : moved;
+    const anchored = Math.min(target, endAnchored);
+    anchorStartRef.current = { index: anchored, id: rowEntryId(rows[anchored]) };
     return { startIndex: anchored, hasMore: anchored > 0 };
-  }, [rows.length, visibleCount, following]);
+  }, [entryIds, rows, visibleCount, following]);
 
   const streamingIndex = streaming ? messages.lastIndexOf(streaming) : -1;
   return (
@@ -495,7 +512,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
   }, [onAgentEnd]);
 
   const {
-    loading, error, cacheState, cachedAt, messages, entryIds, showPreCompactionHistory, streamState,
+    loading, error, cacheState, cachedAt, messages, entryIds, showPreCompactionHistory, historyViewLoad, streamState,
     agentRunning, bashRunning, pendingBash, deferredBash, modelNames, modelList, modelsLoading, modelError, modelThinkingLevels, modelThinkingLevelMaps, configuredThinkingLevel, observedThinkingLevel, thinkingLevelDisabled, fastModeEnabled, fastModeActive, slowModeSupported, slowModeEnabled, slowModeScope, usageLimit, scheduledPrompt,
     externalRunActive,
     toolPreset, sessionToolPreset,
@@ -509,7 +526,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
     liveToolResults,
     subagents, subagentEvents, subagentTranscriptVersions, activeSubagentCount, currentTodoPhase, todoPhases,
     isNew, hostStatus: frameHostStatus,
-    sessionIdRef, scrollContainerRef, follow, liveStateKnown, runAttached,
+    sessionIdRef, scrollContainerRef, historyScrollDistanceRef, follow, liveStateKnown, runAttached,
     handleSend, handleAbort, handleFork, handleEdit, handleModelChange, retrySession,
     handleSteer, handleFollowUp, handleAbortCompaction, handleCompact,
     heldMessages, deleteHeldMessage, retryHeldMessage,
@@ -781,6 +798,29 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
     loadMoreModeRef.current = "click";
     setVisibleCount((prev) => getNextVisibleCount(prev));
   }, [scrollContainerRef]);
+  // Earlier history lands above the rows in view: they stay where they are on screen, with one page of the earlier rows
+  // revealed above them under the "load more" banner. Returning to the compact view starts the window over.
+  const isFollowing = follow.isFollowing;
+  useLayoutEffect(() => {
+    // The hook measured the distance from the end just before the list committed; only the earlier history landing
+    // keeps it (the compact view is short, its end is where the reader lands).
+    const distance = historyScrollDistanceRef.current;
+    historyScrollDistanceRef.current = null;
+    if (!showPreCompactionHistory) {
+      setVisibleCount((prev) => prev === INITIAL_VISIBLE_COUNT ? prev : INITIAL_VISIBLE_COUNT);
+      return;
+    }
+    if (distance !== null && !isFollowing()) {
+      prevScrollDistanceRef.current = distance;
+      loadMoreModeRef.current = "auto";
+    }
+    setVisibleCount((prev) => getNextVisibleCount(prev));
+  }, [showPreCompactionHistory, historyScrollDistanceRef, isFollowing]);
+  // What the compaction notice says while a switch loads or after it failed, by direction; nothing when neither.
+  const historyLoading = historyViewLoad?.status === "loading";
+  const historyText = !historyViewLoad ? null : t(historyLoading
+    ? historyViewLoad.target === "compact" ? "chatWindow.loadingCompactHistory" : "chatWindow.loadingEarlierMessages"
+    : historyViewLoad.target === "compact" ? "chatWindow.compactHistoryLoadFailed" : "chatWindow.earlierHistoryLoadFailed");
 
   const generationSpeedKey = generationSpeed
     ? `${generationSpeed.current ?? "null"}|${generationSpeed.average ?? "null"}`
@@ -1072,6 +1112,22 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
     /* Focus the textarea after React commits the visibility change */
     requestAnimationFrame(() => composerRef.current?.focus());
   }, [composerRef]);
+  // Alt+I / Alt+M must reach a visible composer: expand it before the shortcut
+  // focuses the textarea or opens the model picker inside it.
+  useEffect(() => {
+    const focusComposer = () => {
+      if (composerMinimized) handleExpand();
+    };
+    const openPicker = () => {
+      if (composerMinimized) setComposerMinimized(false);
+    };
+    window.addEventListener(FOCUS_COMPOSER_EVENT, focusComposer);
+    window.addEventListener(OPEN_MODEL_PICKER_EVENT, openPicker);
+    return () => {
+      window.removeEventListener(FOCUS_COMPOSER_EVENT, focusComposer);
+      window.removeEventListener(OPEN_MODEL_PICKER_EVENT, openPicker);
+    };
+  }, [composerMinimized, handleExpand]);
   // What the run is doing: the status row under the running turn, and the composer's status outside agent runs.
   const extras = [
     activeSubagentCount > 0 ? tn("chatWindow.subagentCount", activeSubagentCount) : null,
@@ -1079,7 +1135,10 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
       ? t("chatWindow.todoPhaseStatus", { name: currentTodoPhase.name, done: currentTodoPhase.done, total: currentTodoPhase.total })
       : null,
   ].filter((part): part is string => part !== null);
-  const statusLabel = isCompacting ? t("chatWindow.compactingContext") : runLabel(agentPhase, streaming, shown.messages);
+  // A new chat's first prompt spawns omp before any model is asked: say what is happening while it does.
+  const statusLabel = isCompacting
+    ? t("chatWindow.compactingContext")
+    : isNew && agentPhase?.kind === "waiting_model" && !streaming ? t("chatWindow.startingOmp") : runLabel(agentPhase, streaming, shown.messages);
   const composerStatusText = bashRunning && !pendingBash
     ? t("chatWindow.runningCommand")
     : isCompacting || agentRunning ? [statusLabel, ...extras].join(" · ") : null;
@@ -1108,7 +1167,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
   // A prompt omp has not echoed yet has no turn: its bubble comes before the status line.
   const promptPending = runStatus !== null && runStart >= turns.length;
   const renderHeld = (held: (typeof heldMessages)[number]) => (
-    <HeldMessageView key={held.id} held={held} hostLabel={hostLabel} onDelete={deleteHeldMessage} onRetry={retryHeldMessage} />
+    <HeldMessageView key={held.id} held={held} hostLabel={hostLabel} onDelete={deleteHeldMessage} onRetry={retryHeldMessage} onRetryNow={retryOutboxNow} />
   );
 
   // omp's ask tool uses formDialog whenever the UI has one; askDialog is its per-question fallback.
@@ -1205,6 +1264,8 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
       onAdvisorChange={handleAdvisorChange}
       advisorModel={advisorModelMeta}
       queuedMessages={queuedMessages}
+      heldMessages={heldMessages}
+      onRetryHeldMessage={retryHeldMessage}
       inputHistory={inputHistory}
       advisorActive={advisorActive}
       onCompact={handleCompact}
@@ -1439,19 +1500,25 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
                   borderRadius: "var(--radius-control)", background: "var(--bg-subtle)",
                 }}
               >
-                <span style={{ color: "var(--text-muted)", fontSize: 12 }}>
-                  {showPreCompactionHistory ? t("chatWindow.fullHistoryVisible") : t("chatWindow.compactedHistoryNotice")}
+                {/* A polite status for screen readers: the switch loading, its failure, then the notice of the view shown. */}
+                <span role="status" style={{ color: historyViewLoad?.status === "failed" ? "var(--status-error)" : "var(--text-muted)", fontSize: 12 }}>
+                  {historyText ?? (showPreCompactionHistory ? t("chatWindow.fullHistoryVisible") : t("chatWindow.compactedHistoryNotice"))}
                 </span>
                 <button
                   type="button"
                   onClick={togglePreCompactionHistory}
-                  disabled={editingEntryId !== null}
+                  disabled={editingEntryId !== null || historyLoading}
+                  aria-busy={historyLoading || undefined}
+                  aria-label={historyLoading && historyText ? historyText : undefined}
                   style={{
-                    flexShrink: 0, padding: "4px 8px", borderRadius: 6, border: "1px solid var(--border)",
-                    background: "var(--bg)", color: "var(--text)", cursor: "pointer", fontSize: 12,
+                    flexShrink: 0, display: "inline-flex", alignItems: "center", gap: 6, padding: "4px 8px", borderRadius: 6, border: "1px solid var(--border)",
+                    background: "var(--bg)", color: "var(--text)", cursor: historyLoading ? "default" : "pointer", fontSize: 12,
                   }}
                 >
-                  {showPreCompactionHistory ? t("chatWindow.returnToCompactHistory") : t("chatWindow.viewPreCompactionHistory")}
+                  {historyLoading && <Loader2 size={12} strokeWidth={2} className="animate-spin" aria-hidden="true" />}
+                  {historyLoading ? <HistoryLoadSize />
+                    : historyViewLoad ? t("chatWindow.retry")
+                    : showPreCompactionHistory ? t("chatWindow.returnToCompactHistory") : t("chatWindow.viewPreCompactionHistory")}
                 </button>
               </div>
             )}
@@ -1633,6 +1700,12 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
       )}
       </div>
   );
+}
+
+/** Bytes received so far of the earlier-history download. Decorative: the notice's status says that it loads. */
+function HistoryLoadSize() {
+  const received = useSessionLoadProgress()?.download?.receivedBytes ?? 0;
+  return received > 0 ? <span aria-hidden="true">{formatBytes(received)}</span> : null;
 }
 
 function ExtensionStatusBar({ statuses }: { statuses: Array<{ key: string; text: string }> }) {

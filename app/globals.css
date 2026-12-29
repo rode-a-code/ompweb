@@ -1951,6 +1951,229 @@ html[data-touch-targets="accessible"] :is(.image-lightbox-stepper button, .image
   border-radius: 6px;
 }
 
+/* Session categories. Each palette name has a hue (the menus' dots) and a
+   bright badge fill. The badge's dark letter sits on the fill alone, so it
+   keeps at least 6:1 contrast on every theme. */
+/* A color this version does not know (another version's) renders neutral. */
+[data-category-color] { --category-hue: #737373; --category-fill: #A8A8A8; }
+[data-category-color="green"] { --category-hue: #16A34A; --category-fill: #4CC38A; }
+[data-category-color="amber"] { --category-hue: #D97706; --category-fill: #F2B33D; }
+[data-category-color="blue"] { --category-hue: #2563EB; --category-fill: #6EA8FE; }
+[data-category-color="purple"] { --category-hue: #7C3AED; --category-fill: #B69CFF; }
+[data-category-color="red"] { --category-hue: #DC2626; --category-fill: #FF7B7B; }
+[data-category-color="pink"] { --category-hue: #DB2777; --category-fill: #FF85C1; }
+[data-category-color="teal"] { --category-hue: #0D9488; --category-fill: #3FC9BC; }
+
+.category-badge {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  overflow: hidden;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: var(--category-fill);
+  color: #111111;
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
+}
+.session-item-row > .category-badge {
+  position: absolute;
+  top: calc(50% - 8px);
+}
+button.category-badge {
+  cursor: pointer;
+}
+button.category-badge:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.category-dot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--category-hue, transparent);
+}
+
+.sidebar-menu-group {
+  margin-block: 3px;
+  padding-block: 3px;
+  border-block: 1px solid var(--border);
+}
+.sidebar-menu-heading {
+  padding: 3px 9px;
+  color: var(--text-dim);
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.sidebar-menu-item.sidebar-category-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.sidebar-category-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-filter-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  padding: 0 10px 6px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.sidebar-filter-note button {
+  flex-shrink: 0;
+  min-height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--accent);
+  font-size: 11px;
+  cursor: pointer;
+}
+@media (hover: none), (pointer: coarse) {
+  .sidebar-filter-note button {
+    min-height: 44px;
+  }
+}
+
+.session-category-editor,
+.session-category-fields {
+  min-width: 0;
+}
+.session-category-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.session-category-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.session-category-row > .category-badge {
+  margin-top: calc((var(--control-height) - 16px) / 2);
+}
+.session-category-fields {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+.session-category-fields input {
+  height: var(--control-height);
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+}
+.session-category-name {
+  flex: 1 1 110px;
+  min-width: 0;
+}
+.session-category-letter {
+  width: 46px;
+  text-align: center;
+}
+.session-category-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+}
+.session-category-controls .themed-select-trigger {
+  width: 112px;
+}
+.session-category-swatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.session-category-action,
+.session-category-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.session-category-action {
+  width: 28px;
+  height: var(--control-height);
+  padding: 0;
+  border: none;
+}
+.session-category-add {
+  align-self: flex-start;
+  gap: 6px;
+  min-height: var(--control-height);
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+.session-category-action:disabled,
+.session-category-add:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.session-category-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--status-error);
+  font-size: 12px;
+}
+
+/* Touch: a tap on the small badge opens the session like the rest of the row
+   (the row menu sets the category), and choices and controls are full size. */
+@media (hover: none), (pointer: coarse) {
+  button.category-badge {
+    pointer-events: none;
+  }
+  .sidebar-menu-item.sidebar-category-item,
+  .session-category-fields input,
+  .session-category-controls .themed-select-trigger,
+  .session-category-add {
+    min-height: 44px;
+  }
+  .session-category-action {
+    width: 44px;
+    height: 44px;
+  }
+  .session-category-row > .category-badge {
+    margin-top: 14px;
+  }
+}
+
 /* Project navigation: give each workspace a quiet, tactile surface. The
    indicator uses transform/opacity so active-session updates stay cheap. */
 .sidebar-project {
@@ -2901,7 +3124,9 @@ span.token.table {
   transition: background-color var(--dur-fast) var(--ease-out-warm), color var(--dur-fast) var(--ease-out-warm);
 }
 .picker-row:hover,
-.picker-row:focus-visible {
+.picker-row:focus-visible,
+/* The row Enter picks while the search box has the focus. */
+.picker-panel:has(.picker-search input:focus) .picker-nested[data-searching="true"] .picker-nested-models > .picker-row:first-child {
   color: var(--text);
   background: var(--bg-hover);
   outline: none;

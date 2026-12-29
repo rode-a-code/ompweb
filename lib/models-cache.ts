@@ -1,6 +1,30 @@
+/** One pickable model as `/api/models` lists it (lib/model-intelligence.ts adds the last four fields). */
+export interface ModelListEntry {
+  id: string;
+  name: string;
+  provider: string;
+  thinkingLevels?: string[];
+  supportsFastMode?: boolean;
+  supportsSlowMode?: boolean;
+  contextWindow?: number;
+  maxTokens?: number;
+  /** omp `identity.revision`, `major.minor.patch`. */
+  revision?: string;
+  /** The thinking level omp asks this model for when none is chosen. */
+  defaultThinkingLevel?: string;
+  /** omp's catalog intelligence score, rounded. */
+  intelligence?: number;
+  /** models.dev release date, `YYYY-MM-DD` (sometimes only `YYYY-MM`). */
+  releaseDate?: string;
+  /** Artificial Analysis Intelligence Index per thinking level. */
+  intelligenceByLevel?: Record<string, number>;
+  /** omp `identity.class`/`identity.family`: the lineage an undated model takes its date from (lib/model-intelligence.ts). */
+  identity?: { class: string; family?: string };
+}
+
 export interface ModelsData {
   models: Record<string, string>;
-  modelList: { id: string; name: string; provider: string; supportsFastMode?: boolean; supportsSlowMode?: boolean }[];
+  modelList: ModelListEntry[];
   defaultModel: { provider: string; modelId: string } | null;
   thinkingLevels: Record<string, string[]>;
   connectedProviders?: { id: string; name: string; disabled: boolean }[];

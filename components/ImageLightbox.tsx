@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState, type ImgHTMLAttributes } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ImgHTMLAttributes } from "react";
 import { createPortal } from "react-dom";
-import { ChevronLeft, ChevronRight, Download, Maximize } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, ImageOff, Maximize } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 
 const ZOOM_MAX = 8;
@@ -42,8 +42,12 @@ interface ClickableImageProps extends Omit<ImgHTMLAttributes<HTMLImageElement>, 
  */
 export function ClickableImage({ src, fullSrc, alt, ...imgProps }: ClickableImageProps) {
   const { t } = useI18n();
-  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const [viewer, setViewer] = useState<{ images: ImageLightboxItem[]; index: number } | null>(null);
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const { onError: onImgError, onLoad: onImgLoad, ...restImgProps } = imgProps;
 
   useEffect(() => {
     if (typeof src === "string" || src === undefined) {
@@ -56,41 +60,103 @@ export function ClickableImage({ src, fullSrc, alt, ...imgProps }: ClickableImag
   }, [src]);
 
   const resolvedSrc = typeof src === "string" ? src : objectUrl ?? "";
+  const failed = resolvedSrc !== "" && failedSrc === resolvedSrc;
+  const retry = useCallback(() => {
+    setFailedSrc(null);
+    setAttempt((value) => value + 1);
+  }, []);
+
+  useEffect(() => {
+    if (!failed) return;
+    // The saved offline copy keeps media URLs; retry the load once the browser is back online.
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, [failed, retry]);
 
   // Never render a broken clickable thumbnail for a missing source.
   if (!resolvedSrc) return null;
 
+  /*
+    Portal to <body>: a linked markdown image (`[![alt](img)](url)`) would
+    otherwise keep the dialog inside the anchor, so clicks on the viewer
+    (zoom, close) would bubble into anchor navigation. The dialog only
+    renders when `viewer` is set, which is strictly client-side — the
+    short-circuit keeps `document.body` off the SSR path.
+  */
+  const lightbox = viewer && createPortal(
+    <ImageLightbox
+      images={viewer.images}
+      initialIndex={viewer.index}
+      returnFocus={triggerRef.current}
+      onClose={() => setViewer(null)}
+    />,
+    document.body,
+  );
+
+  if (failed) {
+    return (
+      <>
+        <button
+          type="button"
+          className="image-unavailable"
+          onClick={retry}
+          aria-label={t("imagePreview.retry")}
+          title={t("imagePreview.retry")}
+          style={{
+            display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 6,
+            width: 120, height: 96, maxWidth: "100%", minWidth: 44, minHeight: 44, padding: 6, boxSizing: "border-box",
+            border: "1px solid var(--border)", borderRadius: 6, background: "var(--bg-subtle)",
+            color: "var(--text-dim)", fontSize: 11, lineHeight: 1.35, textAlign: "center", cursor: "pointer",
+          }}
+        >
+          <ImageOff size={18} strokeWidth={1.8} aria-hidden="true" />
+          <span>{t("imagePreview.unavailable")}</span>
+        </button>
+        {lightbox}
+      </>
+    );
+  }
+
+  const lightboxSrc = fullSrc ?? resolvedSrc;
+  const lightboxAlt = alt ?? "";
+
   return (
     <>
       <button
+        ref={triggerRef}
         type="button"
         className="image-clickable"
+        data-lightbox-item=""
+        data-lightbox-src={lightboxSrc}
+        data-lightbox-alt={lightboxAlt}
         onClick={(event) => {
           // Linked markdown images (`[![alt](img)](url)`) wrap this button in
           // an anchor; never let the click bubble and navigate away.
           event.preventDefault();
           event.stopPropagation();
-          setOpen(true);
+          const trigger = event.currentTarget;
+          setViewer(collectLightboxItems(trigger, { images: [{ src: lightboxSrc, alt: lightboxAlt }], index: 0 }));
         }}
         aria-label={alt ? t("imagePreview.openWithAlt", { alt }) : t("imagePreview.open")}
         title={alt ? t("imagePreview.openWithAlt", { alt }) : t("imagePreview.open")}
       >
-        <img src={resolvedSrc} alt={alt ?? ""} loading="lazy" {...imgProps} />
+        <img
+          key={attempt}
+          src={resolvedSrc}
+          alt={alt ?? ""}
+          loading="lazy"
+          {...restImgProps}
+          onError={(event) => {
+            setFailedSrc(resolvedSrc);
+            onImgError?.(event);
+          }}
+          onLoad={(event) => {
+            setFailedSrc(null);
+            onImgLoad?.(event);
+          }}
+        />
       </button>
-      {/*
-        Portal to <body>: a linked markdown image (`[![alt](img)](url)`) would
-        otherwise keep the dialog inside the anchor, so clicks on the viewer
-        (zoom, close) would bubble into anchor navigation. The dialog only
-        renders when `open`, which is strictly client-side — the short-circuit
-        keeps `document.body` off the SSR path.
-      */}
-      {open && createPortal(
-        <ImageLightbox
-          images={[{ src: fullSrc ?? resolvedSrc, alt: alt ?? "" }]}
-          onClose={() => setOpen(false)}
-        />,
-        document.body,
-      )}
+      {lightbox}
     </>
   );
 }
@@ -100,19 +166,52 @@ export interface ImageLightboxItem {
   alt: string;
 }
 
+const LIGHTBOX_ITEM_SELECTOR = "[data-lightbox-item]";
+const LIGHTBOX_SRC_ATTR = "data-lightbox-src";
+const LIGHTBOX_ALT_ATTR = "data-lightbox-alt";
+
+/**
+ * Pictures to step through when a trigger is clicked: every image trigger in
+ * the chat transcript in DOM (reading) order, resolved at click time so no
+ * list is kept until needed. Outside a transcript (`[role="log"]`) the
+ * caller's fallback list is used — usually just the clicked image.
+ */
+export function collectLightboxItems(trigger: Element, fallback: { images: ImageLightboxItem[]; index: number }): { images: ImageLightboxItem[]; index: number } {
+  const scope = trigger.closest('[role="log"]');
+  if (!scope) return fallback;
+  const entries: { element: Element; item: ImageLightboxItem }[] = [];
+  for (const element of scope.querySelectorAll(LIGHTBOX_ITEM_SELECTOR)) {
+    const src = element.getAttribute(LIGHTBOX_SRC_ATTR);
+    if (!src) continue;
+    entries.push({ element, item: { src, alt: element.getAttribute(LIGHTBOX_ALT_ATTR) ?? "" } });
+  }
+  const index = entries.findIndex((entry) => entry.element === trigger);
+  if (index < 0) return fallback;
+  return { images: entries.map((entry) => entry.item), index };
+}
+
+const DISABLED_ARROW_STYLE = { opacity: 0.35, cursor: "default" } as const;
+
 /**
  * Full-screen image viewer, optionally stepping through several images
  * (previous/next buttons and left/right arrow keys). Rendered as a native
  * modal `<dialog>` so it always sits in the top layer, above any open dialog
  * or ask panel, and Escape closes only this viewer.
  */
-export function ImageLightbox({ images, initialIndex = 0, onClose }: { images: ImageLightboxItem[]; initialIndex?: number; onClose: () => void }) {
+export function ImageLightbox({ images, initialIndex = 0, onClose, returnFocus }: { images: ImageLightboxItem[]; initialIndex?: number; onClose: () => void; returnFocus?: HTMLElement | null }) {
   const [index, setIndex] = useState(() => Math.max(0, Math.min(images.length - 1, initialIndex)));
   const current = images[Math.max(0, Math.min(images.length - 1, index))] ?? { src: "", alt: "" };
   const { src, alt } = current;
   const hasMany = images.length > 1;
+  const canPrev = hasMany && index > 0;
+  const canNext = hasMany && index < images.length - 1;
   const dialogRef = useRef<HTMLDialogElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(returnFocus ?? null);
+  const swipeRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressClickRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   // "fit" follows the window as it resizes; a number is a zoom the user chose.
   const [zoom, setZoom] = useState<number | "fit">("fit");
   const [natural, setNatural] = useState<Size | null>(null);
@@ -138,8 +237,39 @@ export function ImageLightbox({ images, initialIndex = 0, onClose }: { images: I
 
   const stepImage = (delta: 1 | -1) => {
     if (!hasMany) return;
-    setIndex((value) => (value + delta + images.length) % images.length);
+    setIndex((value) => Math.max(0, Math.min(images.length - 1, value + delta)));
   };
+
+  useEffect(() => {
+    // The viewer owns every key while open: even when focus falls to <body>
+    // (or an arrow reaches its end), Escape closes only this viewer and no
+    // app shortcut, chat scroll, or abort handler behind it runs.
+    const onKeyDown = (event: KeyboardEvent): void => {
+      const { key } = event;
+      if (key === "Escape") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        onCloseRef.current();
+        return;
+      }
+      if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "ArrowUp" && key !== "ArrowDown" && key !== "Home" && key !== "End") {
+        event.stopPropagation();
+        return;
+      }
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!hasMany) return;
+      setIndex((value) => {
+        if (key === "ArrowLeft") return Math.max(0, value - 1);
+        if (key === "ArrowRight") return Math.min(images.length - 1, value + 1);
+        if (key === "Home") return 0;
+        if (key === "End") return images.length - 1;
+        return value;
+      });
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [hasMany, images.length]);
 
   useEffect(() => {
     const viewport = viewportRef.current;
@@ -185,6 +315,7 @@ export function ImageLightbox({ images, initialIndex = 0, onClose }: { images: I
     const dialog = dialogRef.current;
     if (!dialog) return;
 
+    const returnTarget = returnFocusRef.current ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     dialog.showModal();
@@ -192,6 +323,7 @@ export function ImageLightbox({ images, initialIndex = 0, onClose }: { images: I
     return () => {
       document.body.style.overflow = previousOverflow;
       if (dialog.open) dialog.close();
+      if (returnTarget?.isConnected) returnTarget.focus({ preventScroll: true });
     };
   }, []);
 
@@ -211,26 +343,6 @@ export function ImageLightbox({ images, initialIndex = 0, onClose }: { images: I
         event.preventDefault();
         onClose();
       }}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          // stopPropagation: the app's window-level Escape handler aborts a
-          // running agent — closing the lightbox must not also stop it.
-          event.preventDefault();
-          event.stopPropagation();
-          onClose();
-          return;
-        }
-        if (!hasMany) return;
-        if (event.key === "ArrowLeft") {
-          event.preventDefault();
-          event.stopPropagation();
-          stepImage(-1);
-        } else if (event.key === "ArrowRight") {
-          event.preventDefault();
-          event.stopPropagation();
-          stepImage(1);
-        }
-      }}
     >
       <div className="image-lightbox-layout">
         <div className="image-lightbox-toolbar">
@@ -242,6 +354,8 @@ export function ImageLightbox({ images, initialIndex = 0, onClose }: { images: I
                   type="button"
                   className="image-lightbox-icon-button"
                   onClick={() => stepImage(-1)}
+                  aria-disabled={!canPrev}
+                  style={canPrev ? undefined : DISABLED_ARROW_STYLE}
                   title={t("imagePreview.previous")}
                   aria-label={t("imagePreview.previous")}
                 >
@@ -252,6 +366,8 @@ export function ImageLightbox({ images, initialIndex = 0, onClose }: { images: I
                   type="button"
                   className="image-lightbox-icon-button"
                   onClick={() => stepImage(1)}
+                  aria-disabled={!canNext}
+                  style={canNext ? undefined : DISABLED_ARROW_STYLE}
                   title={t("imagePreview.next")}
                   aria-label={t("imagePreview.next")}
                 >
@@ -331,7 +447,32 @@ export function ImageLightbox({ images, initialIndex = 0, onClose }: { images: I
         <div
           ref={viewportRef}
           className="image-lightbox-viewport"
+          onTouchStart={(event) => {
+            suppressClickRef.current = false;
+            swipeRef.current = event.touches.length === 1
+              ? { x: event.touches[0].clientX, y: event.touches[0].clientY }
+              : null;
+          }}
+          onTouchEnd={(event) => {
+            const start = swipeRef.current;
+            swipeRef.current = null;
+            if (!start || !hasMany) return;
+            // While zoomed in (by the viewer or by page pinch-zoom), a drag pans instead of changing the picture.
+            if (scale > fit || (window.visualViewport?.scale ?? 1) > 1.01) return;
+            const touch = event.changedTouches[0];
+            if (!touch) return;
+            const dx = touch.clientX - start.x;
+            const dy = touch.clientY - start.y;
+            if (Math.abs(dx) < 40 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+            suppressClickRef.current = true;
+            stepImage(dx < 0 ? 1 : -1);
+          }}
+          onTouchCancel={() => { swipeRef.current = null; }}
           onClick={(event) => {
+            if (suppressClickRef.current) {
+              suppressClickRef.current = false;
+              return;
+            }
             if (event.target === event.currentTarget) onClose();
           }}
         >

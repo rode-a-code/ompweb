@@ -113,6 +113,40 @@ test("the reads behind opening a session are compressed, zstd first, and a stron
   assert.equal(await plain.text(), json);
 });
 
+test("the agent state poll is compressed, zstd first, with the negotiated headers", async () => {
+  const json = JSON.stringify({ running: true, state: { sessionId: "sp", tokensPerSecond: 12.5, text: "Hello · 世界 ".repeat(512) } });
+  const headers = { "content-type": "application/json;charset=utf-8" };
+  const request = (init: RequestInit = {}) =>
+    new Request("http://localhost/api/agent/sp?systemPrompt=0", { headers: { "accept-encoding": "gzip, deflate, br, zstd" }, ...init });
+  const zstd = finalizeResponse(request(), new Response(json, { headers }));
+  assert.equal(zstd.status, 200);
+  assert.equal(zstd.headers.get("content-encoding"), "zstd");
+  assert.equal(zstd.headers.get("vary"), "accept-encoding");
+  assert.equal(zstd.headers.get("content-length"), null);
+  assert.equal(zstd.headers.get("content-security-policy"), CSP);
+  assert.equal(new TextDecoder().decode(Bun.zstdDecompressSync(new Uint8Array(await zstd.arrayBuffer()))), json);
+  const gzip = finalizeResponse(request({ headers: { "accept-encoding": "gzip, zstd;q=0" } }), new Response(json, { headers }));
+  assert.equal(gzip.headers.get("content-encoding"), "gzip");
+  assert.equal(gzip.headers.get("vary"), "accept-encoding");
+  assert.equal(new TextDecoder().decode(Bun.gunzipSync(new Uint8Array(await gzip.arrayBuffer()))), json);
+  const plain = finalizeResponse(request({ headers: {} }), new Response(json, { headers }));
+  assert.equal(plain.headers.get("content-encoding"), null);
+  assert.equal(await plain.text(), json);
+  // Only the state GET: commands (POST), /api/agent/new and bash-output stay plain.
+  for (const [pathname, init] of [
+    ["/api/agent/sp", { method: "POST" }],
+    ["/api/agent/new", {}],
+    ["/api/agent/sp/bash-output", {}],
+  ] as const) {
+    const answer = finalizeResponse(
+      new Request(`http://localhost${pathname}`, { headers: { "accept-encoding": "gzip, zstd" }, ...init }),
+      new Response(json, { headers }),
+    );
+    assert.equal(answer.headers.get("content-encoding"), null, pathname);
+    assert.equal(await answer.text(), json, pathname);
+  }
+});
+
 test("filtered sessions, searches, other API routes, errors, event streams and files are not compressed", async () => {
   const json = JSON.stringify({ text: "x".repeat(2048) });
   const headers = { "content-type": "application/json", etag: 'W/"abc"' };

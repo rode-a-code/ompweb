@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import "../tests/setup-dom.mjs";
 import test from "node:test";
 import React from "react";
-import { cleanup, fireEvent, render } from "@testing-library/react/pure.js";
-import { ChatInput } from "./ChatInput.tsx";
+const { cleanup, fireEvent, render } = await import("@testing-library/react/pure.js");
+const { ChatInput } = await import("./ChatInput.tsx");
 
 window.matchMedia = globalThis.matchMedia;
 
@@ -52,6 +52,66 @@ test("reasoning can change during a run and says when it applies", (t) => {
   assert.ok(view.getByText("Applies from next step"), "a run that starts leaves the open picker usable");
   fireEvent.click(view.getByRole("menuitemradio", { name: "high" }));
   assert.deepEqual(changes, ["high"]);
+});
+
+test("Shift+Tab cycles the selector's thinking levels and wraps, even during a run", (t) => {
+  t.after(cleanup);
+  const changes = [];
+  for (const [from, to] of [["low", "high"], ["high", "auto"], ["auto", "off"], ["off", "low"]]) {
+    const view = render(React.createElement(ChatInput, {
+      onSend() {},
+      isStreaming: true,
+      configuredThinkingLevel: from,
+      availableThinkingLevels: ["off", "low", "high"],
+      onThinkingLevelChange: (level) => changes.push(level),
+    }));
+    const textarea = view.container.querySelector("textarea");
+    fireEvent.keyDown(textarea, { key: "Tab", shiftKey: true });
+    assert.equal(changes.at(-1), to, `${from} -> ${to}`);
+    const announced = view.container.querySelector("[data-thinking-announcement]").textContent;
+    assert.match(announced, /^Thinking level: /);
+    assert.ok(announced.toLowerCase().includes(to.toLowerCase()), `${announced} names ${to}`);
+    view.unmount();
+  }
+  assert.deepEqual(changes, ["high", "auto", "off", "low"], "wraps round");
+});
+
+test("Shift+Tab stays in the composer while the previous thinking change is pending", (t) => {
+  t.after(cleanup);
+  const changes = [];
+  const view = render(React.createElement(ChatInput, {
+    onSend() {},
+    configuredThinkingLevel: "low",
+    thinkingLevelDisabled: true,
+    availableThinkingLevels: ["off", "low", "high"],
+    onThinkingLevelChange: (level) => changes.push(level),
+  }));
+  const notPrevented = fireEvent.keyDown(view.container.querySelector("textarea"), { key: "Tab", shiftKey: true });
+  assert.equal(notPrevented, false, "focus does not escape while thinking is pending");
+  assert.deepEqual(changes, []);
+});
+
+test("Shift+Tab leaves focus movement alone while a composer menu is open", (t) => {
+  t.after(cleanup);
+  const originalScrollIntoView = window.HTMLElement.prototype.scrollIntoView;
+  window.HTMLElement.prototype.scrollIntoView = () => {};
+  t.after(() => {
+    if (originalScrollIntoView) window.HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    else delete window.HTMLElement.prototype.scrollIntoView;
+  });
+  const changes = [];
+  const view = render(React.createElement(ChatInput, {
+    onSend() {},
+    configuredThinkingLevel: "low",
+    availableThinkingLevels: ["off", "low", "high"],
+    onThinkingLevelChange: (level) => changes.push(level),
+  }));
+  const textarea = view.container.querySelector("textarea");
+  fireEvent.change(textarea, { target: { value: "/", selectionStart: 1, selectionEnd: 1 } });
+  assert.ok(view.container.querySelector('[role="listbox"]'), "the slash menu is open");
+  const notPrevented = fireEvent.keyDown(textarea, { key: "Tab", shiftKey: true });
+  assert.equal(notPrevented, true, "the browser keeps moving focus");
+  assert.deepEqual(changes, []);
 });
 
 for (const [mode, observed, useDraftThinkingDefault, label, selected] of [

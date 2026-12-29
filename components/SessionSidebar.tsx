@@ -46,6 +46,7 @@ import {
   UNREAD_SESSIONS_STORAGE_KEY,
   buildSessionTree,
   livePlace,
+  loadCategoryFilter,
   loadExpandedProjects,
   loadPinnedSessionsCollapsed,
   loadProjectSortMode,
@@ -54,6 +55,7 @@ import {
   loadWorkersOpen,
   normalizeProjectKey,
   projectLabel,
+  saveCategoryFilter,
   saveExpandedProjects,
   savePinnedSessionsCollapsed,
   saveProjectSortMode,
@@ -70,6 +72,10 @@ import {
 import { OmpWebTitle, SIDEBAR_BUTTON_TRANSITION, SidebarIconButton, SidebarPortalMenu } from "./SessionSidebar-chrome";
 import { HostGroup, isSessionDrag, PinnedSessionsGroup, ProjectRow, RecentSessionsList, SubagentRowsContext, WorkersGroup, type HostNodeLabel, type SubagentRowsProps } from "./SessionSidebar-rows";
 import { sessionNeverUsed } from "@/lib/session-never-used";
+import { EditSessionCategoriesContext, SCROLLING_MENU_STYLE, SessionCategoryEditorDialog } from "./SessionCategories";
+import { useSessionCategories } from "@/hooks/useSessionCategories";
+import { activeCategoryFilter, filterByCategory, UNCATEGORIZED, type SessionCategory } from "@/lib/session-categories";
+import { publishServerSessionCategories, sessionCategoriesRevision, readSessionCategories } from "@/lib/session-category-store";
 
 /** Deadline for one /api/sessions fetch. A wedged-but-listening server never
  * answers; without this the initial spinner would pend forever. */
@@ -300,6 +306,21 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   const [searchQuery, setSearchQuery] = useState("");
   const [runningOnly, setRunningOnly] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  // Session categories (server-side, shared with the tabs and settings) and
+  // the ones the list is filtered to (per browser, read after mount).
+  const categoryData = useSessionCategories();
+  const [categoryFilter, setCategoryFilter] = useState<string[]>([]);
+  useEffect(() => setCategoryFilter(loadCategoryFilter()), []);
+  const toggleCategoryFilter = (id: string) => {
+    const next = categoryFilter.includes(id) ? categoryFilter.filter((chosen) => chosen !== id) : [...categoryFilter, id];
+    setCategoryFilter(next);
+    saveCategoryFilter(next);
+  };
+  const [filterMenuOpen, setFilterMenuOpen] = useState(false);
+  const filterButtonRef = useRef<HTMLButtonElement>(null);
+  const closeFilterMenu = useCallback(() => setFilterMenuOpen(false), []);
+  const [categoryEditorOpen, setCategoryEditorOpen] = useState(false);
+  const openCategoryEditor = useCallback(() => setCategoryEditorOpen(true), []);
   // Workspace sort (per browser). Pinned projects lead in every mode.
   // The sidebar is server-rendered: start at "none" and read storage after mount.
   const [projectSortMode, setProjectSortMode] = useState<ProjectSortMode>("none");
@@ -359,6 +380,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       if (showLoading) setLoading(true);
       const headers: Record<string, string> = {};
       if (sessionsEtagRef.current) headers["If-None-Match"] = sessionsEtagRef.current;
+      const categoriesAt = sessionCategoriesRevision();
       const res = await fetch("/api/sessions", { headers, signal: controller.signal });
       controller.signal.throwIfAborted();
       if (res.status === 304) {
@@ -367,17 +389,20 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       }
       if (res.status === 401 && await handlePasswordRequired(res)) return;
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json() as { sessions: SessionInfo[]; runningSessionIds?: string[]; runningSessions?: RunningRpcSession[]; pinnedSessionIds?: string[]; workerSessionIds?: string[]; notWorkerSessionIds?: string[] };
+      const data = await res.json() as { sessions: SessionInfo[]; runningSessionIds?: string[]; runningSessions?: RunningRpcSession[]; pinnedSessionIds?: string[]; workerSessionIds?: string[]; notWorkerSessionIds?: string[]; categories?: SessionCategory[]; sessionCategories?: Record<string, string> };
       controller.signal.throwIfAborted();
       // A truncated body must not leave a validator for rows we never received.
       sessionsEtagRef.current = res.headers.get("ETag");
       if (!liveRowsRef.current) markLoad("list-live");
       liveRowsRef.current = true;
       setAllSessions(data.sessions);
-      // Only the rows and pins are cached, never running state (a cached
-      // "running" would read as a run that finished once the server says
+      // A category changed here during the read may be missing from it: keep
+      // ours, and read the next list in full.
+      if (!publishServerSessionCategories({ categories: data.categories ?? [], sessions: data.sessionCategories ?? {} }, categoriesAt)) sessionsEtagRef.current = null;
+      // Only the rows, pins and categories are cached, never running state (a
+      // cached "running" would read as a run that finished once the server says
       // otherwise) and never the validator above; both stay live-only.
-      void putCachedList({ sessions: data.sessions, pinnedSessionIds: data.pinnedSessionIds ?? [] });
+      void putCachedList({ sessions: data.sessions, pinnedSessionIds: data.pinnedSessionIds ?? [], categories: readSessionCategories() });
       // The tabs and the command palette read this instead of polling. Once
       // the running channel is live it owns the running state, as below.
       publishSessionList(sseAuthoritativeRef.current
@@ -457,6 +482,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       if (cancelled || !cached || liveRowsRef.current) return;
       setAllSessions(cached.sessions);
       if (cached.pinnedSessionIds.length > 0) commitPinnedSessionIds(cached.pinnedSessionIds);
+      if (cached.categories.categories.length > 0) publishServerSessionCategories(cached.categories, sessionCategoriesRevision());
       if (!initialLoadedRef.current) setCachedRowsPending(true);
       // A remounted sidebar must not turn the shared list from live back into cache.
       if (readSessionList().source === "none") publishSessionList({ sessions: cached.sessions, source: "cache", fetchedAt: cached.savedAt });
@@ -1055,9 +1081,29 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     () => new Set(visibleSessions.flatMap((session) => (session.parentSessionId ? [session.parentSessionId] : []))),
     [visibleSessions],
   );
+  // A category filter narrows every list, the Pinned group and the Workers rows
+  // included; unlike a search it keeps them apart, being a view one stays in.
+  const activeCategories = useMemo(() => activeCategoryFilter(categoryFilter, categoryData.categories), [categoryFilter, categoryData.categories]);
+  // What the list is narrowed to, named for the line under the header and the
+  // filter button's tooltip; empty when nothing is.
+  const filterNames = [
+    ...(runningOnly ? [t("projects.running")] : []),
+    ...(activeCategories
+      ? [...categoryData.categories, null].filter((category) => activeCategories.has(category?.id ?? UNCATEGORIZED)).map((category) => category?.name ?? t("sessionCategories.noCategory"))
+      : []),
+  ].join(", ");
+  const showAllSessions = () => {
+    setRunningOnly(false);
+    setCategoryFilter([]);
+    saveCategoryFilter([]);
+  };
+  const categorySessions = useMemo(
+    () => (activeCategories ? filterByCategory(visibleSessions, categoryData, activeCategories, selectedSessionId) : visibleSessions),
+    [activeCategories, visibleSessions, categoryData, selectedSessionId],
+  );
   const { pinned: pinnedSessions, rest: workspaceSessions } = useMemo(
-    () => (filtersActive ? { pinned: NO_SESSIONS, rest: visibleSessions } : partitionPinnedSessions(visibleSessions, pinnedSessionIds)),
-    [filtersActive, visibleSessions, pinnedSessionIds],
+    () => (filtersActive ? { pinned: NO_SESSIONS, rest: categorySessions } : partitionPinnedSessions(categorySessions, pinnedSessionIds)),
+    [filtersActive, categorySessions, pinnedSessionIds],
   );
   // Worker sessions (an orchestrator's: marked, or recognised by their first
   // message) leave the list for a Workers row. While a filter is active they
@@ -1178,7 +1224,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       let list = sessionsByProject.get(projectIdentity(project)) ?? [];
       if (runningOnly) list = list.filter((s) => runningSessionIds.has(s.id) || effectiveRecentCompletedSet.has(s.id));
       if (!query) {
-        if (list.length === 0 && runningOnly) continue;
+        if (list.length === 0 && (runningOnly || (activeCategories && !workersByProject.get(projectIdentity(project))?.length))) continue;
         entries.push({ project, hostId: projectTargetId(project), sessions: list, rank: 0 });
         continue;
       }
@@ -1194,13 +1240,13 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       // Label/alias-only matches surface as empty workspaces; without this
       // a custom workspace name would be unfindable by search.
       const labelScore = scoreSearchFields([searchField(project.name ?? projectLabel(project.path), TITLE_WEIGHT), searchField(project.alias ?? "", TITLE_WEIGHT)], query);
-      if (list.length === 0 && (runningOnly || labelScore === null)) continue;
+      if (list.length === 0 && (runningOnly || activeCategories || labelScore === null)) continue;
       entries.push({ project, hostId: projectTargetId(project), sessions: list, scores, rank: Math.max(labelScore ?? 0, ...scores.values()) });
     }
     // Best match first; ties keep the workspace order (stable sort).
     if (query) entries.sort((a, b) => b.rank - a.rank);
     return entries;
-  }, [sortedProjects, sessionsByProject, runningOnly, trimmedSearchQuery, currentTranscriptSearch, runningSessionIds, effectiveRecentCompletedSet]);
+  }, [sortedProjects, sessionsByProject, workersByProject, activeCategories, runningOnly, trimmedSearchQuery, currentTranscriptSearch, runningSessionIds, effectiveRecentCompletedSet]);
 
   // The Sessions view: the same matches in one list, best match first while searching, else last run first.
   const recentSessions = useMemo(() => {
@@ -2094,13 +2140,37 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
           </>
         )}
         <SidebarIconButton
-          label={t("sessionSidebar.filterRunning")}
-          title={t("sessionSidebar.filterRunningTitle", { count: recentRunsLimit })}
-          active={runningOnly}
-          onClick={() => setRunningOnly((v) => !v)}
+          ref={filterButtonRef}
+          label={t("sessionSidebar.filter")}
+          title={filterNames ? t("sessionSidebar.filterShowing", { names: filterNames }) : undefined}
+          active={filterNames !== "" || filterMenuOpen}
+          menuExpanded={filterMenuOpen}
+          onClick={() => setFilterMenuOpen((open) => !open)}
         >
           <SlidersHorizontal size={15} strokeWidth={1.9} aria-hidden="true" />
         </SidebarIconButton>
+        <SidebarPortalMenu anchor={filterButtonRef} open={filterMenuOpen} onClose={closeFilterMenu} placement="below" minWidth={180} style={SCROLLING_MENU_STYLE}>
+          <button type="button" role="menuitemcheckbox" data-menu-keep-open aria-checked={runningOnly} title={t("sessionSidebar.filterRunningTitle", { count: recentRunsLimit })} className="sidebar-menu-item sidebar-category-item" onClick={() => setRunningOnly((v) => !v)}>
+            <Check size={12} strokeWidth={2} aria-hidden="true" style={{ flexShrink: 0, visibility: runningOnly ? "visible" : "hidden" }} />
+            <span className="sidebar-category-label">{t("sessionSidebar.filterRunning")}</span>
+          </button>
+          {categoryData.categories.length > 0 && (
+            <div role="group" aria-label={t("sessionCategories.category")} className="sidebar-menu-group">
+              <div aria-hidden="true" className="sidebar-menu-heading">{t("sessionCategories.category")}</div>
+              {[...categoryData.categories, null].map((category) => {
+                const id = category?.id ?? UNCATEGORIZED;
+                const checked = activeCategories?.has(id) ?? false;
+                return (
+                  <button key={id} type="button" role="menuitemcheckbox" data-menu-keep-open aria-checked={checked} className="sidebar-menu-item sidebar-category-item" onClick={() => toggleCategoryFilter(id)}>
+                    <Check size={12} strokeWidth={2} aria-hidden="true" style={{ flexShrink: 0, visibility: checked ? "visible" : "hidden" }} />
+                    <span aria-hidden="true" className="category-dot" data-category-color={category?.color} />
+                    <span className="sidebar-category-label">{category?.name ?? t("sessionCategories.noCategory")}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </SidebarPortalMenu>
         {view === "workspaces" && (
           <SidebarIconButton
             label={t("projects.add")}
@@ -2114,6 +2184,12 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
           </SidebarIconButton>
         )}
       </div>
+      {filterNames && (
+        <div className="sidebar-filter-note">
+          <span className="sidebar-category-label">{t("sessionSidebar.filterShowing", { names: filterNames })}</span>
+          <button type="button" onClick={showAllSessions}>{t("sessionSidebar.showAll")}</button>
+        </div>
+      )}
       {searchOpen && (
         <div style={{ padding: "0 10px 6px", flexShrink: 0 }}>
           <input
@@ -2214,12 +2290,15 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
               {t("projects.noProjects")}
             </div>
           )}
-          {!showSkeleton && !projectsError && !error && sortedProjects.length > 0 && (view === "sessions" ? filtersActive && recentSessions.length === 0 : visibleProjectEntries.length === 0) && (
+          {!showSkeleton && !projectsError && !error && sortedProjects.length > 0 && pinnedSessions.length === 0 && (view === "sessions"
+            ? (filtersActive || activeCategories !== null) && recentSessions.length === 0 && recentWorkers.length === 0
+            : visibleProjectEntries.length === 0) && (
             <div style={{ padding: "14px 4px", color: "var(--text-dim)", fontSize: 11.5, lineHeight: 1.5 }}>
               {t("sessionSidebar.noMatches")}
             </div>
           )}
 
+          <EditSessionCategoriesContext.Provider value={openCategoryEditor}>
           <SubagentRowsContext.Provider value={subagentRows}>
           {!showSkeleton && (pinnedSessions.length > 0 || (sessionDragActive && !filtersActive)) && (
             <PinnedSessionsGroup
@@ -2294,8 +2373,8 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
           )}
 
           {view === "workspaces" && groupProjectsByHost(visibleProjectEntries, hostList, pools).map(({ host, projects: entries }) => {
-            // A search or running filter hides hosts that have no match.
-            if (showHostGroups && filtersActive && entries.length === 0) return null;
+            // A search or filter hides hosts that have no match.
+            if (showHostGroups && (filtersActive || activeCategories) && entries.length === 0) return null;
             const rows = entries.map(({ project, sessions }) => {
               const projectKey = projectIdentity(project);
               // A member's own project listed in the cluster group: name its node.
@@ -2378,7 +2457,9 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
             );
           })}
           </SubagentRowsContext.Provider>
+          </EditSessionCategoriesContext.Provider>
         </div>
+      {categoryEditorOpen && <SessionCategoryEditorDialog open onOpenChange={setCategoryEditorOpen} />}
 
       {/* Provider usage bar — pinned above Settings */}
       {hostResourcesVisible && <HostResourcesBar onOpenSession={handleSelectSessionFromList} />}

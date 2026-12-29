@@ -1,5 +1,6 @@
 import { statSync } from "fs";
 import { invalidateModelsCache, loadModelsWithCache, withModelRuntimeError, withSafeModelLoadFailure, type ModelsData } from "@/lib/models-cache";
+import { withModelIntelligence } from "@/lib/model-intelligence";
 import { disposeUtilityRpc, runUtilityCommand, type OmpModel } from "@/lib/omp/rpc-utility";
 import { getModelsConfigPath } from "@/lib/omp/paths";
 import { readDisabledProviders } from "@/lib/omp/model-roles";
@@ -33,17 +34,6 @@ function refreshModelsIfConfigChanged(): void {
     invalidateModelsCache();
     disposeUtilityRpc();
   }
-}
-
-const modelNameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-
-function compareModelEntries(
-  a: { id: string; name: string; provider: string },
-  b: { id: string; name: string; provider: string }
-): number {
-  return modelNameCollator.compare(a.name || a.id, b.name || b.id)
-    || modelNameCollator.compare(a.provider, b.provider)
-    || modelNameCollator.compare(a.id, b.id);
 }
 
 // "off" is always a valid selector; the concrete efforts come from the model's
@@ -85,9 +75,26 @@ async function loadModels(): Promise<ModelsData> {
 
   const nameMap = new Map<string, string>();
   const thinkingLevels: Record<string, string[]> = {};
+  // Unsorted: the order comes from lib/model-order.ts once lib/model-intelligence.ts
+  // has added the release dates (GET, outside the cache, so a fetch that finishes
+  // shows in the next answer).
   const modelList = available
-    .map((m) => ({ id: m.id, name: m.name, provider: m.provider, thinkingLevels: thinkingLevelsFor(m), supportsFastMode: supportsFastMode(m), supportsSlowMode: SLOW_MODE_PROVIDERS[m.provider] === true, contextWindow: m.contextWindow ?? undefined, maxTokens: m.maxTokens ?? undefined }))
-    .sort(compareModelEntries);
+    .map((m) => ({
+      id: m.id,
+      name: m.name,
+      provider: m.provider,
+      thinkingLevels: thinkingLevelsFor(m),
+      supportsFastMode: supportsFastMode(m),
+      supportsSlowMode: SLOW_MODE_PROVIDERS[m.provider] === true,
+      contextWindow: m.contextWindow ?? undefined,
+      maxTokens: m.maxTokens ?? undefined,
+      revision: typeof m.identity?.revision === "string" ? m.identity.revision : undefined,
+      identity: typeof m.identity?.class === "string"
+        ? { class: m.identity.class, family: typeof m.identity.family === "string" ? m.identity.family : undefined }
+        : undefined,
+      defaultThinkingLevel: typeof m.thinking?.defaultLevel === "string" ? m.thinking.defaultLevel : undefined,
+      intelligence: typeof m.int === "number" && Number.isFinite(m.int) ? Math.round(m.int) : undefined,
+    }));
   const loginResponse = await runUtilityCommand<{ providers?: unknown }>(
     { type: "get_login_providers" },
     30_000,
@@ -145,7 +152,7 @@ export async function GET() {
   // Outside the cache: `/slow` on a Claude model rewrites config.yml.
   const anthropicSlowMode = readAnthropicSlowMode();
   try {
-    return Response.json({ ...await loadModelsWithCache(MODELS_CACHE_KEY, () => loadModels()), anthropicSlowMode });
+    return Response.json({ ...withModelIntelligence(await loadModelsWithCache(MODELS_CACHE_KEY, () => loadModels())), anthropicSlowMode });
   } catch {
     return Response.json({ ...withSafeModelLoadFailure(EMPTY_MODELS), anthropicSlowMode });
   }

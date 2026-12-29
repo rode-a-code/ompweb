@@ -1,16 +1,19 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
-import { Check, ChevronLeft, ChevronRight, Plus, Search } from "lucide-react";
+import React, { useMemo, useRef, useState } from "react";
+import { Brain, Check, ChevronLeft, ChevronRight, Plus, Search } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { providerInitials } from "./ModelsConfig-types";
-import type { ModelOption } from "./ChatInput-model-options";
+import { modelIntelligence, type IntelligenceSource, type ModelOption } from "./ChatInput-model-options";
 
 export interface ProviderModelGroup {
   provider: string;
   options: ModelOption[];
 }
 
+const providerCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+/** Providers A to Z, each holding its options in the order they came in (lib/model-order.ts). */
 export function groupModelOptionsByProvider(options: ModelOption[]): ProviderModelGroup[] {
   const groups: ProviderModelGroup[] = [];
   const byProvider = new Map<string, ProviderModelGroup>();
@@ -23,7 +26,7 @@ export function groupModelOptionsByProvider(options: ModelOption[]): ProviderMod
     }
     group.options.push(option);
   }
-  return groups;
+  return groups.sort((a, b) => providerCollator.compare(a.provider, b.provider));
 }
 
 /** Current model's provider first so the picker opens on what you're already using. */
@@ -35,6 +38,34 @@ export function orderProviderGroups(groups: ProviderModelGroup[], currentProvide
   const [active] = next.splice(index, 1);
   next.unshift(active);
   return next;
+}
+
+/**
+ * Two rows of one provider that show the same name (a dated snapshot beside
+ * the plain id) each get the part of their id that sets them apart — the
+ * date tail usually, or the whole id when the other is a prefix of it.
+ */
+export function duplicateModelTails(options: ModelOption[]): Map<ModelOption, string> {
+  const byName = new Map<string, ModelOption[]>();
+  for (const option of options) {
+    const key = `${option.provider}\n${option.name || option.modelId}`;
+    const twins = byName.get(key);
+    if (twins) twins.push(option);
+    else byName.set(key, [option]);
+  }
+  const tails = new Map<ModelOption, string>();
+  for (const twins of byName.values()) {
+    if (twins.length < 2) continue;
+    const first = twins[0].modelId;
+    let shared = first.length;
+    for (const twin of twins.slice(1)) {
+      while (shared > 0 && !twin.modelId.startsWith(first.slice(0, shared))) shared -= 1;
+    }
+    for (const twin of twins) {
+      tails.set(twin, twin.modelId.slice(shared).replace(/^[-_.:/]+/, "") || twin.modelId);
+    }
+  }
+  return tails;
 }
 
 export function ProviderBadge({ id, size = 16 }: { id: string; size?: number }) {
@@ -61,10 +92,33 @@ export function ProviderBadge({ id, size = 16 }: { id: string; size?: number }) 
   );
 }
 
+/**
+ * One model score: small brain, number, its name in the tooltip. Artificial
+ * Analysis's Intelligence Index is credited to it; omp's own catalog score is
+ * named as such. Nothing to say when unknown.
+ */
+export function IntelligenceValue({ value, source, className }: { value: number; source: IntelligenceSource; className?: string }) {
+  const { t } = useI18n();
+  const label = source === "aa" ? t("chatInput.intelligenceIndexValue", { value }) : t("chatInput.catalogScoreValue", { value });
+  const title = source === "aa" ? t("chatInput.intelligenceIndex") : t("chatInput.catalogScore");
+  return (
+    <span
+      className={className}
+      role="img"
+      aria-label={label}
+      title={title}
+      style={{ display: "inline-flex", alignItems: "center", gap: 3, flexShrink: 0, fontVariantNumeric: "tabular-nums" }}
+    >
+      <Brain size={11} strokeWidth={1.8} aria-hidden="true" style={{ flexShrink: 0 }} />
+      <span aria-hidden="true">{value}</span>
+    </span>
+  );
+}
+
 export interface ModelPickerPanelProps {
-  /** All visible options (already filtered by composer-picker visibility). */
+  /** All visible options (already filtered by composer-picker visibility), newest first (lib/model-order.ts). */
   modelOptions: ModelOption[];
-  /** Options matching the current search query. */
+  /** Options matching the current search query, best match first (searchModelOptions). */
   filteredModelOptions: ModelOption[];
   currentModel?: { provider: string; modelId: string } | null;
   modelSearchQuery: string;
@@ -100,10 +154,6 @@ export function ModelPickerPanel({
     () => orderProviderGroups(groupModelOptionsByProvider(modelOptions), currentModel?.provider),
     [modelOptions, currentModel?.provider],
   );
-  const filteredGroups = useMemo(
-    () => orderProviderGroups(groupModelOptionsByProvider(filteredModelOptions), currentModel?.provider),
-    [filteredModelOptions, currentModel?.provider],
-  );
 
   // Provider selection is explicit. Hover-driven pane changes make the list
   // flicker while the pointer crosses the picker.
@@ -116,11 +166,12 @@ export function ModelPickerPanel({
       ? currentModel?.provider ?? null
       : groups[0]?.provider ?? null;
 
-  const leftModels = searching
-    ? filteredModelOptions
-    : (groups.find((group) => group.provider === activeProvider)?.options ?? []);
+  const leftModels = useMemo(
+    () => (searching ? filteredModelOptions : (groups.find((group) => group.provider === activeProvider)?.options ?? [])),
+    [searching, filteredModelOptions, groups, activeProvider],
+  );
+  const tails = useMemo(() => duplicateModelTails(leftModels), [leftModels]);
 
-  const leftGroups = searching ? filteredGroups : null;
   const showProviderRail = !searching && (!isMobile || selectedProvider === null);
   const showModelPane = searching || !isMobile || selectedProvider !== null;
 
@@ -128,10 +179,43 @@ export function ModelPickerPanel({
     onSelectModel(opt.provider, opt.modelId);
   };
 
+  const listRef = useRef<HTMLDivElement>(null);
+  const panes = () => Array.from(listRef.current?.querySelectorAll<HTMLElement>("[role='group']") ?? []);
+  /** The row a pane opens on: its checked model or active provider, else the first. */
+  const focusPane = (pane: HTMLElement | undefined) => {
+    (pane?.querySelector<HTMLElement>("[data-active='true']") ?? pane?.querySelector<HTMLElement>("button"))?.focus();
+  };
+  // Up/Down walk one pane, Left/Right change panes, Up from the first row
+  // returns to the search box.
+  const onListKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+    const pane = (event.target as HTMLElement).closest<HTMLElement>("[role='group']");
+    if (!pane || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const rows = Array.from(pane.querySelectorAll<HTMLElement>("button"));
+    const index = rows.indexOf(document.activeElement as HTMLElement);
+    if (index < 0) return;
+    switch (event.key) {
+      case "ArrowDown": rows[Math.min(index + 1, rows.length - 1)].focus(); break;
+      case "ArrowUp": (index === 0 ? searchInputRef?.current : rows[index - 1])?.focus(); break;
+      case "Home": rows[0].focus(); break;
+      case "End": rows[rows.length - 1].focus(); break;
+      case "ArrowLeft":
+      case "ArrowRight": {
+        const target = panes()[panes().indexOf(pane) + (event.key === "ArrowRight" ? 1 : -1)];
+        if (!target) return;
+        focusPane(target);
+        break;
+      }
+      default: return;
+    }
+    event.preventDefault();
+  };
+
   const renderModelRow = (opt: ModelOption, opts?: { showProvider?: boolean }) => {
     const isActive = Boolean(currentModel)
       && opt.modelId === currentModel?.modelId
       && opt.provider === currentModel?.provider;
+    const tail = tails.get(opt);
+    const intelligence = modelIntelligence(opt);
     return (
       <button
         className="picker-row"
@@ -143,11 +227,18 @@ export function ModelPickerPanel({
         onClick={() => selectModel(opt)}
       >
         <span className="picker-check">{isActive && <Check size={11} strokeWidth={2.4} aria-hidden="true" />}</span>
-        <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+        <span
+          style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+          title={tail ? opt.modelId : undefined}
+        >
           {opt.name || opt.modelId}
+          {tail && <span style={{ color: "var(--text-dim)" }}> · {tail}</span>}
         </span>
-        {opts?.showProvider && (
-          <span className="picker-row-meta">{opt.provider}</span>
+        {(opts?.showProvider || intelligence !== null) && (
+          <span className="picker-row-meta" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            {opts?.showProvider && <span>{opt.provider}</span>}
+            {intelligence !== null && <IntelligenceValue value={intelligence.value} source={intelligence.source} />}
+          </span>
         )}
       </button>
     );
@@ -165,9 +256,17 @@ export function ModelPickerPanel({
           value={modelSearchQuery}
           onChange={(e) => onSearchQueryChange(e.target.value)}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
             if (e.key === "Escape") {
               e.preventDefault();
               onClose?.();
+            } else if (e.key === "ArrowDown") {
+              e.preventDefault();
+              if (searching) listRef.current?.querySelector("button")?.focus();
+              else focusPane(panes().at(-1));
+            } else if (e.key === "Enter") {
+              e.preventDefault();
+              if (searching && leftModels[0]) selectModel(leftModels[0]);
             }
           }}
           placeholder={t("chatInput.searchModels")}
@@ -175,7 +274,7 @@ export function ModelPickerPanel({
         />
       </label>
 
-      <div className="picker-nested" data-searching={searching ? "true" : "false"}>
+      <div ref={listRef} className="picker-nested" data-searching={searching ? "true" : "false"} onKeyDown={onListKeyDown}>
         {showProviderRail && (
           <div className="picker-nested-providers" role="group" aria-label={t("chatInput.providersLabel")}>
             {groups.length === 0 ? (
@@ -220,13 +319,10 @@ export function ModelPickerPanel({
               </button>
             )}
             {searching ? (
-              leftGroups && leftGroups.length > 0 ? (
-                leftGroups.map((group) => (
-                  <div key={group.provider}>
-                    <div className="picker-group-label">{group.provider}</div>
-                    {group.options.map((opt) => renderModelRow(opt))}
-                  </div>
-                ))
+              // Flat, across providers: the best match ranks first (searchModelOptions),
+              // so each row names its provider.
+              leftModels.length > 0 ? (
+                leftModels.map((opt) => renderModelRow(opt, { showProvider: true }))
               ) : (
                 <div className="picker-empty">
                   {showModelsLoading ? t("chatInput.loadingModels") : t("chatInput.noMatchingModels")}
@@ -254,6 +350,17 @@ export function ModelPickerPanel({
           <Plus size={13} strokeWidth={1.8} aria-hidden="true" />
           <span>{t("chatInput.addProviders")}</span>
         </button>
+      )}
+
+      {modelOptions.some((option) => option.intelligenceByLevel !== undefined) && (
+        <div className="picker-panel-footer">
+          <span>
+            {t("chatInput.intelligenceCredit")}{" "}
+            <a href="https://artificialanalysis.ai/" target="_blank" rel="noopener noreferrer" style={{ color: "inherit", textDecoration: "underline" }}>
+              Artificial Analysis
+            </a>
+          </span>
+        </div>
       )}
     </>
   );

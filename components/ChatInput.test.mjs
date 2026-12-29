@@ -235,6 +235,72 @@ test("filters model options by display name, identifier, and provider", () => {
   assert.equal(filterModelOptions(options, "   ", "en"), options);
 });
 
+test("shows the Intelligence Index for the selected model and thinking level beside the thinking level", () => {
+  const glm = { provider: "zai", modelId: "glm-5.4", id: "glm-5.4", name: "GLM-5.4", thinkingLevels: ["off", "high", "max"], intelligence: 44, intelligenceByLevel: { max: 66, high: 61 } };
+  const base = {
+    async onSend() { return { status: "accepted" }; },
+    onAbort() {},
+    onModelChange() {},
+    onThinkingLevelChange() {},
+    isStreaming: false,
+    modelNames: {},
+    model: { provider: "zai", modelId: "glm-5.4" },
+  };
+  const index = (modelList, props) => {
+    const html = renderToStaticMarkup(React.createElement(ChatInput, { ...base, modelList, ...props }));
+    const label = /aria-label="((?:Artificial Analysis Intelligence Index|omp catalog score)[^"]*)"/.exec(html)?.[1];
+    return label && { label, html };
+  };
+
+  const measured = index([glm], { configuredThinkingLevel: "high" });
+  assert.equal(measured.label, "Artificial Analysis Intelligence Index: 61 at high thinking");
+  assert.match(measured.html, /<span aria-hidden="true">61<\/span>/);
+  // A level Artificial Analysis did not measure: the model's best, named as another level's, not this one's.
+  assert.equal(index([glm], { configuredThinkingLevel: "low", availableThinkingLevels: ["off", "low", "high", "max"] }).label, "Artificial Analysis Intelligence Index: 66 at another thinking level, not at low");
+  assert.equal(index([glm], { configuredThinkingLevel: "auto" }).label, "Artificial Analysis Intelligence Index: 66 for the model");
+  // Only omp's single score is known: it is omp's catalog score for the model, not an Artificial Analysis index.
+  const { ...catalogOnly } = glm;
+  delete catalogOnly.intelligenceByLevel;
+  assert.equal(index([catalogOnly], { configuredThinkingLevel: "auto" }).label, "omp catalog score for this model: 44");
+  assert.equal(index([catalogOnly], { configuredThinkingLevel: "high" }).label, "omp catalog score for this model: 44");
+  // Unknown: nothing.
+  assert.equal(index([{ ...glm, intelligence: undefined, intelligenceByLevel: undefined }], { configuredThinkingLevel: "high" }), undefined);
+});
+
+test("the picker shows scores, tells same-named models apart, credits Artificial Analysis, and ranks search hits across providers", async () => {
+  const { ModelPickerPanel } = await import("./ChatInput-model-picker.tsx");
+  const { searchModelOptions } = await import("./ChatInput-model-options.ts");
+  const options = [
+    { provider: "zai", modelId: "glm-5.4", name: "GLM-5.4", releaseDate: "2026-11-23", intelligenceByLevel: { high: 61, max: 66 } },
+    { provider: "anthropic", modelId: "claude-opus-5-6", name: "Claude Opus 5.6", releaseDate: "2026-12-21", intelligence: 68 },
+    { provider: "anthropic", modelId: "claude-opus-4-5-20251101", name: "Claude Opus 4.5", releaseDate: "2025-11-24" },
+    { provider: "anthropic", modelId: "claude-opus-4-5", name: "Claude Opus 4.5", releaseDate: "2025-11-24" },
+    { provider: "opus-hub", modelId: "glm-6", name: "GLM-6", releaseDate: "2027-01-01" },
+  ];
+  const render = (props) => renderToStaticMarkup(React.createElement(ModelPickerPanel, {
+    modelOptions: options, filteredModelOptions: options, modelSearchQuery: "", onSearchQueryChange() {}, onSelectModel() {}, ...props,
+  }));
+
+  // The current provider's pane: the dated snapshot and the plain id differ by their tail.
+  const pane = render({ currentModel: { provider: "anthropic", modelId: "claude-opus-5-6" } });
+  // omp's own catalog score says so; Artificial Analysis is credited for its per-level index only.
+  assert.match(pane, /aria-label="omp catalog score for this model: 68"/);
+  assert.match(pane, /Claude Opus 4\.5<span[^>]*> · 20251101<\/span>/);
+  assert.match(pane, /Claude Opus 4\.5<span[^>]*> · claude-opus-4-5<\/span>/);
+  // Some model has Artificial Analysis scores: the credit line names it with a link.
+  assert.match(pane, /<a href="https:\/\/artificialanalysis\.ai\/"[^>]*>Artificial Analysis<\/a>/);
+  const glmSearch = render({ modelSearchQuery: "glm", filteredModelOptions: searchModelOptions(options, "glm", "en") });
+  assert.match(glmSearch, /aria-label="Artificial Analysis Intelligence Index: 66"/);
+
+  // Search: a name/id match outranks a provider-only match even when the provider-only model is newer.
+  const results = searchModelOptions(options, "opus", "en");
+  const search = render({ modelSearchQuery: "opus", filteredModelOptions: results });
+  assert.equal(search.includes("picker-group-label"), false);
+  const order = ["Claude Opus 5.6", "Claude Opus 4.5", "GLM-6", "opus-hub"].map((text) => search.indexOf(text));
+  assert.ok(order.every((position) => position >= 0) && order.join() === [...order].sort((a, b) => a - b).join(), `order: ${order}`);
+  assert.ok(search.indexOf('href="https://artificialanalysis.ai/"') > search.indexOf("GLM-6"), "the credit line follows the rows");
+});
+
 test("renders single queued prompt in compact bar", () => {
   const html = renderToStaticMarkup(
     React.createElement(ChatInput, {
@@ -301,6 +367,56 @@ test("renders multiple queued prompts with count and expand action", () => {
   assert.match(html, /\(3\)/);
   assert.match(html, />(Show all queued prompts|Show all|chatInput\.expandQueued)</);
   assert.match(html, /First task/);
+});
+
+test("a queued steer whose outbox record the server has not confirmed shows the bubble's live state in the strip", () => {
+  const now = Date.now();
+  const held = {
+    id: "held-steer", mode: "steer", message: "sent while offline", state: "sending", createdAt: now, local: true,
+    stage: { phase: "waiting", since: now, tries: 1, reason: "offline", retryAt: now + 8000 },
+  };
+  const base = {
+    async onSend() { return { status: "accepted" }; },
+    onAbort() {},
+    isStreaming: true,
+    queuedMessages: { followUp: [], steering: ["sent while offline"] },
+  };
+  const html = renderToStaticMarkup(React.createElement(ChatInput, { ...base, heldMessages: [held] }));
+  assert.match(html, /sent while offline/);
+  assert.match(html, /data-queued-status/);
+  assert.match(html, /No connection\. Trying again in 8 s \(try 2\)/);
+  assert.match(html, />Try now</);
+  assert.doesNotMatch(html, /role="status"/, "the held bubble owns the live region: the strip's copy is not announced again");
+
+  // Once the server has it (no first-leg record any more), or nothing matches, the strip is as before.
+  const confirmed = renderToStaticMarkup(React.createElement(ChatInput, { ...base, heldMessages: [{ ...held, local: false, state: "held" }] }));
+  assert.doesNotMatch(confirmed, /data-queued-status/);
+  assert.doesNotMatch(confirmed, /No connection|Try now/);
+  assert.doesNotMatch(renderToStaticMarkup(React.createElement(ChatInput, base)), /data-queued-status/);
+  // The collapsed list shows the first entry's state the same way.
+  const listed = renderToStaticMarkup(React.createElement(ChatInput, {
+    ...base,
+    queuedMessages: { followUp: ["first", "second"], steering: [] },
+    heldMessages: [{ ...held, mode: "followUp", message: "first" }],
+  }));
+  assert.match(listed, /data-queued-status/);
+  assert.match(listed, /No connection\. Trying again in 8 s \(try 2\)/);
+});
+
+test("a queued prompt whose unconfirmed outbox record failed shows Not sent and Retry in the strip", () => {
+  const now = Date.now();
+  const held = { id: "held-failed", mode: "followUp", message: "later", state: "failed", error: "Too large", createdAt: now, local: true };
+  const html = renderToStaticMarkup(React.createElement(ChatInput, {
+    async onSend() { return { status: "accepted" }; },
+    onAbort() {},
+    isStreaming: true,
+    queuedMessages: { followUp: ["later"], steering: [] },
+    heldMessages: [held],
+    onRetryHeldMessage() {},
+  }));
+  assert.match(html, /data-queued-status/);
+  assert.match(html, /Not sent: Too large/);
+  assert.match(html, /aria-label="Retry sending this message"/);
 });
 
 
@@ -466,30 +582,15 @@ function renderToolset(props = {}) {
   return { dom, badge, banner };
 }
 
-test("toolset badge shows the preset and its tool count next to the context gauge", () => {
-  for (const [preset, label] of [["full", "tools: full"], ["default", "tools: default (4)"], ["none", "tools: none (0)"]]) {
+test("toolset badge is hidden by default in server markup", () => {
+  for (const preset of ["full", "default", "none"]) {
     const { dom, badge, banner } = renderToolset({ toolPreset: preset });
     try {
-      assert.equal(badge?.textContent, label);
+      assert.equal(badge, undefined);
       assert.equal(banner, undefined);
     } finally {
       dom.window.close();
     }
-  }
-});
-
-test("toolset badge shows the session's spawn preset, not the preference for new sessions", () => {
-  const { dom, badge } = renderToolset({ toolPreset: "default", sessionToolPreset: "full" });
-  try {
-    assert.equal(badge?.textContent, "tools: full");
-  } finally {
-    dom.window.close();
-  }
-  const recorded = renderToolset({ toolPreset: "full", sessionToolPreset: "default" });
-  try {
-    assert.equal(recorded.badge?.textContent, "tools: default (4)");
-  } finally {
-    recorded.dom.window.close();
   }
 });
 

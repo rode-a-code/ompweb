@@ -512,7 +512,22 @@ export interface AttachedImage {
 }
 
 export type SelectedModel = { provider: string; modelId: string };
-export type ModelEntry = { id: string; name: string; provider: string; supportsFastMode?: boolean; supportsSlowMode?: boolean; contextWindow?: number; maxTokens?: number };
+/** One row of `/api/models` `modelList` (lib/models-cache.ts `ModelListEntry`), newest released first. */
+export type ModelEntry = {
+  id: string;
+  name: string;
+  provider: string;
+  supportsFastMode?: boolean;
+  supportsSlowMode?: boolean;
+  contextWindow?: number;
+  maxTokens?: number;
+  releaseDate?: string;
+  revision?: string;
+  /** omp's catalog intelligence score, rounded. */
+  intelligence?: number;
+  /** Artificial Analysis Intelligence Index per thinking level. */
+  intelligenceByLevel?: Record<string, number>;
+};
 export type ModelsResponse = {
   models: Record<string, string>;
   modelList?: ModelEntry[];

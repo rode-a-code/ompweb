@@ -9,6 +9,9 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 import { useSoftKeyboardOpen } from "@/hooks/useSoftKeyboardOpen";
 import { isPhoneScreen, usePhoneTabsMode } from "@/lib/phone-tabs-pref";
 import { firstMessageLabel } from "@/lib/session-title";
+import { useSessionCategories } from "@/hooks/useSessionCategories";
+import { sessionCategory } from "@/lib/session-categories";
+import { CategoryBadge } from "./SessionCategories";
 
 /** One open session tab: the session id plus its host (sessions on different hosts can share ids). */
 export interface SessionTab {
@@ -57,6 +60,7 @@ export function SessionTabs({ tabs, selectedId, onSelect, onClose }: {
   const { sessions, runningSessionIds, runningSessions } = useSessionList();
   const runningIds = useMemo(() => new Set(runningSessionIds), [runningSessionIds]);
   const awaitingIds = useMemo(() => new Set(runningSessions.filter((entry) => entry.awaitingInput).map((entry) => entry.id)), [runningSessions]);
+  const categories = useSessionCategories();
 
   if (tabs.length === 0) return null;
   const byId = new Map(sessions.map((session) => [session.id, session]));
@@ -90,6 +94,7 @@ export function SessionTabs({ tabs, selectedId, onSelect, onClose }: {
         const selected = tab.id === selectedId;
         const running = runningIds.has(tab.id);
         const awaitingInput = awaitingIds.has(tab.id);
+        const category = sessionCategory(categories, tab.id);
         return (
           <div
             key={tabKey(tab)}
@@ -129,6 +134,7 @@ export function SessionTabs({ tabs, selectedId, onSelect, onClose }: {
                     : { flexShrink: 0 }}
                 />
               )}
+              {category && <CategoryBadge category={category} />}
               <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{title}</span>
             </button>
             <button

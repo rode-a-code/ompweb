@@ -1162,11 +1162,11 @@ test("an older state response cannot overwrite a newer snapshot that arrived fir
   const { w, es } = await startRun("queue-seq", "run");
   let releaseOlder;
   world.holds.push({
-    match: (method, url) => method === "GET" && url === "/api/agent/queue-seq",
+    match: (method, url) => method === "GET" && url === "/api/agent/queue-seq?systemPrompt=0",
     produce: () => new Promise((resolve) => { releaseOlder = resolve; }),
   });
   world.holds.push({
-    match: (method, url) => method === "GET" && url === "/api/agent/queue-seq",
+    match: (method, url) => method === "GET" && url === "/api/agent/queue-seq?systemPrompt=0",
     produce: async () => ({ value: { running: true, state: { queuedMessages: { steering: ["pending"], followUp: [] } } } }),
   });
   await act(() => es.open()); // older snapshot request, held
@@ -1251,7 +1251,7 @@ test("a state snapshot older than a queue_update is dropped, and opening the str
   const { w, es } = await startRun("queue-order", "run");
   let release;
   world.holds.push({
-    match: (method, url) => method === "GET" && url === "/api/agent/queue-order",
+    match: (method, url) => method === "GET" && url === "/api/agent/queue-order?systemPrompt=0",
     produce: () => new Promise((resolve) => { release = resolve; }),
   });
   await act(() => es.open()); // reconnect: subscribe, then snapshot
@@ -2574,6 +2574,7 @@ test("compaction attached from another tab settles without replacing a historica
   world.views.set(`${sid}:branch:false`, branch);
   await act(async () => { await w.changeLeaf("branch"); });
   world.agents.set(sid, { running: true, state: { isCompacting: true } });
+  visibilityState = "visible";
   t.mock.timers.enable({ apis: ["setInterval"] });
   await act(async () => {
     world.runningStreams.at(-1).deliver({ type: "message", data: JSON.stringify({ type: "running", runningSessionIds: [sid] }) });
@@ -2666,7 +2667,7 @@ test("matching running frames received during an idle lookup trigger one fresh l
   const w = await mountSession("late-start");
   let release;
   world.holds.push({
-    match: (method, url) => method === "GET" && url === "/api/agent/late-start",
+    match: (method, url) => method === "GET" && url === "/api/agent/late-start?systemPrompt=0",
     produce: () => new Promise((resolve) => { release = () => resolve({ value: { running: false, state: {} } }); }),
   });
   const running = world.runningStreams.at(-1);
@@ -2709,7 +2710,7 @@ test("a delayed running lookup cannot take ownership of a locally started shell"
   let releaseLookup;
   let releaseBash;
   world.holds.push({
-    match: (method, url) => method === "GET" && url === "/api/agent/late-own-shell",
+    match: (method, url) => method === "GET" && url === "/api/agent/late-own-shell?systemPrompt=0",
     produce: () => new Promise((resolve) => { releaseLookup = () => resolve({ value: { running: true, state: { isBashRunning: true } } }); }),
   }, {
     match: (method, url, body) => method === "POST" && url === "/api/agent/late-own-shell" && body?.type === "bash",
@@ -2738,7 +2739,7 @@ for (const stopped of [false, true]) {
     let releaseLookup;
     let releaseBash;
     world.holds.push({
-      match: (method, url) => method === "GET" && url === `/api/agent/${sid}`,
+      match: (method, url) => method === "GET" && url === `/api/agent/${sid}?systemPrompt=0`,
       produce: () => new Promise((resolve) => { releaseLookup = () => resolve({ value: { running: true, state: { isBashRunning: true } } }); }),
     }, {
       match: (method, url, body) => method === "POST" && url === `/api/agent/${sid}` && body?.type === "bash",
@@ -2770,7 +2771,7 @@ test("a delayed running lookup cannot attach after a newer send went to the outb
   const w = await mountSession("held-new-prompt");
   let release;
   world.holds.push({
-    match: (method, url) => method === "GET" && url === "/api/agent/held-new-prompt",
+    match: (method, url) => method === "GET" && url === "/api/agent/held-new-prompt?systemPrompt=0",
     produce: () => new Promise((resolve) => { release = () => resolve({ value: { running: true, state: { isStreaming: true } } }); }),
   });
   await act(async () => {
@@ -2794,7 +2795,7 @@ test("a delayed running lookup cannot replace a side question's readiness wait",
   const w = await mountSession("late-btw");
   let release;
   world.holds.push({
-    match: (method, url) => method === "GET" && url === "/api/agent/late-btw",
+    match: (method, url) => method === "GET" && url === "/api/agent/late-btw?systemPrompt=0",
     produce: () => new Promise((resolve) => { release = () => resolve({ value: { running: true, state: { isStreaming: true } } }); }),
   });
   await act(async () => {
@@ -2819,13 +2820,13 @@ test("a running frame never touches a chat that already has its stream", async (
   primeSession("s1", [userMsg("u0", "q")]);
   const { w } = await startRun("s1", "q1");
   const streams = world.esInstances.length;
-  const gets = world.calls.filter((call) => call.method === "GET" && call.url === "/api/agent/s1").length;
+  const gets = world.calls.filter((call) => call.method === "GET" && call.url === "/api/agent/s1?systemPrompt=0").length;
   await act(async () => {
     world.runningStreams.at(-1).deliver({ type: "message", data: JSON.stringify({ type: "running", runningSessionIds: ["s1"] }) });
     await settle();
   });
   assert.equal(world.esInstances.length, streams);
-  assert.equal(world.calls.filter((call) => call.method === "GET" && call.url === "/api/agent/s1").length, gets);
+  assert.equal(world.calls.filter((call) => call.method === "GET" && call.url === "/api/agent/s1?systemPrompt=0").length, gets);
   assert.equal(w.latest.agentRunning, true);
 });
 
@@ -2844,12 +2845,12 @@ test("a running frame leaves a shell command this idle chat runs to the chat", a
   assert.equal(w.latest.bashRunning, true);
   // omp reports the session running while its shell runs; executeBash owns that command's settlement.
   world.agents.set("own-shell", { running: true, state: { isBashRunning: true } });
-  const gets = world.calls.filter((call) => call.method === "GET" && call.url === "/api/agent/own-shell").length;
+  const gets = world.calls.filter((call) => call.method === "GET" && call.url === "/api/agent/own-shell?systemPrompt=0").length;
   await act(async () => {
     world.runningStreams.at(-1).deliver({ type: "message", data: JSON.stringify({ type: "running", runningSessionIds: ["own-shell"] }) });
     await settle();
   });
-  assert.equal(world.calls.filter((call) => call.method === "GET" && call.url === "/api/agent/own-shell").length, gets);
+  assert.equal(world.calls.filter((call) => call.method === "GET" && call.url === "/api/agent/own-shell?systemPrompt=0").length, gets);
   assert.equal(world.esInstances.length, 0);
   world.agents.set("own-shell", { running: false, state: {} });
   await act(async () => { release(); await bash; await settle(); });
@@ -2899,7 +2900,7 @@ test("a late idle snapshot from an earlier compaction cannot release the next on
   await settle();
   await act(async () => { lastEs().open(); await sleep(30); });
   await act(async () => { lastEs().emit({ type: "auto_compaction_start" }); });
-  const poll = holdNext((method, url) => method === "GET" && url === `/api/agent/${sid}`);
+  const poll = holdNext((method, url) => method === "GET" && url === `/api/agent/${sid}?systemPrompt=0`);
   await act(async () => { window.dispatchEvent(new Event("online")); await sleep(30); });
   assert.equal(typeof poll.release, "function", "the poll for the first compaction is in flight");
   await act(async () => {
@@ -2915,7 +2916,7 @@ test("a failed running lookup is retried", async () => {
   const sid = "lookup-retry";
   primeSession(sid, [userMsg("u0", "q")]);
   const w = await mountSession(sid);
-  world.holds.push({ match: (method, url) => method === "GET" && url === `/api/agent/${sid}`, produce: async () => ({ status: 503, value: { error: "busy" } }) });
+  world.holds.push({ match: (method, url) => method === "GET" && url === `/api/agent/${sid}?systemPrompt=0`, produce: async () => ({ status: 503, value: { error: "busy" } }) });
   world.agents.set(sid, { running: true, state: { isStreaming: true } });
   await deliverRunning([sid]);
   await settle();
@@ -2953,7 +2954,7 @@ test("a running lookup from before an Edit cannot start a run during it", async 
   const sid = "lookup-edit";
   primeSession(sid, [userMsg("u0", "q")]);
   const w = await mountSession(sid);
-  const lookup = holdNext((method, url) => method === "GET" && url === `/api/agent/${sid}`);
+  const lookup = holdNext((method, url) => method === "GET" && url === `/api/agent/${sid}?systemPrompt=0`);
   const edit = holdNext((method, url, body) => method === "POST" && url === `/api/agent/${sid}` && body?.type === "edit_message");
   await deliverRunning([sid]);
   let editing;
@@ -2969,7 +2970,7 @@ test("a running lookup from before a completed Edit cannot attach its stale run"
   const sid = "lookup-edit-done";
   primeSession(sid, [userMsg("u0", "q")]);
   const w = await mountSession(sid);
-  const lookup = holdNext((method, url) => method === "GET" && url === `/api/agent/${sid}`);
+  const lookup = holdNext((method, url) => method === "GET" && url === `/api/agent/${sid}?systemPrompt=0`);
   await deliverRunning([sid]);
   world.holds.push({
     match: (method, url, body) => method === "POST" && url === `/api/agent/${sid}` && body?.type === "edit_message",
@@ -3111,7 +3112,7 @@ test("a running lookup from before a manual compaction cannot release it", async
   const sid = "lookup-compact";
   primeSession(sid, [userMsg("u0", "q")]);
   const w = await mountSession(sid);
-  const lookup = holdNext((method, url) => method === "GET" && url === `/api/agent/${sid}`);
+  const lookup = holdNext((method, url) => method === "GET" && url === `/api/agent/${sid}?systemPrompt=0`);
   const compact = holdNext((method, url, body) => method === "POST" && url === `/api/agent/${sid}` && body?.type === "compact");
   await deliverRunning([sid]);
   let compacting;
@@ -3143,7 +3144,7 @@ test("a running lookup is dropped when the session left the running set meanwhil
   const sid = "lookup-ended";
   primeSession(sid, [userMsg("u0", "q")]);
   const w = await mountSession(sid);
-  const lookup = holdNext((method, url) => method === "GET" && url === `/api/agent/${sid}`);
+  const lookup = holdNext((method, url) => method === "GET" && url === `/api/agent/${sid}?systemPrompt=0`);
   await deliverRunning([sid]);
   // The run ends (or its child exits) after the GET read its state, before the reply arrives.
   await deliverRunning([]);
@@ -3158,7 +3159,7 @@ test("a running lookup is dropped when the chat's session identity moves meanwhi
   const sid = "lookup-identity";
   primeSession(sid, [userMsg("u0", "q")]);
   const w = await mountSession(sid);
-  const lookup = holdNext((method, url) => method === "GET" && url === `/api/agent/${sid}`);
+  const lookup = holdNext((method, url) => method === "GET" && url === `/api/agent/${sid}?systemPrompt=0`);
   await deliverRunning([sid]);
   w.latest.sessionIdRef.current = "moved-identity";
   await act(async () => { lookup.release({ running: true, state: { isStreaming: true } }); await settle(); });
@@ -3321,6 +3322,72 @@ test("tab returns to foreground: visibilitychange fires a mid-run reconcile poll
   );
   // Server still busy (running + isStreaming): the poll must NOT finish the run.
   assert.equal(w.latest.agentRunning, true);
+});
+
+test("state polls pause while hidden and refresh once when the tab is visible again", async (t) => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const { w } = await startStreamingRun("s1");
+  const agentGets = () => world.calls.filter((call) => call.method === "GET" && call.url.startsWith("/api/agent/s1")).length;
+  const baseline = agentGets();
+  await act(async () => {
+    t.mock.timers.tick(2_000);
+    t.mock.timers.tick(15_000);
+    await Promise.resolve();
+  });
+  assert.equal(agentGets(), baseline, "neither the 2 s gauge nor the 15 s reconcile polls while hidden");
+
+  world.agents.set("s1", {
+    running: true,
+    state: { isStreaming: true, tokensPerSecond: 42, usageLimit: { stage: "low_priority", resetsAtSec: 100 } },
+  });
+  await act(async () => {
+    visibilityState = "visible";
+    document.dispatchEvent(new Event("visibilitychange"));
+    await sleep(30);
+  });
+  assert.equal(agentGets(), baseline + 1, "visibility refreshes the state once immediately");
+  assert.equal(w.latest.tokensPerSecond, 42, "the immediate poll also refreshes the gauge");
+  assert.deepEqual(w.latest.usageLimit, { stage: "low_priority", resetsAtSec: 100 });
+  await act(async () => {
+    t.mock.timers.tick(2_000);
+    await Promise.resolve();
+  });
+  assert.equal(agentGets(), baseline + 2, "the gauge resumes its 2 s cadence");
+});
+
+test("state polls ask for no system prompt; the terminal read keeps it", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const { w, es } = await startStreamingRun("s1");
+  world.agents.set("s1", { running: true, state: { isStreaming: true } });
+  await act(async () => {
+    es.emit({ type: "todo_reminder" });
+    await sleep(30);
+  });
+  await settle();
+  const polled = world.calls.filter((call) => call.method === "GET" && call.url.startsWith("/api/agent/s1"));
+  assert.ok(polled.length > 0, "the run polled the state");
+  assert.ok(polled.every((call) => call.url === "/api/agent/s1?systemPrompt=0"), "each poll omits the system prompt");
+  assert.equal(w.latest.systemPrompt, null, "the polls never supplied one");
+
+  world.agents.set("s1", {
+    running: false,
+    state: {
+      model: { provider: "test", id: "m1", name: "M1" },
+      systemPrompt: "resolved prompt",
+      queuedMessages: { steering: [], followUp: [] },
+    },
+  });
+  await act(async () => {
+    es.emit({ type: "agent_end", isTerminal: true });
+    await sleep(60);
+  });
+  await settle();
+  assert.equal(world.calls.filter((call) => call.method === "GET" && call.url === "/api/agent/s1").length, 1,
+    "the terminal read keeps the full state");
+  assert.equal(w.latest.systemPrompt, "resolved prompt", "the system prompt panel gets the prompt from the terminal read");
 });
 
 test("network returns while agent_end was missed: the online reconcile recovers the UI", async () => {
@@ -5556,6 +5623,7 @@ for (const selected of ["active", "branch", "pre-compaction"]) {
 
       if (order === "full first") {
         await act(async () => { releaseFull(); await fullLoad; });
+        await settle(); // the earlier-history switch paints its spinner before its list replaces the chat
         assert.deepEqual(w.latest.entryIds, saved.entryIds, "the full history is visible while page two is stalled");
       } else if (order === "page two fails") {
         await act(async () => { releasePage(); });
@@ -5846,6 +5914,7 @@ test("opening a session past its Claude usage limit shows the badge, and an idle
 test("the usage-limit badge appears mid-run and clears when the run ends without it", async () => {
   resetWorld();
   primeSession("s1", [userMsg("u0", "q")]);
+  visibilityState = "visible";
   const { w, es } = await startStreamingRun("s1");
   world.agents.set("s1", { running: true, state: { isStreaming: true, model: SLOW_MODEL, usageLimit: SLOW_STATE } });
   // The in-run sample ticks every 2s; wait for it rather than a fixed sleep.
@@ -6566,7 +6635,7 @@ test("a pre-compaction toggle while tip verification waits still returns to live
   await act(async () => { navigation = w.changeLeaf("tip"); });
   await act(async () => { w.latest.togglePreCompactionHistory(); });
   await act(async () => { metadata.release({ leafId: "tip" }); await navigation; });
-  await settle(10);
+  await settle();
   assert.deepEqual([w.latest.showPreCompactionHistory, w.latest.thinkingLevelDisabled], [true, false]);
 });
 
@@ -6668,9 +6737,152 @@ test("a pre-compaction history toggle keeps live thinking readback on the same b
   const summary = holdNext((method, url) => method === "GET" && url === "/api/sessions/s1?meta=1");
   await act(async () => { lastEs().emit({ type: "thinking_level_changed", thinkingLevel: "low" }); });
   await act(async () => { w.latest.togglePreCompactionHistory(); });
+  await settle();
   assert.equal(w.latest.showPreCompactionHistory, true);
   await act(async () => { summary.release({ info: { configuredThinkingLevel: "low" } }); });
   assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["low", "low"]);
+});
+
+/** An open chat scrolled up from the end: heights follow the rendered message texts, so a scroll restore can be measured. */
+function scrolledUp(scroller, top = 400) {
+  Object.defineProperties(scroller, {
+    scrollTop: { get: () => Math.min(top, Math.max(0, scroller.scrollHeight - 600)), set: (value) => { top = Math.max(0, value); }, configurable: true },
+    scrollHeight: { get: () => 100 + scroller.querySelectorAll("[data-message-text]").length * 25, configurable: true },
+    clientHeight: { get: () => 600, configurable: true },
+  });
+}
+
+test("the earlier-history switch shows one loading button, recovers with a retry, and lands one page above the rows in view", async (t) => {
+  resetWorld();
+  const sid = "switch-feedback";
+  const compaction = { role: "custom", customType: "compaction", content: "summary", display: true, details: { firstKeptEntryId: "e1" }, timestamp: 1 };
+  const collapsed = [compaction, ...Array.from({ length: 30 }, (_, i) => [userMsg(`c${i}`, `collapsed ${i}`), assistantMsg(`r${i}`, `reply ${i}`)]).flat()];
+  primeSession(sid, collapsed);
+  const earlier = Array.from({ length: 70 }, (_, i) => [userMsg(`o${i}`, `earlier ${i}`), assistantMsg(`or${i}`, `earlier reply ${i}`)]).flat();
+  world.views.set(`${sid}::true`, {
+    leafId: String(collapsed.length + earlier.length), messages: [...earlier, ...collapsed],
+    entryIds: [...earlier.map((_, i) => `old-${i}`), ...collapsed.map((_, i) => `e${i}`)],
+  });
+  const originalObserver = globalThis.IntersectionObserver;
+  globalThis.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
+  t.after(() => { globalThis.IntersectionObserver = originalObserver; });
+  const view = ownRoot(render(React.createElement(ChatWindow, { session: sessionInfo(sid), newSessionCwd: null }), { wrapper: TestRoot }));
+  await settle();
+  const texts = () => [...view.container.querySelectorAll("[data-message-text]")].map((node) => node.textContent);
+  /** The compaction notice: its status line and its one button. */
+  const notice = () => [...view.container.querySelectorAll('[role="log"] [role="status"]')]
+    .map((node) => node.parentElement).find((parent) => parent.children.length === 2 && parent.querySelector("button"));
+  const button = () => notice().querySelector("button");
+  const status = () => notice().querySelector('[role="status"]').textContent;
+  const scroller = view.container.querySelector('[role="log"]');
+  scrolledUp(scroller);
+  act(() => scroller.dispatchEvent(new window.WheelEvent("wheel", { deltaY: -1, bubbles: true })));
+  const fullRequests = () => callsTo("GET", `/api/sessions/${sid}/context?`).filter(({ url }) => url.includes("includePreCompaction=1") && !url.includes("sync=1"));
+  assert.ok(texts().includes("collapsed 10") && !texts().includes("collapsed 9"), "twenty rows are drawn from the eleventh");
+  const heightBefore = scroller.scrollHeight;
+
+  const failed = holdNext((method, url) => method === "GET" && url.includes("includePreCompaction=1") && !url.includes("sync=1"));
+  await act(async () => { fireEvent.click(button()); fireEvent.click(button()); });
+  assert.equal(fullRequests().length, 1, "a second click while loading changes nothing");
+  assert.deepEqual([button().disabled, button().getAttribute("aria-busy")], [true, "true"]);
+  assert.equal(button().getAttribute("aria-label"), translate("chatWindow.loadingEarlierMessages"));
+  assert.equal(status(), translate("chatWindow.loadingEarlierMessages"));
+  await act(async () => { failed.release({}, 503); });
+  await settle();
+  assert.deepEqual([button().textContent, button().disabled, button().getAttribute("aria-busy")], [translate("chatWindow.retry"), false, null]);
+  assert.equal(status(), translate("chatWindow.earlierHistoryLoadFailed"));
+  assert.equal(view.container.querySelectorAll(".notice-shelf-item").length, 0, "the failure shows at the button, not again as a toast");
+  assert.deepEqual([texts().some((text) => text.startsWith("earlier")), texts().includes("collapsed 10")], [false, true], "the chat stays as it was");
+
+  const loaded = holdNext((method, url) => method === "GET" && url.includes("includePreCompaction=1") && !url.includes("sync=1"));
+  await act(async () => { fireEvent.click(button()); });
+  assert.equal(fullRequests().length, 2);
+  await act(async () => { loaded.release({ context: { todoPhases: [], thinkingLevel: "off", model: null, ...world.views.get(`${sid}::true`) } }); });
+  await until(() => button().textContent === translate("chatWindow.returnToCompactHistory"), "the switch stays loading once its list is on screen", 5000);
+  assert.equal(status(), translate("chatWindow.fullHistoryVisible"));
+  assert.deepEqual(
+    [texts().includes("collapsed 10"), texts().includes("earlier 69"), texts().includes("earlier 31"), texts().includes("earlier 30")],
+    [true, true, true, false],
+    "the rows in view stay, with one page of earlier rows above them under the load-more banner",
+  );
+  assert.ok(view.getByRole("button", { name: translate("chatWindow.scrollUpToLoad", { count: 31 }) }));
+  assert.equal(scroller.scrollTop, 400 + (scroller.scrollHeight - heightBefore), "the rows the reader was on keep their place on screen");
+
+  await act(async () => { fireEvent.click(button()); });
+  await until(() => button().textContent === translate("chatWindow.viewPreCompactionHistory"), "returning to the compact view stays loading", 5000);
+  assert.deepEqual([texts().some((text) => text.startsWith("earlier")), texts().includes("collapsed 10")], [false, true]);
+
+  // Returning to the compact view reset the window: the next switch adds one page to it, not to the rows walked before.
+  const again = holdNext((method, url) => method === "GET" && url.includes("includePreCompaction=1") && !url.includes("sync=1"));
+  await act(async () => { fireEvent.click(button()); });
+  await act(async () => { again.release({ context: { todoPhases: [], thinkingLevel: "off", model: null, ...world.views.get(`${sid}::true`) } }); });
+  await until(() => button().textContent === translate("chatWindow.returnToCompactHistory"), "the second switch lands", 5000);
+  assert.deepEqual([texts().includes("earlier 20"), texts().includes("earlier 19"), texts().includes("collapsed 10")], [true, false, true],
+    "one page of earlier rows shows above the compact window, not the rows walked through before");
+  view.unmount();
+});
+
+test("an older switch's outcome cannot clear a newer switch's loading state", async () => {
+  resetWorld();
+  const sid = "switch-token";
+  primeSession(sid, [userMsg("u0", "q")]);
+  const w = await mountSession(sid);
+  world.views.set(`${sid}::true`, { ...world.sessions.get(sid), entryIds: ["expanded"], messages: [userMsg("expanded", "expanded")] });
+  const full = holdNext((method, url) => method === "GET" && url.includes("includePreCompaction=1") && !url.includes("sync=1"));
+  await act(async () => { w.latest.togglePreCompactionHistory(); });
+  // The selected view's catch-up delivers the list while the full read is still held.
+  await act(async () => { publishSessionsChanged([sid]); });
+  await until(() => w.latest.historyViewLoad === null && w.latest.showPreCompactionHistory, "the landed list ends the switch");
+  const back = holdNext((method, url) => method === "GET" && url.includes(`/api/sessions/${sid}/context?`) && !url.includes("includePreCompaction") && !url.includes("sync=1"));
+  await act(async () => { w.latest.togglePreCompactionHistory(); });
+  assert.deepEqual([w.latest.historyViewLoad?.status, w.latest.historyViewLoad?.target], ["loading", "compact"]);
+  await act(async () => { full.release({}, 503); });
+  await settle();
+  assert.deepEqual([w.latest.historyViewLoad?.status, w.latest.historyViewLoad?.target], ["loading", "compact"], "the superseded read leaves the newer switch alone");
+  await act(async () => { back.release({}, 503); });
+  await settle();
+  assert.deepEqual([w.latest.historyViewLoad?.status, w.latest.historyViewLoad?.target], ["failed", "compact"]);
+});
+
+test("a failed switch error clears when another view loads, and that read still reports its own failure", async () => {
+  resetWorld();
+  const sid = "switch-error";
+  primeSession(sid, [userMsg("u0", "q")]);
+  const w = await mountSession(sid);
+  world.views.set(`${sid}::true`, { ...world.sessions.get(sid), entryIds: ["expanded"], messages: [userMsg("expanded", "expanded")] });
+  await act(async () => { w.latest.togglePreCompactionHistory(); });
+  await until(() => w.latest.showPreCompactionHistory && w.latest.historyViewLoad === null, "the switch landed");
+  world.contextUnavailable = true;
+  await act(async () => { w.latest.togglePreCompactionHistory(); });
+  await settle();
+  assert.deepEqual(w.latest.historyViewLoad, { status: "failed", target: "compact" });
+  assert.equal(w.latest.notices.length, 0, "the switch error sits at its own button");
+  world.contextUnavailable = false;
+  const branch = holdNext((method, url) => method === "GET" && url.includes("leafId=side") && !url.includes("sync=1"));
+  let navigation;
+  await act(async () => { navigation = w.changeLeaf("side"); });
+  assert.equal(w.latest.historyViewLoad, null, "the branch read takes the notice");
+  await act(async () => { branch.release({}, 503); await navigation; });
+  await settle();
+  assert.equal(w.latest.notices.some((notice) => notice.message.includes("503")), true, "the branch failure is reported");
+});
+
+test("a run starting mid-switch keeps loading until catch-up delivers the selected view", async () => {
+  resetWorld();
+  const sid = "switch-run";
+  primeSession(sid, [userMsg("u0", "q")]);
+  world.agents.set(sid, { running: true, state: {} });
+  const w = await mountSession(sid);
+  const expanded = { ...world.sessions.get(sid), entryIds: ["expanded"], messages: [userMsg("expanded", "expanded")] };
+  world.views.set(`${sid}::true`, expanded);
+  const full = holdNext((method, url) => method === "GET" && url.includes("includePreCompaction=1") && !url.includes("sync=1"));
+  await act(async () => { w.latest.togglePreCompactionHistory(); });
+  await act(async () => { lastEs().open(); lastEs().emit({ type: "agent_start" }); });
+  await act(async () => { full.release({ context: { todoPhases: [], thinkingLevel: "off", model: null, ...expanded } }); });
+  await settle();
+  assert.deepEqual(w.latest.entryIds, ["expanded"], "catch-up delivered the selected view");
+  await until(() => w.latest.historyViewLoad === null, "the delivered list ends the switch", 5000);
+  assert.equal(w.latest.showPreCompactionHistory, true);
 });
 
 test("a reconnect observation survives a model-only update but not a newer observation", async () => {
@@ -9792,5 +10004,68 @@ test("an Edit that moved the session keeps the goal already loaded for its new i
   holdNext((method, url) => method === "GET" && url.startsWith(`/api/sessions/${target}`));
   await act(async () => { view.rerender({ session: sessionInfo(target) }); await sleep(30); });
   assert.equal(view.result.current.goalControls.goal?.id, "kept");
+  view.unmount();
+});
+
+test("a queued steer whose outbox record is unconfirmed shows its live state in the strip until confirmed; a failed one offers Retry", async (t) => {
+  resetWorld();
+  const sid = "queued-held-strip";
+  const text = "sent while offline";
+  primeSession(sid, [userMsg("u0", "before")]);
+  world.agents.set(sid, { running: true, state: { queuedMessages: { steering: [text], followUp: [] } } });
+  world.outboxHold = true;
+  visibilityState = "visible";
+  const view = ownRoot(render(React.createElement(ChatWindow, { session: sessionInfo(sid), newSessionCwd: null }), { wrapper: TestRoot }));
+  t.after(() => { workerPort?.onmessage?.({ data: { outboxStages: {} } }); });
+  await settle();
+  const queuedStrip = () => view.container.querySelector("[data-queued-status]");
+  const stripRoot = () => view.container.querySelector(`[aria-label="${translate("chatInput.queuedPrompts")}"]`);
+  assert.ok(stripRoot(), "the queued strip is shown");
+  assert.equal(queuedStrip(), null, "omp has the steer and the outbox has nothing unconfirmed");
+
+  // This browser still holds its first-leg record of the steer: the strip shows its state, not as a second live region.
+  const entry = { id: "queued-held-steer", sessionId: sid, scope: "test-scope", mode: "steer", message: text, createdAt: Date.now() - 1000 };
+  await act(async () => {
+    workerPort.onmessage({ data: { outbox: [{ ...entry, state: "sending" }] } });
+    await Promise.resolve();
+  });
+  assert.match(queuedStrip()?.textContent ?? "", /Sending…/);
+  assert.equal(queuedStrip().querySelector('[role="status"]'), null, "the held bubble is the only live region for it");
+  await act(async () => {
+    workerPort.onmessage({ data: { outboxStages: { [entry.id]: { phase: "waiting", since: Date.now(), tries: 1, reason: "offline", retryAt: Date.now() + 8000 } } } });
+  });
+  await settle(20);
+  assert.match(queuedStrip().textContent, /No connection\. Trying again in [78] s \(try 2\)/);
+  assert.ok(within(queuedStrip()).getByRole("button", { name: translate("heldMessage.tryNow") }));
+
+  // Two queued prompts: the collapsed header shows the first entry's state, and the expanded list shows it in its row.
+  await act(async () => { lastEs().emit({ type: "queue_update", steering: [text, "another steer"], followUp: [] }); await Promise.resolve(); });
+  assert.match(queuedStrip()?.textContent ?? "", /No connection\. Trying again in [78] s/);
+  await act(async () => { fireEvent.click(view.getByRole("button", { name: translate("chatInput.expandQueued") })); });
+  const rows = [...stripRoot().querySelectorAll("[data-queued-status]")];
+  assert.equal(rows.length, 1, "only the unconfirmed entry's row carries the state");
+  assert.match(rows[0].parentElement.textContent, /sent while offline/);
+  assert.doesNotMatch(rows[0].parentElement.textContent, /another steer/);
+
+  // The server confirms the record: the strip looks as it did before the outbox record existed.
+  await act(async () => {
+    workerPort.onmessage({ data: { outboxStored: { ...entry, state: "held" } } });
+    workerPort.onmessage({ data: { outbox: [] } });
+    await Promise.resolve();
+  });
+  assert.equal(view.container.querySelector("[data-queued-status]"), null, "confirmed: the state goes");
+  assert.doesNotMatch(stripRoot().textContent, /No connection|Try now|Sending…/);
+
+  // A failed first-leg record: the strip says why and offers the bubble's Retry.
+  await act(async () => { lastEs().emit({ type: "queue_update", steering: ["fails later"], followUp: [] }); await Promise.resolve(); });
+  const failed = { id: "queued-held-failed", sessionId: sid, scope: "test-scope", mode: "steer", message: "fails later", state: "failed", error: "Too large", createdAt: Date.now() };
+  await act(async () => {
+    workerPort.onmessage({ data: { outbox: [{ ...failed }] } });
+    await Promise.resolve();
+  });
+  const failedStrip = view.container.querySelector("[data-queued-status]");
+  assert.match(failedStrip?.textContent ?? "", /Not sent: Too large/);
+  await act(async () => { fireEvent.click(within(failedStrip).getByRole("button", { name: translate("heldMessage.retryTitle") })); await sleep(20); });
+  await until(() => world.lastOutboxAdd?.entry?.replaces === failed.id, "Retry holds a copy naming the failed entry");
   view.unmount();
 });

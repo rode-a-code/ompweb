@@ -4,7 +4,7 @@
 import type { QueuedMessages } from "@/lib/pi-types";
 import type { MessageOrigin } from "@/lib/message-origin";
 import type { OutboxEntry, OutboxMode } from "@/lib/types";
-import type { LocalOutboxEntry } from "@/lib/event-stream";
+import type { LocalOutboxEntry, OutboxStage } from "@/lib/event-stream";
 
 export type { QueuedMessages };
 
@@ -40,6 +40,8 @@ export interface HeldMessage {
   mayHaveBeenSent?: boolean;
   createdAt: number;
   local: boolean;
+  /** Only on this browser's own entries: how far the worker got with the first leg, when it knows more than "sending". */
+  stage?: OutboxStage;
 }
 
 /** The server's outbox for a session (`outbox_update`), and every id it has listed: a browser copy of one is done. */
@@ -149,4 +151,28 @@ export function mergeHeldMessages(sessionId: string | null, local: LocalOutboxEn
     held.push(row);
   }
   return [...held, ...bridges.slice(next), ...firstLeg];
+}
+
+/** The unconfirmed outbox record (this browser's first-leg entry) behind each of omp's queued prompts, aligned with the
+ * queue's slots and null where there is none: the composer's strip shows that record's live status until the server
+ * confirms it. A slot with a native client message id that this browser's outbox sent is confirmed: omp reports the
+ * outbox id only after the server stored the message and handed it to omp. Otherwise matched by mode and text (omp
+ * labels an image-only message `[Image]`). */
+export function queuedHeldMessages(queued: QueuedMessages | null | undefined, held: readonly HeldMessage[]): { steering: (HeldMessage | null)[]; followUp: (HeldMessage | null)[] } {
+  const local = held.filter((entry) => entry.local);
+  const used = new Set<string>();
+  const match = (kind: "steering" | "followUp"): (HeldMessage | null)[] => {
+    const texts = queued?.[kind] ?? [];
+    const ids = queued?.clientMessageIds?.[kind] ?? [];
+    return texts.map((text, index) => {
+      if (ids[index]) return null;
+      const found = local.find((entry) => !used.has(entry.id)
+        && (kind === "steering" ? entry.mode === "steer" : entry.mode === "followUp" || entry.mode === "prompt")
+        && (entry.message === text || (text === "[Image]" && !entry.message && (entry.images?.length ?? 0) > 0)));
+      if (!found) return null;
+      used.add(found.id);
+      return found;
+    });
+  };
+  return { steering: match("steering"), followUp: match("followUp") };
 }

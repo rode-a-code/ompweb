@@ -484,6 +484,22 @@ export function getSessionEntriesForDisplay(filePath: string, options: ResolveBl
   return toDisplayEntries(entries, options);
 }
 
+/** Message/custom entries whose image blocks display reads turn into media URLs (so blobs stay unresolved). */
+function isDeferredImageEntry(entry: SessionEntry): boolean {
+  if (entry.type === "custom_message") {
+    return Array.isArray(entry.content) && entry.content.some((block) => isRecord(block) && block.type === "image");
+  }
+  if (entry.type !== "message") return false;
+  const message = entry.message as { role?: string; content?: unknown } | null | undefined;
+  if (!message) return false;
+  const content = message.content;
+  return (
+    (message.role === "toolResult" || message.role === "user" || message.role === "custom" || message.role === "developer") &&
+    Array.isArray(content) &&
+    content.some((block) => isRecord(block) && block.type === "image")
+  );
+}
+
 /** Blob-resolution transform shared by the sync and deduplicated display
  * reads. */
 function toDisplayEntries(entries: SessionEntry[], options: ResolveBlobOptions): SessionEntry[] {
@@ -491,14 +507,10 @@ function toDisplayEntries(entries: SessionEntry[], options: ResolveBlobOptions):
   // Blob-bearing entries are deep-copied so resolution never mutates the
   // shared cache object; blob-free entries are shared as-is.
   const out: SessionEntry[] = new Array(entries.length);
-  let copiedAny = false;
+  const copies: SessionEntry[] = [];
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
-    if (
-      options.skipToolResultImages &&
-      entry.type === "message" &&
-      ((entry.message as { role?: string } | null | undefined)?.role === "toolResult")
-    ) {
+    if (options.skipToolResultImages && isDeferredImageEntry(entry)) {
       // Caller turns these images into media URLs — share the entry without blob work.
       out[i] = entry;
       continue;
@@ -509,11 +521,12 @@ function toDisplayEntries(entries: SessionEntry[], options: ResolveBlobOptions):
     }
     // Blob-bearing entries are deep-copied so resolution never mutates the
     // shared cache object.
-    out[i] = structuredClone(entry) as SessionEntry;
-    copiedAny = true;
+    const copy = structuredClone(entry) as SessionEntry;
+    out[i] = copy;
+    copies.push(copy);
   }
-  if (copiedAny) {
-    resolveBlobRefsInEntries(out, options);
+  if (copies.length > 0) {
+    resolveBlobRefsInEntries(copies, options);
   }
   return out;
 }
@@ -1352,10 +1365,11 @@ function stripUnusedAssistantFields(message: AgentMessage): AgentMessage {
   return stripped as unknown as AgentMessage;
 }
 
-function toolResultImagesAsUrls(message: AgentMessage): AgentMessage {
-  if (message.role !== "toolResult") return message;
+/** Message content with every image replaced by a `/api/media/<sha256>` URL. */
+function messageImagesAsUrls(message: AgentMessage): AgentMessage {
+  if (message.role !== "toolResult" && message.role !== "user" && message.role !== "custom" && message.role !== "developer") return message;
   const content = toolResultContentAsUrls(message.content);
-  return content === message.content ? message : { ...message, content };
+  return content === message.content ? message : ({ ...message, content } as AgentMessage);
 }
 
 function compactionUiMessage(entry: CompactionEntry, active: boolean): CustomMessage {
@@ -1398,7 +1412,7 @@ export function entryToUiMessage(
         return {
           role: "custom",
           customType: passive ? PASSIVE_TOOL_CONTEXT : "developer",
-          content: raw.content,
+          content: options.deferToolResultImages ? toolResultContentAsUrls(raw.content) : raw.content,
           display: !passive,
           timestamp: normalizeMessageTimestamp(raw.timestamp),
         };
@@ -1433,7 +1447,7 @@ export function entryToUiMessage(
         };
       }
       const normalized = options.deferToolResultImages
-        ? toolResultImagesAsUrls(normalizeToolCalls(raw))
+        ? messageImagesAsUrls(normalizeToolCalls(raw))
         : normalizeToolCalls(raw);
       const message = stripUnusedAssistantFields(stripToolResultDetails(normalized));
       const displayMessage = options.origin && message.role === "user" ? { ...message, origin: options.origin } : message;
@@ -1464,7 +1478,7 @@ export function entryToUiMessage(
       return {
         role: "custom",
         customType: entry.customType,
-        content: entry.content,
+        content: options.deferToolResultImages ? toolResultContentAsUrls(entry.content) : entry.content,
         display: entry.display,
         details: entry.details,
         timestamp: parseEntryTimestamp(entry.timestamp),

@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Activity, Bot, Check, ChevronDown, ChevronsDown, Copy,
-  CircleDollarSign, Clock3, Cpu, Gauge, GitBranch, Network, RefreshCw,
+  CircleDollarSign, Clock3, Cpu, Gauge, GitBranch, Loader2, Network, RefreshCw,
   UserRound, Wrench, type LucideIcon,
 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
@@ -509,9 +509,10 @@ function storeUsage(sessionId: string, usage: SessionUsage): void {
 /** The session's whole-file totals (lib/session-usage.ts) while the context panel is mounted. Read again when the
  * loaded stats change and, slowly, while the session runs; until a read answers, the totals last read for the session.
  * `state`: `reading` (no totals yet), `updating` (the last read ones, a read under way), `fresh`, `lastRead` (the host
- * could not sum it now), `none` (nothing to sum, or it cannot and nothing was read before). */
+ * could not sum it now), `failed` (the read failed), `none` (nothing to sum, or it cannot and nothing was read before). */
 function useSessionUsage(sessionFile: string | null | undefined, sessionId: string | undefined, revision: string | null, running: boolean) {
-  const [answer, setAnswer] = useState<{ sessionId: string; usage: SessionUsage | null } | null>(null);
+  const [answer, setAnswer] = useState<{ sessionId: string; usage: SessionUsage | null; failed?: boolean } | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
   const stored = useMemo(() => sessionId ? sessionUsageOf(storedUsages()[sessionId]) : null, [sessionId]);
   useEffect(() => {
     if (!sessionId || !sessionFile) return;
@@ -523,7 +524,12 @@ function useSessionUsage(sessionFile: string | null | undefined, sessionId: stri
       if (reading || (onlyWhenVisible && document.hidden)) return;
       reading = true;
       fetch(`/api/sessions/${encodeURIComponent(sessionId)}/usage`, { cache: "no-store" })
-        .then((response) => (response.ok ? response.json() : null))
+        .then((response) => {
+          if (response.ok) return response.json();
+          // An unsupported op (old host) or missing route: the loaded totals are all there is.
+          if (response.status === 404 || response.status === 405 || response.status === 501) return null;
+          throw new Error(`HTTP ${response.status}`);
+        })
         .then((body: unknown) => {
           if (!alive) return;
           const usage = sessionUsageOf(body);
@@ -535,8 +541,14 @@ function useSessionUsage(sessionFile: string | null | undefined, sessionId: stri
             more = setTimeout(() => read(true), 1_000);
           }
         })
-        // A read that failed on the way keeps the totals it last showed.
-        .catch(() => {})
+        .catch(() => {
+          if (!alive) return;
+          setAnswer((previous) => ({
+            sessionId,
+            usage: previous?.sessionId === sessionId ? previous.usage : null,
+            failed: true,
+          }));
+        })
         .finally(() => {
           reading = false;
         });
@@ -550,13 +562,18 @@ function useSessionUsage(sessionFile: string | null | undefined, sessionId: stri
       clearTimeout(more);
       clearInterval(timer);
     };
-  }, [sessionId, sessionFile, revision, running]);
-  if (!sessionFile) return { usage: null, state: "none" } as const;
-  const fresh = answer && answer.sessionId === sessionId ? answer.usage : undefined;
+  }, [sessionId, sessionFile, revision, running, retryNonce]);
+  const retry = useCallback(() => {
+    setRetryNonce((count) => count + 1);
+  }, []);
+  if (!sessionFile) return { usage: null, state: "none", retry } as const;
+  const fresh = answer && answer.sessionId === sessionId ? answer : undefined;
+  if (fresh?.failed) return { usage: fresh.usage ?? stored, state: "failed", retry } as const;
+  const freshUsage = fresh?.usage;
   // A read still short of the whole session would take the shown totals back down.
-  if (fresh && (fresh.complete || !stored)) return { usage: fresh, state: "fresh" } as const;
-  if (stored) return { usage: stored, state: fresh === null ? "lastRead" : "updating" } as const;
-  return { usage: null, state: fresh === null ? "none" : "reading" } as const;
+  if (freshUsage && (freshUsage.complete || !stored)) return { usage: freshUsage, state: "fresh", retry } as const;
+  if (stored) return { usage: stored, state: freshUsage === null ? "lastRead" : "updating", retry } as const;
+  return { usage: null, state: freshUsage === null ? "none" : "reading", retry } as const;
 }
 
 /** Context detail for the composer ring popover: usage bar plus the full
@@ -586,7 +603,7 @@ export function ContextDetailPanel({ sessionStats, contextUsage, modelCapacity, 
   const revision = sessionStats
     ? `${sessionStats.userMessages}/${sessionStats.assistantMessages}/${sessionStats.toolCalls}/${sessionStats.toolResults}/${sessionStats.tokens.input}/${sessionStats.tokens.output}/${sessionStats.tokens.cacheRead}/${sessionStats.tokens.cacheWrite}/${sessionStats.cost}`
     : null;
-  const { usage: whole, state: wholeState } = useSessionUsage(sessionStats?.sessionFile, sessionStats?.sessionId, revision, sessionRunning);
+  const { usage: whole, state: wholeState, retry: retryUsage } = useSessionUsage(sessionStats?.sessionFile, sessionStats?.sessionId, revision, sessionRunning);
   if (!sessionStats && !ctx) return null;
 
   const pct = ctx?.percent ?? null;
@@ -598,12 +615,26 @@ export function ContextDetailPanel({ sessionStats, contextUsage, modelCapacity, 
   // Whole-session totals where the session's files could be summed; else what the loaded messages hold. While the first
   // read runs there is no number to show: the loaded ones are a fraction of a compacted session's.
   const pending = wholeState === "reading";
-  const count = (value: number) => pending ? "…" : value.toLocaleString(locale);
+  const working = wholeState === "reading" || wholeState === "updating" || (wholeState === "fresh" && !!whole && !whole.complete);
+  const pendingValue = () => (
+    <span
+      className="usage-pending-placeholder"
+      data-usage-pending="true"
+      aria-hidden="true"
+      style={{
+        display: "inline-block", width: 34, height: 8, borderRadius: 4,
+        background: "var(--border)", verticalAlign: "middle",
+        animation: "pulse 1.4s ease-in-out infinite",
+      }}
+    />
+  );
+  const count = (value: number) => pending ? pendingValue() : value.toLocaleString(locale);
   const usageLabel = {
     reading: "composerContext.usageReading",
     updating: "composerContext.usageUpdating",
     fresh: "composerContext.usageWholeSession",
     lastRead: "composerContext.usageLastRead",
+    failed: "composerContext.usageFailed",
     none: "composerContext.usageSinceCompaction",
   }[wholeState];
   const messages = whole?.messages ?? (sessionStats && {
@@ -615,7 +646,7 @@ export function ContextDetailPanel({ sessionStats, contextUsage, modelCapacity, 
   });
   const sums = whole ? whole.total : sessionStats?.tokens;
   const cost = whole ? whole.total.cost : sessionStats?.cost;
-  const costStr = pending ? "…" : cost !== undefined ? formatCost(cost) : null;
+  const costStr = pending ? pendingValue() : cost !== undefined ? formatCost(cost) : null;
   const cacheHitRate = sums && !pending ? getCacheHitRate(sums.input, sums.cacheRead) : null;
 
   const copyField = (field: "file" | "id", value: string) => {
@@ -626,7 +657,7 @@ export function ContextDetailPanel({ sessionStats, contextUsage, modelCapacity, 
     });
   };
 
-  const statRow = (label: string, value: string, copy?: "file" | "id", copyValue?: string) => (
+  const statRow = (label: string, value: ReactNode, copy?: "file" | "id", copyValue?: string) => (
     <div key={label} style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8, minWidth: 0 }}>
       <span style={{ color: "var(--text-dim)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{label}</span>
       <span style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0, fontVariantNumeric: "tabular-nums", color: "var(--text)" }}>
@@ -656,7 +687,7 @@ export function ContextDetailPanel({ sessionStats, contextUsage, modelCapacity, 
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 12 }} aria-busy={working || undefined}>
           {ctx?.contextWindow ? (
             <div>
               <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8, marginBottom: 5 }}>
@@ -684,7 +715,23 @@ export function ContextDetailPanel({ sessionStats, contextUsage, modelCapacity, 
           ) : null}
           {sessionStats && messages && sums && (
             <div>
-              <div style={{ fontSize: 10, color: "var(--text-dim)", margin: "0 0 4px" }}>{t(usageLabel)}</div>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 10, color: "var(--text-dim)", margin: "0 0 4px" }}>
+                {working && <Loader2 size={11} strokeWidth={2} className="icon-spin" data-usage-spinner="true" aria-hidden="true" />}
+                <span role="status" aria-live="polite">{t(usageLabel)}</span>
+                {wholeState === "failed" && (
+                  <button
+                    type="button"
+                    onClick={retryUsage}
+                    style={{
+                      padding: "3px 8px", border: "1px solid var(--border)", borderRadius: 5,
+                      background: "var(--bg-subtle)", color: "var(--text)", cursor: "pointer",
+                      fontSize: 10, fontWeight: 600,
+                    }}
+                  >
+                    {t("composerContext.usageRetry")}
+                  </button>
+                )}
+              </div>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 12, fontSize: 11, fontFamily: "var(--font-mono)" }}>
                 <div style={{ minWidth: 0 }}>
                   <h4 style={sectionTitleStyle}>{t("appShell.sectionSessionInfo")}</h4>

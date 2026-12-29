@@ -27,6 +27,9 @@ const COMPRESSIBLE = /^(text\/(?!event-stream)|application\/(json|javascript|man
 /** The reads behind opening a session: the transcript, its context and the run state. */
 const SESSION_READ = /^\/api\/sessions\/(?!(?:search|archive|import)$)[^/]+(?:\/(?:context|state))?$/;
 
+/** The agent state read (GET only): the periodic state polls carry the run state and prompt. */
+const AGENT_STATE_READ = /^\/api\/agent\/(?!new$)[^/]+$/;
+
 /** The coding to answer with: zstd (several times faster than gzip for the same size), else gzip, else none.
  * A q-value of 0 means "not acceptable" (RFC 9110). */
 function contentCoding(header: string | null): "zstd" | "gzip" | null {
@@ -41,8 +44,8 @@ function contentCoding(header: string | null): "zstd" | "gzip" | null {
 
 /**
  * Security headers (overwriting the handler's), the index cache policy and compression, on a fresh Response.
- * Of the API only the aggregate session list (which opts in with a weak ETag) and the session reads are compressed.
- * A transcript is most of the wait on a phone's connection.
+ * Of the API only the aggregate session list (which opts in with a weak ETag) and the session/state reads are
+ * compressed. A transcript is most of the wait on a phone's connection; the state polls repeat every 2 s.
  */
 export function finalizeResponse(request: Request, response: Response): Response {
   const { pathname } = new URL(request.url);
@@ -56,7 +59,10 @@ export function finalizeResponse(request: Request, response: Response): Response
   if (
     body
     && coding
-    && (!pathname.startsWith("/api/") || SESSION_READ.test(pathname) || (pathname === "/api/sessions" && headers.get("etag")?.startsWith("W/")))
+    && (!pathname.startsWith("/api/")
+      || SESSION_READ.test(pathname)
+      || ((request.method === "GET" || request.method === "HEAD") && AGENT_STATE_READ.test(pathname))
+      || (pathname === "/api/sessions" && headers.get("etag")?.startsWith("W/")))
     && response.status === 200
     && !headers.has("content-encoding")
     && !headers.has("content-range")

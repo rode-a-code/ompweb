@@ -1,11 +1,26 @@
+import "../tests/setup-dom.mjs";
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { afterEach } from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+const { act, cleanup, fireEvent, render, screen } = await import("@testing-library/react/pure.js");
+
+// jsdom has no native modal dialog or ResizeObserver: enough for the lightbox to mount.
+if (window.HTMLDialogElement) {
+  if (!window.HTMLDialogElement.prototype.showModal) {
+    window.HTMLDialogElement.prototype.showModal = function showModal() { this.setAttribute("open", ""); };
+  }
+  if (!window.HTMLDialogElement.prototype.close) {
+    window.HTMLDialogElement.prototype.close = function close() { this.removeAttribute("open"); };
+  }
+}
+globalThis.ResizeObserver ??= class ResizeObserver { observe() {} unobserve() {} disconnect() {} };
 
 const { MessageView } = await import("./MessageView.tsx");
 const { MarkdownBody } = await import("./MarkdownBody.tsx");
 const { ClickableImage, fitZoom, stepZoom } = await import("./ImageLightbox.tsx");
+
+afterEach(cleanup);
 
 test("user image blocks render as click-to-preview thumbnails", () => {
   const html = renderToStaticMarkup(React.createElement(MessageView, {
@@ -127,4 +142,218 @@ test("stepZoom moves by ×1.25 down to min(fit, 10%) and up to 800%", () => {
   assert.equal(stepZoom(0.061, -1, 0.061), 0.061, "cannot zoom out past the fitted size of a huge image");
   assert.equal(stepZoom(0.11, -1, 0.5), 0.1);
   assert.equal(stepZoom(7, 1, 0.5), 8);
+});
+
+const shownBlock = { type: "toolCall", toolCallId: "call-1", toolName: "show_image", input: { path: "chart.png" } };
+const shownResult = {
+  role: "toolResult",
+  toolCallId: "call-1",
+  toolName: "show_image",
+  content: [
+    { type: "text", text: "Shown to the user: chart.png (100x50)" },
+    { type: "image", url: "/api/media/chart" },
+  ],
+};
+
+function renderTranscript() {
+  return render(React.createElement("div", { role: "log", "aria-label": "Conversation" },
+    React.createElement(MessageView, {
+      message: {
+        role: "user",
+        content: [
+          { type: "text", text: "two pictures" },
+          { type: "image", data: "QUJD", mimeType: "image/png" },
+          { type: "image", data: "REVG", mimeType: "image/png" },
+        ],
+      },
+    }),
+    React.createElement(MessageView, {
+      message: { role: "assistant", content: [shownBlock] },
+      toolResults: new Map([[shownBlock.toolCallId, shownResult]]),
+    }),
+    React.createElement(MarkdownBody, null, "![diagram](https://example.com/diagram.png)"),
+  ));
+}
+
+test("the lightbox steps through every loaded transcript picture in reading order", () => {
+  renderTranscript();
+  const triggers = Array.from(document.querySelectorAll("[data-lightbox-item]"));
+  assert.equal(triggers.length, 4);
+
+  fireEvent.click(triggers[0]);
+  const dialog = screen.getByRole("dialog", { name: "Image preview" });
+  const counter = () => dialog.querySelector(".image-lightbox-counter").textContent;
+  const viewedSrc = () => dialog.querySelector("img.image-lightbox-img").getAttribute("src");
+  assert.equal(counter(), "1 / 4");
+  assert.equal(viewedSrc(), "data:image/png;base64,QUJD");
+  assert.equal(screen.getByRole("button", { name: "Previous image" }).getAttribute("aria-disabled"), "true");
+
+  fireEvent.keyDown(dialog, { key: "ArrowRight" });
+  assert.equal(viewedSrc(), "data:image/png;base64,REVG");
+  assert.equal(counter(), "2 / 4");
+
+  fireEvent.keyDown(dialog, { key: "ArrowRight" });
+  assert.equal(viewedSrc(), "/api/media/chart");
+  assert.equal(counter(), "3 / 4");
+
+  fireEvent.keyDown(dialog, { key: "ArrowRight" });
+  assert.equal(viewedSrc(), "https://example.com/diagram.png");
+  assert.equal(counter(), "4 / 4");
+  const next = screen.getByRole("button", { name: "Next image" });
+  assert.equal(next.getAttribute("aria-disabled"), "true", "no wrap at the last picture");
+  fireEvent.keyDown(dialog, { key: "ArrowRight" });
+  assert.equal(counter(), "4 / 4");
+  fireEvent.click(next);
+  assert.equal(counter(), "4 / 4");
+
+  fireEvent.keyDown(dialog, { key: "ArrowLeft" });
+  assert.equal(viewedSrc(), "/api/media/chart");
+  assert.equal(counter(), "3 / 4");
+
+  fireEvent.keyDown(dialog, { key: "Home" });
+  assert.equal(counter(), "1 / 4");
+  assert.equal(viewedSrc(), "data:image/png;base64,QUJD");
+  assert.equal(screen.getByRole("button", { name: "Previous image" }).getAttribute("aria-disabled"), "true");
+  fireEvent.keyDown(dialog, { key: "ArrowLeft" });
+  assert.equal(counter(), "1 / 4");
+
+  fireEvent.keyDown(dialog, { key: "End" });
+  assert.equal(counter(), "4 / 4");
+  assert.equal(viewedSrc(), "https://example.com/diagram.png");
+});
+
+test("navigation keys in the open lightbox do not reach document handlers", () => {
+  renderTranscript();
+  fireEvent.click(document.querySelectorAll("[data-lightbox-item]")[0]);
+  const dialog = screen.getByRole("dialog", { name: "Image preview" });
+
+  const seen = [];
+  const onKeyDown = (event) => { seen.push(event.key); };
+  document.addEventListener("keydown", onKeyDown);
+  try {
+    for (const key of ["ArrowRight", "ArrowLeft", "ArrowUp", "ArrowDown", "Home", "End"]) {
+      fireEvent.keyDown(dialog, { key });
+    }
+  } finally {
+    document.removeEventListener("keydown", onKeyDown);
+  }
+  assert.deepEqual(seen, []);
+});
+
+test("a single picture opens without arrows or counter", () => {
+  render(React.createElement(ClickableImage, { src: "https://example.com/only.png", alt: "only" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open image preview: only" }));
+  const dialog = screen.getByRole("dialog", { name: "Image preview" });
+  assert.equal(dialog.querySelector(".image-lightbox-counter"), null);
+  assert.equal(screen.queryByRole("button", { name: "Previous image" }), null);
+  assert.equal(screen.queryByRole("button", { name: "Next image" }), null);
+  fireEvent.keyDown(dialog, { key: "ArrowRight" });
+  assert.equal(dialog.querySelector("img.image-lightbox-img").getAttribute("src"), "https://example.com/only.png");
+});
+
+test("closing the lightbox returns focus to the clicked picture", () => {
+  renderTranscript();
+  const trigger = document.querySelectorAll("[data-lightbox-item]")[1];
+  trigger.focus();
+  fireEvent.click(trigger);
+  const dialog = screen.getByRole("dialog", { name: "Image preview" });
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  assert.equal(screen.queryByRole("dialog", { name: "Image preview" }), null);
+  assert.equal(document.activeElement, trigger);
+});
+
+test("horizontal swipes step through the pictures", () => {
+  renderTranscript();
+  fireEvent.click(document.querySelectorAll("[data-lightbox-item]")[0]);
+  const dialog = screen.getByRole("dialog", { name: "Image preview" });
+  const viewport = dialog.querySelector(".image-lightbox-viewport");
+  const swipe = (fromX, toX) => {
+    fireEvent.touchStart(viewport, { touches: [{ clientX: fromX, clientY: 100 }] });
+    fireEvent.touchEnd(viewport, { changedTouches: [{ clientX: toX, clientY: 100 }] });
+  };
+
+  swipe(200, 100);
+  assert.equal(dialog.querySelector(".image-lightbox-counter").textContent, "2 / 4");
+  swipe(100, 200);
+  assert.equal(dialog.querySelector(".image-lightbox-counter").textContent, "1 / 4");
+  swipe(200, 100);
+  swipe(200, 100);
+  swipe(200, 100);
+  assert.equal(dialog.querySelector(".image-lightbox-counter").textContent, "4 / 4");
+  swipe(200, 100);
+  assert.equal(dialog.querySelector(".image-lightbox-counter").textContent, "4 / 4", "no wrap on swipe");
+});
+
+test("an image that fails to load shows a retry button and retries on click or online", () => {
+  render(React.createElement(ClickableImage, { src: "/api/media/photo?thumb=1", alt: "photo" }));
+  fireEvent.error(screen.getByAltText("photo"));
+  assert.equal(screen.queryByAltText("photo"), null);
+  const retry = screen.getByRole("button", { name: "Try again" });
+  assert.match(retry.textContent, /Image unavailable/);
+  fireEvent.click(retry);
+  assert.equal(screen.getByAltText("photo").getAttribute("src"), "/api/media/photo?thumb=1");
+
+  fireEvent.error(screen.getByAltText("photo"));
+  assert.ok(screen.getByRole("button", { name: "Try again" }));
+  act(() => { window.dispatchEvent(new Event("online")); });
+  assert.equal(screen.getByAltText("photo").getAttribute("src"), "/api/media/photo?thumb=1");
+});
+
+test("Escape closes only the viewer from the body and at the first and last pictures", () => {
+  const aborts = [];
+  const onWindowKey = (event) => { if (event.key === "Escape") aborts.push(event.key); };
+  window.addEventListener("keydown", onWindowKey);
+  try {
+    renderTranscript();
+    const triggers = document.querySelectorAll("[data-lightbox-item]");
+    (document.activeElement instanceof HTMLElement ? document.activeElement : document.body).blur();
+
+    fireEvent.click(triggers[0]);
+    let dialog = screen.getByRole("dialog", { name: "Image preview" });
+    assert.equal(screen.getByRole("button", { name: "Previous image" }).getAttribute("aria-disabled"), "true");
+    fireEvent.keyDown(document.body, { key: "ArrowRight" });
+    assert.equal(dialog.querySelector(".image-lightbox-counter").textContent, "2 / 4");
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    assert.equal(screen.queryByRole("dialog", { name: "Image preview" }), null);
+    assert.deepEqual(aborts, []);
+
+    fireEvent.click(triggers[3]);
+    dialog = screen.getByRole("dialog", { name: "Image preview" });
+    const next = screen.getByRole("button", { name: "Next image" });
+    assert.equal(next.getAttribute("aria-disabled"), "true");
+    next.focus();
+    fireEvent.click(next);
+    assert.equal(document.activeElement, next, "an arrow at the end does not drop focus to the body");
+    assert.equal(dialog.querySelector(".image-lightbox-counter").textContent, "4 / 4");
+    (document.activeElement instanceof HTMLElement ? document.activeElement : document.body).blur();
+    fireEvent.keyDown(document.body, { key: "ArrowLeft" });
+    assert.equal(dialog.querySelector(".image-lightbox-counter").textContent, "3 / 4");
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    assert.equal(screen.queryByRole("dialog", { name: "Image preview" }), null);
+    assert.deepEqual(aborts, []);
+  } finally {
+    window.removeEventListener("keydown", onWindowKey);
+  }
+});
+
+test("a pinch-zoomed page does not switch pictures on swipe", () => {
+  renderTranscript();
+  fireEvent.click(document.querySelectorAll("[data-lightbox-item]")[0]);
+  const dialog = screen.getByRole("dialog", { name: "Image preview" });
+  const viewport = dialog.querySelector(".image-lightbox-viewport");
+  const original = Object.getOwnPropertyDescriptor(window, "visualViewport");
+  try {
+    Object.defineProperty(window, "visualViewport", { configurable: true, value: { scale: 2 } });
+    fireEvent.touchStart(viewport, { touches: [{ clientX: 200, clientY: 100 }] });
+    fireEvent.touchEnd(viewport, { changedTouches: [{ clientX: 100, clientY: 100 }] });
+    assert.equal(dialog.querySelector(".image-lightbox-counter").textContent, "1 / 4");
+
+    Object.defineProperty(window, "visualViewport", { configurable: true, value: { scale: 1 } });
+    fireEvent.touchStart(viewport, { touches: [{ clientX: 200, clientY: 100 }] });
+    fireEvent.touchEnd(viewport, { changedTouches: [{ clientX: 100, clientY: 100 }] });
+    assert.equal(dialog.querySelector(".image-lightbox-counter").textContent, "2 / 4");
+  } finally {
+    if (original) Object.defineProperty(window, "visualViewport", original);
+    else delete window.visualViewport;
+  }
 });

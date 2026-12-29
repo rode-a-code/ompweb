@@ -198,10 +198,11 @@ function SidebarPortalMenu({
   useEffect(() => {
     if (!open) return;
     const timer = setTimeout(() => {
-      // A radio menu opens on its checked item.
+      // A radio menu opens on its checked item; any other menu on its first.
       const menu = menuRef.current;
-      (menu?.querySelector<HTMLButtonElement>('button[aria-checked="true"]:not([disabled])')
-        ?? menu?.querySelector<HTMLButtonElement>("button:not([disabled])"))?.focus();
+      const first = menu?.querySelector<HTMLButtonElement>("button:not([disabled])");
+      const checked = first?.getAttribute("role") === "menuitemradio" ? menu?.querySelector<HTMLButtonElement>('button[aria-checked="true"]:not([disabled])') : null;
+      (checked ?? first)?.focus();
     }, 0);
     const onPointerDown = (e: MouseEvent | TouchEvent) => {
       const target = e.target as Node;
@@ -258,7 +259,12 @@ function SidebarPortalMenu({
       // before the item's own onClick runs, and React then drops that click.
       onClick={(event) => {
         const target = event.target;
-        if (target instanceof Element && target.closest('[role^="menuitem"]')) closeAndRestore();
+        const item = target instanceof Element ? target.closest('[role^="menuitem"]') : null;
+        // A checkbox that keeps the menu open lets several be chosen in a row.
+        if (item && !item.hasAttribute("data-menu-keep-open")) closeAndRestore();
+        // The portal still bubbles to its React parents: a click in the menu is
+        // never a click on the row behind it.
+        event.stopPropagation();
       }}
       role="menu"
       style={{

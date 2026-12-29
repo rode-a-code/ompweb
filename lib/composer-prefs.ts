@@ -1,3 +1,5 @@
+import { useSyncExternalStore } from "react";
+
 /**
  * Client-side composer preferences (localStorage). These live outside the
  * native OMP config because they are ompweb UI behaviors.
@@ -71,4 +73,42 @@ export function setWordCompletionMode(mode: WordCompletionMode): void {
 export function isWordCompletionEnabled(mode: WordCompletionMode = getWordCompletionMode()): boolean {
   if (mode !== "auto") return mode === "on";
   return typeof window !== "undefined" && window.matchMedia("(pointer: fine)").matches;
+}
+
+/** Whether the composer shows the tool preset badge and the + menu's Tools entry. Off by default: new sessions still use the stored preset. */
+const SHOW_TOOLS_CONTROL_KEY = "omp-web:show-tools-control";
+const SHOW_TOOLS_CONTROL_EVENT = "omp:show-tools-control-change";
+
+export function getShowToolsControl(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(SHOW_TOOLS_CONTROL_KEY) === "true";
+  } catch {
+    // storage unavailable — fall through to the default
+  }
+  return false;
+}
+
+export function setShowToolsControl(show: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(SHOW_TOOLS_CONTROL_KEY, String(show));
+  } catch {
+    // storage unavailable — the preference simply won't persist
+  }
+  window.dispatchEvent(new Event(SHOW_TOOLS_CONTROL_EVENT));
+}
+
+function subscribeShowToolsControl(onChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener(SHOW_TOOLS_CONTROL_EVENT, onChange);
+  window.addEventListener("storage", onChange);
+  return () => {
+    window.removeEventListener(SHOW_TOOLS_CONTROL_EVENT, onChange);
+    window.removeEventListener("storage", onChange);
+  };
+}
+
+export function useShowToolsControl(): boolean {
+  return useSyncExternalStore(subscribeShowToolsControl, getShowToolsControl, () => false);
 }

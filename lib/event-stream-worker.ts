@@ -18,7 +18,8 @@
 // Tab -> worker:  { op: "open", id, channel } | { op: "close", id }
 //                 { op: "lock", name }  (tab holds this Web Lock while alive)
 //                 { op: "bye" }         (pagehide: drop this tab's streams)
-//                 { op: "wake", reason, visible, clientId }  (reason: init | visible | hidden | online | network)
+//                 { op: "wake", reason, visible, clientId }  (reason: init | visible | hidden | online | network | retry:
+//                   the user pressed Try now on a held message: its entry goes again at once, as after `online`)
 //                 { op: "cmd", n, req, sessionId, advisor, body, type }  (an agent command; body: its JSON text, type: its type)
 //                 { op: "metric", sample }  (a transport sample of the tab's: tagged, buffered and POSTed here)
 //                 { op: "upload", id, host, name, type, blob }  (a file to upload over the link; blob: the File)
@@ -42,6 +43,9 @@
 //                 { outbox: LocalOutboxEntry[], partial?: true }  (every entry, in submission order: on attach once loaded
 //                   if any, back from the bfcache, and on every change; partial: the last shared read failed, so earlier
 //                   entries of other workers may be missing and the tab must not keepalive from it)
+//                 { outboxStages: { [id]: OutboxStage } }  (each sending entry's leg as far as the worker knows it: waiting
+//                   for an earlier entry, no connection, a failed try and when the next goes, the request's acked bytes;
+//                   in memory only, never in IndexedDB; on attach after the list, and on every change)
 //                 { outboxStored: OutboxEntry & { replaces? } }  (the server stored one; the list without it follows)
 import {
   BROWSER_LINK_PATH,
@@ -57,7 +61,7 @@ import {
   type FallbackReason,
   type EventStreamChannel,
 } from "./event-stream-protocol";
-import type { LocalOutboxEntry } from "./event-stream";
+import type { LocalOutboxEntry, OutboxStage, OutboxStages, OutboxTryReason } from "./event-stream";
 import { LINK_LIMITS, LinkSender, Outbox, PartJoiner, queuedLine, SeqWindow, type Part } from "./hosts/link-protocol";
 import { MAX_AGENT_COMMAND_REQUEST_BYTES } from "./image-attachments";
 import { diagnosticStats } from "./transport-stats";
@@ -156,6 +160,10 @@ interface Client {
   port: Port;
   streams: Map<number, Subscription>;
   visible: boolean;
+  /** The outbox's own client: told when a command it queued waits for a link (`connecting`) or is on one (`sending`),
+   * and the body bytes the server acked, so its held message shows its real leg. */
+  outboxLeg?: (phase: "connecting" | "sending") => void;
+  outboxProgress?: (acked: number, bytes: number) => void;
 }
 
 interface Subscription {
@@ -188,6 +196,9 @@ interface Command {
   behindBytes: number;
   behindSameBytes: number | null;
   behindOtherBytes: number | null;
+  /** Its line's bytes on the wire, and those the server acked (a new link starts them over). */
+  wireBytes: number;
+  ackedBytes: number;
 }
 
 interface LoggedFrame {
@@ -675,7 +686,10 @@ function resetLink(): void {
   link.ackTimer = undefined;
   clearTimeout(link.flushTimer);
   link.flushTimer = undefined;
-  for (const command of pending.values()) command.queued = false;
+  for (const command of pending.values()) {
+    command.queued = false;
+    command.ackedBytes = 0;
+  }
 }
 
 function stopSilenceCheck(): void {
@@ -739,7 +753,11 @@ function giveUp(trigger: string): boolean {
     return false;
   }
   dropped(linkConn, trigger);
-  for (const command of pending.values()) if (!command.queued && command.deadline === undefined) waitToSend(command);
+  for (const command of pending.values()) {
+    if (!command.queued && command.deadline === undefined) waitToSend(command);
+    // In flight on the lost socket: the entry waits for a connection again (the next welcome resumes, or resends, it).
+    else if (command.queued) command.client.outboxLeg?.("connecting");
+  }
   return true;
 }
 
@@ -868,6 +886,9 @@ function flushLink(): void {
       continue;
     }
     const rid = "rid" in unit.item ? unit.item.rid : undefined;
+    // A command's frames carry its real numbered size: `queueUp` measured the widest seq it could take.
+    const going = rid !== undefined ? pending.get(rid) : undefined;
+    if (going) going.wireBytes = unit.messageBytes;
     const item = { seq: unit.seq, line: unit.line, bytes: encoder.encode(unit.line).byteLength, rid };
     link.outbox.push(item);
     write(item);
@@ -978,10 +999,23 @@ function onAck(ack: number): void {
     } else link.commandWaitSince = Date.now();
   }
   link.ackedUp = Math.max(link.ackedUp, ack);
-  for (const item of link.outbox.ack(ack)) if (item.seq <= link.sentSeq) link.unacked -= item.bytes;
+  for (const item of link.outbox.ack(ack)) {
+    if (item.seq <= link.sentSeq) link.unacked -= item.bytes;
+    countCommandAck(item);
+  }
   settleAborts(ack);
   flushLink();
   linkIdle();
+}
+
+/** An item the server acknowledged: its bytes count toward its command's progress. A frame's bytes include its
+ * envelope and seq, so the sum can pass the line's own bytes at the very end. */
+function countCommandAck(item: Sent): void {
+  if (item.rid === undefined) return;
+  const command = pending.get(item.rid);
+  if (!command) return;
+  command.ackedBytes = Math.min(command.ackedBytes + item.bytes, command.wireBytes);
+  command.client.outboxProgress?.(command.ackedBytes, command.wireBytes);
 }
 
 /**
@@ -998,7 +1032,8 @@ function onWelcome(welcome: DownHead): void {
   const sameServer = link.serverId === null || link.serverId === welcome.serverId;
   if (resumed) {
     link.ackedUp = Math.max(link.ackedUp, ack);
-    link.outbox.ack(ack);
+    // The server applied more since the last ack the tab saw: it counts toward the command's progress.
+    for (const item of link.outbox.ack(ack)) countCommandAck(item);
     settleAborts(ack);
   } else {
     resetLink();
@@ -1018,6 +1053,10 @@ function onWelcome(welcome: DownHead): void {
   for (const command of [...pending.values()]) {
     clearTimeout(command.deadline);
     command.deadline = undefined;
+    // A command still in flight on the link is sending again (a resend or resync starts it over; a resumed link goes on
+    // from the bytes the server had applied).
+    command.client.outboxLeg?.("sending");
+    if (command.ackedBytes > 0) command.client.outboxProgress?.(command.ackedBytes, command.wireBytes);
     if (command.queued) continue;
     if (!command.sent) sendCommand(command);
     else if (isIdempotentCommand(command.type) || (sameServer && now - command.sentAt < COMMAND_DEDUPE_MS)) sendCommand(command);
@@ -1055,11 +1094,11 @@ function wake(reason: string): void {
   if (reason === "online" || reason === "network" || reason === "visible") {
     retryAborts();
     retryOutbox();
-  }
+  } else if (reason === "retry") retryOutbox();
   const now = Date.now();
   const type = effectiveType();
   // Every tab forwards the same event: the first of a burst keeps the type from before it.
-  if (reason !== "hidden" && reason !== "init" && !(lastWake && now - lastWake.at < WAKE_REDIAL_GAP_MS)) {
+  if (reason !== "hidden" && reason !== "init" && reason !== "retry" && !(lastWake && now - lastWake.at < WAKE_REDIAL_GAP_MS)) {
     lastWake = { at: now, effectiveType: knownEffectiveType ?? type };
   }
   knownEffectiveType = type;
@@ -1071,7 +1110,8 @@ function wake(reason: string): void {
   }
   const justDialed = link.ws !== null && !link.welcomed && now - link.dialedAt < WAKE_REDIAL_GAP_MS;
   if (justDialed || (link.ws === null && link.reconnectTimer === undefined)) return;
-  if (reason === "online" || (reason !== "hidden" && link.reconnectTimer !== undefined) || (reason === "network" && !link.welcomed)) {
+  // Try now on a link not up: a dial already under way longer than the gap may be stuck, so it is dropped and dialed afresh.
+  if (reason === "online" || (reason === "retry" && !link.welcomed) || (reason !== "hidden" && link.reconnectTimer !== undefined) || (reason === "network" && !link.welcomed)) {
     redial(0, reason);
   } else if ((reason === "visible" || reason === "network") && link.welcomed) {
     // Phones report a `network` change whenever their speed estimate moves, so a working socket is only probed.
@@ -1111,6 +1151,8 @@ function queueCommand(client: Client, message: Record<string, unknown>): void {
     behindBytes: 0,
     behindSameBytes: null,
     behindOtherBytes: null,
+    wireBytes: 0,
+    ackedBytes: 0,
   };
   // UTF-8 bytes, as the route counts them; a body under a third of the limit cannot reach it.
   if (body.length * 3 > MAX_AGENT_COMMAND_REQUEST_BYTES && encoder.encode(body).byteLength > MAX_AGENT_COMMAND_REQUEST_BYTES) {
@@ -1142,10 +1184,12 @@ function sendCommand(command: Command): void {
     `{"type":"cmd","rid":${JSON.stringify(command.rid)},"session":${JSON.stringify(command.session)},"advisor":${command.advisor},"command":${command.body}}`,
     command.rid,
   );
+  command.client.outboxLeg?.("sending");
 }
 
 /** No link to send on: unavailable if none comes within SEND_DEADLINE_MS (the command never left the browser). */
 function waitToSend(command: Command): void {
+  command.client.outboxLeg?.("connecting");
   command.deadline = setTimeout(() => settle(command, failure(command, TRANSPORT_UNAVAILABLE)), SEND_DEADLINE_MS);
 }
 
@@ -1757,6 +1801,8 @@ interface OutboxItem {
   retryTimer: Timer | undefined;
   /** The next transient failure's delay: RECONNECT_MIN_MS doubling to RECONNECT_MAX_MS, reset by a wake. */
   retryMs: number;
+  /** Its leg as the tabs show it: in memory only, never written with the entry. */
+  stage?: OutboxStage;
 }
 
 /** Every entry this browser holds, by id. */
@@ -1879,12 +1925,54 @@ function outboxList(): LocalOutboxEntry[] {
 function broadcastOutbox(): void {
   const list = outboxList();
   for (const client of clients) post(client, outboxPartial ? { outbox: list, partial: true } : { outbox: list });
+  broadcastOutboxStages();
+}
+
+/** Moves an entry to a leg: a new phase (or a forced `restart`, when the same leg starts its transfer over) restarts
+ * its clock and forgets its countdown and progress; its failed tries and their last reason stay. False when nothing
+ * changed. */
+function setOutboxStage(item: OutboxItem, phase: OutboxStage["phase"], since: number, restart = false): boolean {
+  if (!restart && item.stage?.phase === phase) return false;
+  const { tries, reason } = item.stage ?? { tries: 0, reason: undefined };
+  item.stage = { phase, since, tries, ...(reason ? { reason } : {}) };
+  return true;
+}
+
+function outboxStageTable(): OutboxStages {
+  const stages: OutboxStages = {};
+  for (const [id, item] of outboxItems) if (item.stage) stages[id] = item.stage;
+  return stages;
+}
+
+let outboxStagesSent: string | undefined;
+
+/** Every tab gets the whole (small) table, only once per change: a list is heavy (images) and is not repeated for it. */
+function broadcastOutboxStages(): void {
+  const stages = outboxStageTable();
+  const json = JSON.stringify(stages);
+  if (json === outboxStagesSent) return;
+  outboxStagesSent = json;
+  for (const client of clients) post(client, { outboxStages: stages });
+}
+
+/** What the answer to a try says, in the user's terms. `override`: what the transport knew that the status cannot. */
+function outboxTryReason(status: number, body: unknown, override?: OutboxTryReason): OutboxTryReason {
+  if (override) return override;
+  if (status === 401) return "signedOut";
+  if (status === 408 || status === 504) return "timeout";
+  if (status === 503 && (body as { code?: unknown } | null)?.code === "transport_unavailable") return "offline";
+  if (status === 0) return "offline";
+  if (status >= 200 && status < 300) return "unconfirmed";
+  return "busy";
 }
 
 /** A tab's list once loaded. An empty one only when `always`: a tab back from the bfcache may still show gone entries. */
 function tellOutbox(client: Client, always: boolean): void {
   void ensureOutboxReady().then((loaded) => {
-    if (loaded && (always || outboxItems.size > 0)) post(client, outboxPartial ? { outbox: outboxList(), partial: true } : { outbox: outboxList() });
+    if (!(loaded && (always || outboxItems.size > 0))) return;
+    post(client, outboxPartial ? { outbox: outboxList(), partial: true } : { outbox: outboxList() });
+    const stages = outboxStageTable();
+    if (Object.keys(stages).length > 0) post(client, { outboxStages: stages });
   });
 }
 
@@ -2074,7 +2162,13 @@ async function sendOutbox(sessionId: string): Promise<void> {
   outboxReadRetry.delete(sessionId);
   if (changed) broadcastOutbox();
   const entries = outboxList();
-  const head = entries.find((entry) => entry.sessionId === sessionId && entry.state === "sending");
+  const sending = entries.filter((entry) => entry.sessionId === sessionId && entry.state === "sending");
+  // Behind the head: it goes once the entry before it is stored, whatever the head's own leg.
+  for (const entry of sending.slice(1)) {
+    const later = outboxItems.get(entry.id);
+    if (later && setOutboxStage(later, "queued", later.entry.createdAt)) broadcastOutboxStages();
+  }
+  const head = sending[0];
   const item = head && outboxItems.get(head.id);
   if (!item || item.inFlight || item.retryTimer !== undefined || outboxDropping.has(item.entry.id)) return;
   if (item?.entry.replaces !== undefined && replacementRoot(item.entry, new Map(entries.map((entry) => [entry.id, entry] as const))) === null) {
@@ -2085,14 +2179,21 @@ async function sendOutbox(sessionId: string): Promise<void> {
   item.inFlight = true;
   const { id, scope, advisor, mode, message, images, uploads, uploadProofs, replaces } = item.entry;
   const body = JSON.stringify({ type: "outbox_add", id, scope, mode, message, images, uploads, uploadProofs, replaces });
+  const leg = (phase: "connecting" | "sending") => {
+    if (setOutboxStage(item, phase, Date.now())) broadcastOutboxStages();
+  };
   // A tab of the worker's own (not in `clients`): the command takes the current transport as a tab's would.
   const port: Port = {
     onmessage: null,
     postMessage(answer) {
       const { http, status, body: reply } = answer as { http?: true; status: number; body: unknown };
       if (!http) return outboxAnswer(item, status, reply);
+      // A POST reports no progress: a fresh sending stage, without the link's acknowledged bytes.
+      if (setOutboxStage(item, "sending", Date.now(), true)) broadcastOutboxStages();
       // A half-open POST must not block this session forever; include the body read and allow 2 KB/s for its uplink.
+      let expired = false;
       withDeadline(40_000 + Math.ceil(body.length / 2), async (signal) => {
+        signal.addEventListener("abort", () => { expired = true; });
         const response = await fetch(`/api/agent/${encodeURIComponent(sessionId)}${advisor === true ? "?advisor=1" : ""}`, { method: "POST", headers: { "Content-Type": "application/json" }, body, signal });
         const reply = await response.json().catch((error) => {
           if (signal.aborted) throw error;
@@ -2101,13 +2202,20 @@ async function sendOutbox(sessionId: string): Promise<void> {
         return { status: response.status, body: reply };
       }).then(
         ({ status, body }) => outboxAnswer(item, status, body),
-        () => outboxAnswer(item, 0, null),
+        // A POST's progress is not observable: its deadline passing is a timeout, anything else the network.
+        () => outboxAnswer(item, 0, null, expired ? "timeout" : "offline"),
       );
     },
   };
   // A fresh request id per attempt; the server dedupes outbox_add by the entry's id.
   const req = Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
-  queueCommand({ port, streams: new Map(), visible: false }, { n: 0, req, sessionId, advisor: advisor === true, body, type: "outbox_add" });
+  queueCommand({ port, streams: new Map(), visible: false, outboxLeg: leg, outboxProgress: (acked, bytes) => {
+    const stage = item.stage;
+    // Per whole percent at most: a large body's pieces are acked every few milliseconds.
+    if (!stage || stage.acked === acked || (acked < bytes && stage.acked !== undefined && acked - stage.acked < bytes / 100)) return;
+    Object.assign(stage, { acked, bytes });
+    broadcastOutboxStages();
+  } }, { n: 0, req, sessionId, advisor: advisor === true, body, type: "outbox_add" });
 }
 
 /** A transport success is not a storage receipt (a sign-in page can also answer 200). */
@@ -2132,11 +2240,12 @@ function acceptedOutboxEntry(body: unknown, id: string): unknown {
  * Valid 2xx acceptance: stored, gone from here. Unconfirmed success, no answer, 401, 408, 429 or a 5xx: again after the entry's
  * delay. Any other refusal is final (O6): "failed" until a tab drops it, and the session's next entry goes.
  */
-async function outboxAnswer(item: OutboxItem, status: number, body: unknown): Promise<void> {
+async function outboxAnswer(item: OutboxItem, status: number, body: unknown, override?: OutboxTryReason): Promise<void> {
   const { id, sessionId, replaces } = item.entry;
   if (outboxItems.get(id) !== item) return;
   const reply = (body ?? {}) as { error?: unknown };
   const accepted = acceptedOutboxEntry(body, id);
+  const reason = outboxTryReason(status, body, override);
   if (status >= 200 && status < 300 && !accepted) status = 0;
   if (status >= 200 && status < 300) {
     // Commit the accepted ID and only server-confirmed or locally proven retry lineage together.
@@ -2171,7 +2280,7 @@ async function outboxAnswer(item: OutboxItem, status: number, body: unknown): Pr
           store.delete(entry.id);
         }
       };
-    }))) return outboxAnswer(item, 0, null);
+    }))) return outboxAnswer(item, 0, null, "storage");
     for (const removedId of removedIds) {
       clearTimeout(outboxItems.get(removedId)?.retryTimer);
       outboxItems.delete(removedId);
@@ -2191,11 +2300,15 @@ async function outboxAnswer(item: OutboxItem, status: number, body: unknown): Pr
     });
   } else if (status === 0 || status === 401 || status === 408 || status === 429 || status >= 500) {
     item.inFlight = false;
+    const now = Date.now();
+    const { tries } = item.stage ?? { tries: 0 };
+    item.stage = { phase: "waiting", since: now, tries: tries + 1, reason, retryAt: now + item.retryMs };
     item.retryTimer = setTimeout(() => {
       item.retryTimer = undefined;
       sendOutbox(sessionId);
     }, item.retryMs);
     item.retryMs = Math.min(item.retryMs * 2, RECONNECT_MAX_MS);
+    broadcastOutboxStages();
     return;
   } else {
     return failOutbox(item, typeof reply.error === "string" ? reply.error : `HTTP ${status}`);
@@ -2218,13 +2331,14 @@ async function failOutbox(item: OutboxItem, error: string): Promise<void> {
       if (read.stored?.state === "sending") store.put(failed);
     };
   });
-  if (!committed) return outboxAnswer(item, 0, null);
+  if (!committed) return outboxAnswer(item, 0, null, "storage");
   item.inFlight = false;
   if (outboxItems.get(id) !== item) return;
   if (!read.stored) {
     clearTimeout(item.retryTimer);
     outboxItems.delete(id);
   } else item.entry = read.stored.state === "sending" ? failed : read.stored;
+  setOutboxStage(item, "failed", Date.now());
   broadcastOutbox();
   sendOutbox(sessionId);
 }

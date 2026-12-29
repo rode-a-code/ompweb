@@ -90,16 +90,43 @@ export interface LocalOutboxEntry {
   error?: string;
 }
 
-/** Every local entry (on subscribe once known, then on every change), or one the server answered 200 for. */
-export type OutboxEvent = { entries: LocalOutboxEntry[] } | { stored: StoredOutboxEntry };
+/** Why a try to hand an entry to the web server failed, as the worker read the answer. */
+export type OutboxTryReason = "offline" | "signedOut" | "busy" | "timeout" | "unconfirmed" | "storage";
+
+/** How far a sending entry's first leg has got, as far as the worker truly knows. In memory only (never in IndexedDB)
+ * and absent from an old worker's messages: then the entry shows "Sending…". */
+export interface OutboxStage {
+  /** `queued`: an earlier entry of its session goes first. `connecting`: no working connection, or the link dropped
+   * mid-request: the try waits for the next link. `sending`: the request is out. `waiting`: a try failed; the next goes
+   * at `retryAt`. `failed`: final (the entry says why). */
+  phase: "queued" | "connecting" | "sending" | "waiting" | "failed";
+  /** When this phase began (epoch ms). */
+  since: number;
+  /** Tries that failed so far. */
+  tries: number;
+  reason?: OutboxTryReason;
+  /** The next try (epoch ms), while `waiting`. */
+  retryAt?: number;
+  /** Of the request's `bytes` on the wire, those the web server acknowledged: the browser link's acks, so pictures
+   * in the message show real progress. A POST's progress cannot be seen, so both are absent there. */
+  acked?: number;
+  bytes?: number;
+}
+
+export type OutboxStages = Record<string, OutboxStage>;
+
+/** Every local entry (on subscribe once known, then on every change), the stages of the sending ones (on subscribe
+ * when any, then on every change), or one the server answered 200 for. */
+export type OutboxEvent = { entries: LocalOutboxEntry[] } | { stages: OutboxStages } | { stored: StoredOutboxEntry };
 
 /** The server's receipt for an accepted add; `replaces` is server-confirmed or locally proven retry lineage. */
 export type StoredOutboxEntry = OutboxEntry & { replaces?: string };
 
-/** The worker about the outbox: an add committed, the whole list, or one the server stored. */
-type OutboxMessage = { outboxAdded: number; error?: string } | { outboxDropped: number; error?: string } | { outboxReconciled: number; error?: string } | { outbox: LocalOutboxEntry[]; partial?: true } | { outboxStored: StoredOutboxEntry };
+/** The worker about the outbox: an add committed, the whole list, the stages of the sending entries, or one the server stored. */
+type OutboxMessage = { outboxAdded: number; error?: string } | { outboxDropped: number; error?: string } | { outboxReconciled: number; error?: string } | { outbox: LocalOutboxEntry[]; partial?: true } | { outboxStages: OutboxStages } | { outboxStored: StoredOutboxEntry };
 
-type WakeReason = "init" | "visible" | "hidden" | "online" | "network";
+/** `retry`: the user pressed Try now on a held message; the worker sends its entry again at once, as after `online`. */
+type WakeReason = "init" | "visible" | "hidden" | "online" | "network" | "retry";
 
 interface WorkerPort {
   postMessage(message: unknown): void;
@@ -153,6 +180,9 @@ class Transport {
         outboxEntries = message.outbox;
         outboxPartial = message.partial === true;
         for (const listener of outboxListeners) listener({ entries: message.outbox });
+      } else if ("outboxStages" in message) {
+        outboxStages = message.outboxStages;
+        for (const listener of outboxListeners) listener({ stages: message.outboxStages });
       } else if ("outboxStored" in message) {
         for (const listener of outboxListeners) listener({ stored: message.outboxStored });
       } else this.streams.get(message.id)?.receive(message);
@@ -178,7 +208,8 @@ class Transport {
     (navigator as Navigator & { connection?: EventTarget }).connection?.addEventListener("change", () => this.wake("network"));
   }
 
-  private wake(reason: WakeReason): void {
+  /** `retry` (Try now on a held message) is the wake the network coming back gives, for the outbox alone. */
+  wake(reason: WakeReason): void {
     this.port.postMessage({ op: "wake", reason, visible: document.visibilityState === "visible", clientId: transportClientId() });
     if (reason === "online") void registerOutboxSync();
   }
@@ -303,6 +334,11 @@ class Transport {
     // It may have died before committing the change: the caller keeps the draft or held bubble.
     for (const { reject } of this.outboxWrites.values()) reject(new Error("The message change was not saved. Try again."));
     this.outboxWrites.clear();
+    // Its stages died with it; the next worker tells its own.
+    if (Object.keys(outboxStages).length > 0) {
+      outboxStages = {};
+      for (const listener of outboxListeners) listener({ stages: outboxStages });
+    }
   }
 
   /** Workers cannot see a tab close; a Web Lock held for the tab's lifetime
@@ -368,6 +404,8 @@ let transport: Transport | null = null;
 const outboxListeners = new Set<(event: OutboxEvent) => void>();
 /** The worker's latest list; null until it has told this tab. */
 let outboxEntries: LocalOutboxEntry[] | null = null;
+/** The sending entries' stages the worker last told this tab (lib/event-stream-worker.ts). */
+let outboxStages: OutboxStages = {};
 /** The worker's list may miss another worker's earlier entry: a keepalive from it could overtake that entry. */
 let outboxPartial = false;
 /** Ids this tab added: only these go out on its pagehide (every tab covers its own). */
@@ -533,16 +571,24 @@ export function dropFromOutbox(id: string): Promise<void> {
 }
 
 /** Every local entry of every session in submission order: at once if the worker already told this tab, then on every
- * change; `{ stored }` when the server answered 200 for one (its entry leaves `entries` in the same or next event).
- * Starts the transport if none, so a chat view alone starts the worker that resends IndexedDB's entries. */
+ * change; `{ stages }` for the sending ones as the worker knows them (at once when any); `{ stored }` when the server
+ * answered 200 for one (its entry leaves `entries` in the same or next event). Starts the transport if none, so a chat
+ * view alone starts the worker that resends IndexedDB's entries. */
 export function subscribeOutbox(listener: (event: OutboxEvent) => void): () => void {
   transport ??= connectTransport();
   void registerOutboxSync();
   outboxListeners.add(listener);
   if (outboxEntries) listener({ entries: outboxEntries });
+  if (Object.keys(outboxStages).length > 0) listener({ stages: outboxStages });
   return () => {
     outboxListeners.delete(listener);
   };
+}
+
+/** Try now on a held message that waits to try again: wakes the worker's retry (the same path as the network coming
+ * back), so the entry goes at once. Nothing to do while no transport exists: a worker that starts sends by itself. */
+export function retryOutboxNow(): void {
+  transport?.wake("retry");
 }
 
 /** A failed upload: the server's (or host's) status and code, or status 0 when the file could not be read. */

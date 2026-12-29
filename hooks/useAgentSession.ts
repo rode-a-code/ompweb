@@ -23,6 +23,7 @@ import type {
 import { normalizeToolCalls } from "@/lib/normalize";
 import { hasContentToHold, hasVisibleAssistantContent } from "@/lib/assistant-response";
 import { useFollowBottom } from "@/hooks/useFollowBottom";
+import { captureScrollDistance } from "@/lib/chat-lazy-load";
 import type { ThinkingModelMeta } from "@/lib/thinking-levels";
 import { HostOfflineError, TransportLostError, getOutboxScope, rememberOutboxScope, sendAgentCommand, setSessionAdvisorSpawn } from "@/lib/agent-client";
 import type { HostStatus } from "@/lib/hosts/host";
@@ -54,7 +55,7 @@ import { subscribeSessionsChanged } from "@/lib/session-change-bus";
 import { dropCachedContext, getCachedContext, handlePasswordRequired, scheduleCachedContext } from "@/lib/session-cache";
 import { markLoad, startSessionLoad } from "@/lib/load-timing-client";
 import { trackSessionLoad } from "@/lib/session-load-progress";
-import { EVENT_STREAM_CLOSED, EVENT_STREAM_OPEN, addToOutbox, dropFromOutbox, newOutboxId, openEventStream, reconcileOutbox, subscribeOutbox, type EventStream, type LocalOutboxEntry } from "@/lib/event-stream";
+import { EVENT_STREAM_CLOSED, EVENT_STREAM_OPEN, addToOutbox, dropFromOutbox, newOutboxId, openEventStream, reconcileOutbox, subscribeOutbox, type EventStream, type LocalOutboxEntry, type OutboxStages } from "@/lib/event-stream";
 import { createSessionCatchUp, type SessionCatchUp, type SessionLiveFields } from "./useAgentSession-sync";
 import type { SessionLiveSnapshot } from "@/lib/session-sync";
 import {
@@ -440,6 +441,20 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   confirmedMessagesRef.current = confirmedMessages;
   const [entryIds, setEntryIds] = useState<string[]>([]);
   const [showPreCompactionHistory, setShowPreCompactionHistory] = useState(false);
+  /** The switch under way or failed: "earlier" shows the whole conversation, "compact" returns to the compact view. It loads from the click until
+   *  the replacement list is on screen, and a failed one stays until retried. Null when neither. */
+  const [historyViewLoad, setHistoryViewLoadState] = useState<{ status: "loading" | "failed"; target: "earlier" | "compact" } | null>(null);
+  const historyViewLoadRef = useRef(historyViewLoad);
+  const setHistoryViewLoad = useCallback((next: { status: "loading" | "failed"; target: "earlier" | "compact" } | null) => {
+    historyViewLoadRef.current = next;
+    setHistoryViewLoadState(next);
+  }, []);
+  /** The list that was on screen when the switch was clicked: the switch ends with the first list that replaces it. */
+  const historyViewBeforeRef = useRef(confirmedMessages);
+  /** The newest switch: an older one's outcome must not clear the state of a newer one. */
+  const historySwitchSeqRef = useRef(0);
+  /** How far from the end the reader was when the switch's list was about to commit, so their rows stay in view. */
+  const historyScrollDistanceRef = useRef<number | null>(null);
   const [streamState, dispatch] = useReducer(streamReducer, INITIAL_STREAMING_STATE);
   // Finished messages the transcript now holds are its rows: the renderer already skips the copies.
   useLayoutEffect(() => {
@@ -486,6 +501,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // and server confirmations no snapshot has covered yet (the command's answer and the frame race).
   const [localOutbox, setLocalOutbox] = useState<LocalOutboxEntry[]>([]);
   const localOutboxRef = useRef(localOutbox);
+  /** How far the worker got with each sending entry's first leg (in memory there, never stored). */
+  const [outboxStages, setOutboxStages] = useState<OutboxStages>({});
   const [serverOutbox, setServerOutbox] = useState<ServerOutbox>(EMPTY_SERVER_OUTBOX);
   const serverOutboxRef = useRef(EMPTY_SERVER_OUTBOX);
   const [storedOutbox, setStoredOutbox] = useState<OutboxEntry[]>([]);
@@ -519,8 +536,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // Set once connectEvents exists: the state route's held messages, and a subscription to follow them.
   const applyStateOutboxRef = useRef<(sid: string, entries: OutboxEntry[], settledIds: string[], nativeSettledIds: string[]) => void>(() => {});
   const heldMessages = useMemo(
-    () => mergeHeldMessages(session?.id ?? null, localOutbox, storedOutbox, serverOutbox),
-    [session?.id, localOutbox, storedOutbox, serverOutbox],
+    () => mergeHeldMessages(session?.id ?? null, localOutbox, storedOutbox, serverOutbox)
+      .map((held) => (held.local && outboxStages[held.id] ? { ...held, stage: outboxStages[held.id] } : held)),
+    [session?.id, localOutbox, storedOutbox, serverOutbox, outboxStages],
   );
   // False once this hook instance unmounts: background loops (prompt/bash
   // settlement polling) must not keep firing on a dead instance.
@@ -895,6 +913,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
             unconfirmedErrorNoticeRef.current = null;
           }
         }
+        // Earlier history lands above the rows in view: remember the distance from the end so the reader's rows stay put.
+        if (historyViewLoadRef.current?.status === "loading") {
+          const container = scrollContainerRef.current;
+          historyScrollDistanceRef.current = container ? captureScrollDistance(container.scrollHeight, container.scrollTop) : null;
+        }
         setMessages(context.messages);
         markOutboxRepresented([
           ...context.messages.flatMap((message) => (message.role === "user" || message.role === "custom") && message.clientMessageId ? [message.clientMessageId] : []),
@@ -931,6 +954,18 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     });
   }
   const catchUp = catchUpRef.current;
+
+  // A switch ends once its list is on screen: one frame after the render that shows it, so the spinner outlives the
+  // big render instead of vanishing while the page is still frozen.
+  const historyViewShown = historyViewLoad?.status === "loading" && confirmedMessages !== historyViewBeforeRef.current
+    && confirmedViewRef.current.leafId === catchUp.view().leafId && confirmedViewRef.current.includePreCompaction === catchUp.view().includePreCompaction;
+  useEffect(() => {
+    if (!historyViewShown) return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => setHistoryViewLoad(null));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [historyViewShown, confirmedMessages, setHistoryViewLoad]);
 
   const receiveCorrelatedMessage = useCallback((clientMessageId: string, native: AgentMessage) => {
     const sid = sessionIdRef.current;
@@ -1423,6 +1458,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         d.context = catchUp.history() ?? d.context;
         setShowPreCompactionHistory(catchUp.view().includePreCompaction);
       } else {
+        // The active view is loaded: a switch under way or failed no longer applies.
+        if (historyViewLoadRef.current !== null) {
+          historySwitchSeqRef.current += 1;
+          historyScrollDistanceRef.current = null;
+          setHistoryViewLoad(null);
+        }
         const fullContext = d.context;
         d.context = catchUp.seed(fullContext, position);
         if (d.context === fullContext) setActiveLeafId(d.leafId);
@@ -1530,7 +1571,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // Ensure the flag is cleared even if the pre-state early-return path was taken
       if (showLoading && includeState && !messagesLoaded) initialHydrationPendingRef.current = false;
     }
-  }, [catchUp, refreshSubagentHistory, applyAuthoritativeModel, applyLiveThinking, beginAuthoritativeModelSync, applyQueueStateSnapshot, goalView, updateGoal, applyFileGoal]);
+  }, [catchUp, refreshSubagentHistory, applyAuthoritativeModel, applyLiveThinking, beginAuthoritativeModelSync, applyQueueStateSnapshot, goalView, updateGoal, applyFileGoal, setHistoryViewLoad]);
 
   useEffect(() => {
     if (!paintingRef.current || cacheState !== "live") return;
@@ -1577,15 +1618,23 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     return () => window.removeEventListener("online", retry);
   }, [cacheState, loadSession]);
 
-  const loadContext = useCallback(async (sid: string, leafId: string | null, includePreCompaction = false, verifyTip = false): Promise<boolean> => {
+  const loadContext = useCallback(async (sid: string, leafId: string | null, includePreCompaction = false, verifyTip = false, historySwitch = false): Promise<"loaded" | "failed" | "superseded"> => {
     // A saved view is display-only: nothing may reload or branch from it until the server has answered.
-    if (cachedViewRef.current) return false;
+    if (cachedViewRef.current) return "superseded";
+    // Another view read takes the screen: a switch under way or failed at its button no longer applies.
+    if (!historySwitch && historyViewLoadRef.current !== null) {
+      historySwitchSeqRef.current += 1;
+      historyScrollDistanceRef.current = null;
+      setHistoryViewLoad(null);
+    }
     const seq = ++contextRequestSeqRef.current;
     const runId = promptRunIdRef.current;
     const changingBranch = catchUp.view().leafId !== leafId;
     if (changingBranch) branchRevisionRef.current += 1;
     const current = () => hookAliveRef.current && sessionIdRef.current === sid
       && contextRequestSeqRef.current === seq && promptRunIdRef.current === runId;
+    // The earlier-history switch reports its download the way an opening session does.
+    const progress = historySwitch && historyViewLoadRef.current?.status === "loading" ? trackSessionLoad() : null;
     catchUp.select({ leafId, includePreCompaction });
     setEchoedUserMessage(null);
     setShowCorrelatedMessages(!leafId);
@@ -1605,15 +1654,18 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const d = await Promise.race([
         fetch(`/api/sessions/${encodeURIComponent(sid)}/context?${params}`, { signal: deadline.signal }).then(async (res) => {
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          return await res.json() as Pick<SessionData, "context">;
+          return await (progress ? progress.response(res) : res).json() as Pick<SessionData, "context">;
         }), expired,
       ]);
-      if (!current()) return false;
+      if (!current()) return "superseded";
+      // A big list freezes the page while it renders: the spinner is painted first (the next frame paints it, the one after runs past that paint).
+      if (progress) await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      if (!current()) return "superseded";
       const context = catchUp.seed(d.context, position);
       if (leafId !== null) restoreThinking(context);
       setShowPreCompactionHistory(includePreCompaction);
       const metadata = await metadataRequest;
-      if (!current()) return false;
+      if (!current()) return "superseded";
       const selectedTip = leafId !== null && metadata?.leafId === leafId;
       if (selectedTip) {
         branchRevisionRef.current += 1;
@@ -1625,25 +1677,32 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (selectedTip || (changingBranch && leafId === null)) await confirmBranchLiveThinking(sid);
       if (current()) void catchUp.request();
     } catch (e) {
+      // The view this read was for is already on screen (a catch-up delivered it): the reader loses nothing.
+      const failed = current() && (confirmedViewRef.current.leafId !== leafId || confirmedViewRef.current.includePreCompaction !== includePreCompaction);
       if (current()) {
         const view = confirmedViewRef.current;
         catchUp.select(view);
         branchRevisionRef.current += 1;
         setActiveLeafId(view.activeLeafId);
         setShowCorrelatedMessages(view.leafId === null);
-        addNotice({ type: "error", message: e instanceof Error ? e.message : String(e) });
+        // A failed switch shows its error at its own button, with Retry; other reads toast.
+        if (!historySwitch || !failed) addNotice({ type: "error", message: e instanceof Error ? e.message : String(e) });
         if (view.leafId === null && leafId !== null) await confirmBranchLiveThinking(sid);
       }
-      return false;
+      return failed ? "failed" : "superseded";
     } finally {
       deadline.cancel();
+      progress?.done();
     }
-    return true;
-  }, [addNotice, catchUp, eventCoalescer, restoreThinking, confirmBranchLiveThinking]);
+    return "loaded";
+  }, [addNotice, catchUp, eventCoalescer, restoreThinking, confirmBranchLiveThinking, setHistoryViewLoad]);
 
   const reloadActiveSessionHistory = useCallback((sid: string) => {
     catchUp.select({ leafId: null, includePreCompaction: false });
     setShowPreCompactionHistory(false);
+    historySwitchSeqRef.current += 1;
+    historyScrollDistanceRef.current = null;
+    setHistoryViewLoad(null);
     setOptimisticUserMessage(null);
     setEchoedUserMessage(null);
     // Native history moved (an edit rewound it): once the new history is readable it replaces the echoes received so far,
@@ -1656,13 +1715,39 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     // Keep the composer mounted while reloading the confirmed conversation's
     // active context and tree, including a native ownership relocation.
     return loadSession(sid, false, true);
-  }, [catchUp, clearLiveToolResults, eventCoalescer, loadSession]);
+  }, [catchUp, clearLiveToolResults, eventCoalescer, loadSession, setHistoryViewLoad]);
 
   const togglePreCompactionHistory = useCallback(() => {
     const sid = sessionIdRef.current;
-    if (!sid || editInFlightRef.current) return;
-    void loadContext(sid, catchUp.view().leafId, !showPreCompactionHistory, true);
-  }, [catchUp, loadContext, showPreCompactionHistory]);
+    // A second click while the switch loads changes nothing; its button is disabled too.
+    if (!sid || editInFlightRef.current || historyViewLoadRef.current?.status === "loading") return;
+    const target = showPreCompactionHistory ? "compact" : "earlier";
+    const leafId = catchUp.view().leafId;
+    const wanted = !showPreCompactionHistory;
+    const switchSeq = ++historySwitchSeqRef.current;
+    historyViewBeforeRef.current = confirmedMessagesRef.current;
+    historyScrollDistanceRef.current = null;
+    setHistoryViewLoad({ status: "loading", target });
+    const selected = () => catchUp.view().leafId === leafId && catchUp.view().includePreCompaction === wanted;
+    const confirmed = () => confirmedViewRef.current.leafId === leafId && confirmedViewRef.current.includePreCompaction === wanted;
+    void loadContext(sid, leafId, wanted, true, true).then(async (outcome) => {
+      if (historySwitchSeqRef.current !== switchSeq) return;
+      // A loaded switch ends with the render that shows its list (historyViewShown).
+      if (outcome === "loaded") return;
+      let failed = outcome === "failed";
+      // A run starting or ending mid-read superseded the sequence with the same view still selected: catch-up delivers
+      // it the way the list read would have.
+      if (outcome === "superseded" && hookAliveRef.current && sessionIdRef.current === sid && selected() && !confirmed()) {
+        await catchUp.request();
+        if (historySwitchSeqRef.current !== switchSeq) return;
+        if (confirmed()) return;
+        catchUp.select(confirmedViewRef.current);
+        failed = true;
+      }
+      historyScrollDistanceRef.current = null;
+      setHistoryViewLoad(failed ? { status: "failed", target } : null);
+    });
+  }, [catchUp, loadContext, setHistoryViewLoad, showPreCompactionHistory]);
 
   const promoteNewSession = useCallback((messageCount = 0, firstMessage?: string) => {
     firstMessage ??= translate("agentSession.noMessages");
@@ -1858,7 +1943,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const refreshAgentSnapshots = useCallback(async (sid: string) => {
     const queueRevision = ++queueSeqRef.current;
     try {
-      const res = await fetch(`/api/agent/${encodeURIComponent(sid)}`);
+      const res = await fetch(`/api/agent/${encodeURIComponent(sid)}?systemPrompt=0`);
       if (!res.ok || !hookAliveRef.current || sessionIdRef.current !== sid) return;
       const data = await res.json() as { state?: AgentStateResponse };
       applyQueueStateSnapshot(queueRevision, data.state?.queuedMessages);
@@ -2117,6 +2202,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   };
 
   useEffect(() => subscribeOutbox((event) => {
+    if ("stages" in event) return setOutboxStages(event.stages);
     if ("entries" in event) {
       // Read by a Retry before React renders: a copy waiting in IndexedDB must block another at once.
       localOutboxRef.current = event.entries;
@@ -2578,7 +2664,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     ) {
       if (runId !== undefined && promptRunIdRef.current !== runId) return;
       try {
-        const res = await fetch(`/api/agent/${encodeURIComponent(sid)}`);
+        const res = await fetch(`/api/agent/${encodeURIComponent(sid)}?systemPrompt=0`);
         if (res.ok) {
           const data = await res.json() as { running?: boolean; state?: AgentStateResponse };
           const state = data.state;
@@ -2604,8 +2690,20 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       && sessionIdRef.current === sid
     ) {
       await delay(BASH_STATE_RECONCILE_MS);
+      // A hidden tab does not poll the server: it waits for the page to be shown again, then checks at once.
+      if (document.visibilityState !== "visible") {
+        await new Promise<void>((resolve) => {
+          const onVisible = () => {
+            if (document.visibilityState !== "visible") return;
+            document.removeEventListener("visibilitychange", onVisible);
+            resolve();
+          };
+          document.addEventListener("visibilitychange", onVisible);
+        });
+        if (bashRecoveryIdRef.current !== recoveryId || sessionIdRef.current !== sid) return;
+      }
       try {
-        const res = await fetch(`/api/agent/${encodeURIComponent(sid)}`);
+        const res = await fetch(`/api/agent/${encodeURIComponent(sid)}?systemPrompt=0`);
         if (!res.ok) continue;
         const data = await res.json() as { state?: AgentStateResponse };
         if (data.state?.isBashRunning) continue;
@@ -2621,6 +2719,20 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
     }
   }, [loadSession]);
+
+  // The 2 s gauge and the 15 s reconcile read the same get_state snapshot.
+  // Unchanged small polled fields keep their state identity (scheduledPrompts
+  // is [] on every fresh reply), so a poll that sees the same answer does not
+  // re-render the chat.
+  const applyGaugeState = useCallback((state: AgentStateResponse | undefined, revision: number) => {
+    const tps = state?.tokensPerSecond;
+    setTokensPerSecond(typeof tps === "number" && Number.isFinite(tps) && tps > 0 ? tps : null);
+    if (!state) return;
+    setUsageLimit((prev) => (JSON.stringify(prev) === JSON.stringify(state.usageLimit) ? prev : state.usageLimit));
+    if (revision === scheduledRevisionRef.current) {
+      setScheduledPrompts((prev) => (JSON.stringify(prev) === JSON.stringify(state.scheduledPrompts) ? prev : state.scheduledPrompts));
+    }
+  }, []);
 
   // Reconcile client streaming state with the server. When SSE events are
   // missed (network drop, mobile tab backgrounded, half-open connection),
@@ -2640,8 +2752,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (token === null) return;
     try {
       const queueRevision = ++queueSeqRef.current;
+      const scheduledRevision = scheduledRevisionRef.current;
       const goalRead = goalView.beginRead();
-      const res = await fetch(`/api/agent/${encodeURIComponent(sid)}`);
+      const res = await fetch(`/api/agent/${encodeURIComponent(sid)}?systemPrompt=0`);
       if (!res.ok) return;
       const data = await res.json() as { running?: boolean; state?: AgentStateResponse };
       // A slow response can straddle a run boundary (previous run finished
@@ -2670,6 +2783,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // below left the ring blank for the whole generation and let it fill in
       // only when the run ended (#187).
       if (state?.contextUsage !== undefined) setContextUsage(state.contextUsage ?? null);
+      if (busy) applyGaugeState(state, scheduledRevision);
       if (busy || !agentRunningRef.current) return;
       if (state) {
         if (state.systemPrompt !== undefined) setSystemPrompt(state.systemPrompt ?? null);
@@ -2690,11 +2804,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         void reconcileAgentState(sid);
       }
     }
-  }, [applyNativeCompacting, applyQueueStateSnapshot, finishPromptWithoutStream, refreshSubagentRoster, goalView, updateGoal]);
+  }, [applyGaugeState, applyNativeCompacting, applyQueueStateSnapshot, finishPromptWithoutStream, refreshSubagentRoster, goalView, updateGoal]);
 
   // Recovery net for missed SSE events: while a prompt or compaction runs, verify
   // against the server periodically and whenever the tab returns to the
-  // foreground or the network comes back.
+  // foreground or the network comes back. The interval pauses while the tab is
+  // hidden; returning to the foreground reconciles immediately.
   useEffect(() => {
     const reconcile = () => {
       // Read the ref on every tick: for brand-new sessions the id is
@@ -2707,14 +2822,29 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         reconcileBtw(sid);
       }
     };
-    const onVisible = () => {
-      if (document.visibilityState === "visible") reconcile();
+    let interval: NodeJS.Timeout | undefined;
+    const stopInterval = () => {
+      if (interval === undefined) return;
+      clearInterval(interval);
+      interval = undefined;
     };
-    const interval = agentRunning || isCompacting ? setInterval(reconcile, AGENT_STATE_RECONCILE_MS) : undefined;
+    const startInterval = () => {
+      if (interval !== undefined || !(agentRunning || isCompacting) || document.visibilityState !== "visible") return;
+      interval = setInterval(reconcile, AGENT_STATE_RECONCILE_MS);
+    };
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") {
+        stopInterval();
+        return;
+      }
+      startInterval();
+      reconcile();
+    };
+    startInterval();
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("online", reconcile);
     return () => {
-      clearInterval(interval);
+      stopInterval();
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("online", reconcile);
     };
@@ -2757,43 +2887,52 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (!sid) return;
       let cancelled = false;
       const revision = scheduledRevisionRef.current;
-      void fetch(`/api/agent/${encodeURIComponent(sid)}`)
+      void fetch(`/api/agent/${encodeURIComponent(sid)}?systemPrompt=0`)
         .then((res) => (res.ok ? res.json() : null))
         .then((data: { state?: AgentStateResponse } | null) => {
           if (cancelled) return;
-          const tps = data?.state?.tokensPerSecond;
-          setTokensPerSecond(typeof tps === "number" && Number.isFinite(tps) && tps > 0 ? tps : null);
-          if (data?.state) {
-            setUsageLimit(data.state.usageLimit);
-            if (revision === scheduledRevisionRef.current) setScheduledPrompts(data.state.scheduledPrompts);
-          }
+          applyGaugeState(data?.state, revision);
         })
         .catch(() => {});
       return () => { cancelled = true; };
     }
     wasRunningForGaugeRef.current = true;
     let cancelled = false;
-    const id = setInterval(() => {
+    let id: NodeJS.Timeout | undefined;
+    const sample = () => {
       const sid = sessionIdRef.current;
       if (!sid) return;
       const revision = scheduledRevisionRef.current;
-      void fetch(`/api/agent/${encodeURIComponent(sid)}`)
+      void fetch(`/api/agent/${encodeURIComponent(sid)}?systemPrompt=0`)
         .then((res) => (res.ok ? res.json() : null))
         .then((data: { state?: AgentStateResponse } | null) => {
           // A sample in flight when the run ends must not overwrite the end-of-run state.
           if (cancelled) return;
-          const tps = data?.state?.tokensPerSecond;
-          // The usage-limit badge changes per provider response (lane entry, % left).
-          if (data?.state) {
-            setUsageLimit(data.state.usageLimit);
-            if (revision === scheduledRevisionRef.current) setScheduledPrompts(data.state.scheduledPrompts);
-          }
-          setTokensPerSecond(typeof tps === "number" && Number.isFinite(tps) && tps > 0 ? tps : null);
+          applyGaugeState(data?.state, revision);
         })
         .catch(() => {});
-    }, 2000);
-    return () => { cancelled = true; clearInterval(id); };
-  }, [agentRunning]);
+    };
+    const stop = () => {
+      if (id === undefined) return;
+      clearInterval(id);
+      id = undefined;
+    };
+    const start = () => {
+      if (id !== undefined) return;
+      id = setInterval(sample, 2000);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") start();
+      else stop();
+    };
+    if (document.visibilityState === "visible") start();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      cancelled = true;
+      stop();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [agentRunning, applyGaugeState]);
 
   // A different session starts from a clean slate — no stale gauge carry-over.
   useEffect(() => {
@@ -3206,7 +3345,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         const sid = sessionIdRef.current;
         if (!sid) break;
         const token = beginAuthoritativeModelSync();
-        void fetch(`/api/agent/${encodeURIComponent(sid)}`)
+        void fetch(`/api/agent/${encodeURIComponent(sid)}?systemPrompt=0`)
           .then((r) => (r.ok ? r.json() as Promise<{ state?: AgentStateResponse }> : null))
           .then((d) => {
             if (!d?.state?.model) return;
@@ -5156,7 +5295,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     const generation = () => `${promptRunIdRef.current}:${bashRecoveryIdRef.current}:${editGenRef.current}:${compactionGenRef.current}`;
     const before = generation();
     const compactionGen = compactionGenRef.current;
-    void fetch(`/api/agent/${encodeURIComponent(sid)}`)
+    void fetch(`/api/agent/${encodeURIComponent(sid)}?systemPrompt=0`)
       .then((res) => (res.ok ? res.json() as Promise<{ running?: boolean; state?: AgentStateResponse }> : null))
       .then((data) => {
         if (!data?.running || !hookAliveRef.current || sessionIdRef.current !== sid || eventSourceRef.current !== source
@@ -5214,7 +5353,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const compactionGen = compactionGenRef.current;
       const framesBefore = frames;
       let failed = false;
-      void fetch(`/api/agent/${encodeURIComponent(sid)}`)
+      void fetch(`/api/agent/${encodeURIComponent(sid)}?systemPrompt=0`)
         .then((res) => (res.ok ? res.json() as Promise<{ running?: boolean; state?: AgentStateResponse }> : null))
         .then((data) => {
           if (!data) {
@@ -5286,6 +5425,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       runErrorAssistantRef.current = null;
       independentRunErrorRef.current = null;
       catchUp.select({ leafId: null, includePreCompaction: false });
+      historySwitchSeqRef.current += 1;
+      setHistoryViewLoad(null);
       const compactionGen = compactionGenRef.current;
       mountLoadingRef.current = session.id;
       hydrationRef.current = hydrateFromCache(session.id, session.hostId);
@@ -5429,7 +5570,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   return {
     // State
-    data, loading, error, cacheState, cachedAt, activeLeafId, messages, entryIds, showPreCompactionHistory, streamState,
+    data, loading, error, cacheState, cachedAt, activeLeafId, messages, entryIds, showPreCompactionHistory, historyViewLoad, streamState,
     agentRunning, modelNames, modelList, modelsLoading, modelError, modelThinkingLevels, modelThinkingLevelMaps, newSessionModel, toolPreset, sessionToolPreset, thinkingLevel, fastModeEnabled, fastModeActive, slowModeSupported, slowModeEnabled, slowModeScope, usageLimit, scheduledPrompt, autoRetryEnabled, interruptMode, autoCompactionEnabled, steeringMode, followUpMode,
     configuredThinkingLevel: isNew && !sessionIdRef.current ? thinkingLevel : configuredThinkingLevel,
     observedThinkingLevel, thinkingLevelPending, thinkingLevelDisabled: thinkingLevelPending || branchConfirmPending || catchUp.view().leafId !== null,
@@ -5443,7 +5584,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     goalControls, activePlan,
     isNew,
     // Refs
-    sessionIdRef, scrollContainerRef, follow, liveStateKnown, runAttached,
+    sessionIdRef, scrollContainerRef, historyScrollDistanceRef, follow, liveStateKnown, runAttached,
     // Actions
     handleSend, handleAbort, handleFork, handleEdit, handleModelChange, handleFastModeChange, handleSlowModeChange, handleAutoRetryChange, handleInterruptModeChange, handleAutoCompactionChange, handleSteeringModeChange, handleFollowUpModeChange, handleCycleModel, handleCycleThinkingLevel, handleAbortRetry, handleInterruptAndReply,
     cancelScheduledPrompt, sendScheduledPromptNow,

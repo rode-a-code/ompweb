@@ -2,7 +2,7 @@ import "../tests/setup-dom.mjs";
 import assert from "node:assert/strict";
 import test, { afterEach } from "node:test";
 import React from "react";
-const { act, cleanup, render } = await import("@testing-library/react/pure.js");
+const { act, cleanup, fireEvent, render } = await import("@testing-library/react/pure.js");
 
 // The context panel's numbers: the session's whole files where the host sums them (`/api/sessions/[id]/usage`), else
 // the loaded messages' numbers, labelled as such.
@@ -44,12 +44,17 @@ test("the panel shows the session's whole-file totals, with what the subagents a
   const { asked, view } = mount(whole);
   try {
     // No number to take back until the route answered: the loaded ones are a fraction of a compacted session's.
-    assert.match(view.container.innerHTML, /Reading the whole session/);
-    assert.match(view.container.innerHTML, row("Cost", "…"));
-    assert.doesNotMatch(view.container.innerHTML, /\$0\.50<|Since the last compaction/);
+    const loadingHtml = view.container.innerHTML;
+    assert.match(loadingHtml, /Reading the whole session/);
+    assert.ok(view.container.querySelector('[data-usage-spinner="true"]'), "a spinner shows the read is working");
+    assert.ok(view.container.querySelectorAll("[data-usage-pending]").length >= 5, "each unknown value is a placeholder");
+    assert.doesNotMatch(loadingHtml, /Cost<\/span><span[^>]*><span[^>]*>…/);
+    assert.doesNotMatch(loadingHtml, /\$0\.50<|Since the last compaction/);
     await readDone();
     assert.deepEqual(asked, ["/api/sessions/s1/usage"]);
     const html = view.container.innerHTML;
+    assert.equal(view.container.querySelector('[data-usage-spinner="true"]'), null, "the spinner stops when the read is done");
+    assert.equal(view.container.querySelector("[data-usage-pending]"), null, "placeholders turn into values");
     assert.match(html, /Whole session/);
     assert.match(html, row("Input", "9,000"));
     assert.match(html, row("Total", "150"));
@@ -96,6 +101,66 @@ test("a session without a file asks for nothing, and a read that stopped at its 
     assert.match(view.container.innerHTML, /More is still being read/);
   } finally {
     view.unmount();
+  }
+});
+
+test("a failed read says so with a Retry button instead of dots forever", async () => {
+  const originalFetch = globalThis.fetch;
+  let fail = true;
+  const asked = [];
+  globalThis.fetch = async (url) => {
+    asked.push(String(url));
+    if (fail) throw new Error("offline");
+    return Response.json(whole);
+  };
+  const view = render(panel());
+  try {
+    await readDone();
+    assert.match(view.container.innerHTML, /Could not read the whole session/);
+    assert.equal(view.container.querySelector('[data-usage-spinner="true"]'), null);
+    assert.equal(view.container.querySelector("[data-usage-pending]"), null);
+    assert.match(view.container.innerHTML, row("Cost", "$0.50"), "the loaded numbers stand in while retrying");
+    fail = false;
+    const retry = view.getByRole("button", { name: "Retry" });
+    await act(async () => { fireEvent.click(retry); });
+    await readDone();
+    assert.deepEqual(asked, ["/api/sessions/s1/usage", "/api/sessions/s1/usage"]);
+    assert.match(view.container.innerHTML, row("Cost", "$12.50"));
+    assert.equal(view.queryByRole("button", { name: "Retry" }), null);
+  } finally {
+    view.unmount();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("a failed refresh keeps the whole-session totals and offers Retry", async () => {
+  const originalFetch = globalThis.fetch;
+  let fail = false;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    if (fail) throw new Error("offline");
+    return Response.json(whole);
+  };
+  const view = render(panel());
+  try {
+    await readDone();
+    assert.match(view.container.innerHTML, row("Cost", "$12.50"));
+    fail = true;
+    view.rerender(panel({ ...loaded, assistantMessages: 6 }));
+    await readDone();
+    assert.match(view.container.innerHTML, /Could not read the whole session/);
+    assert.match(view.container.innerHTML, row("Cost", "$12.50"), "the good totals survive the failed refresh");
+    assert.doesNotMatch(view.container.innerHTML, /\$0\.50</);
+    fail = false;
+    await act(async () => { fireEvent.click(view.getByRole("button", { name: "Retry" })); });
+    await readDone();
+    assert.equal(calls, 3);
+    assert.match(view.container.innerHTML, row("Cost", "$12.50"));
+    assert.equal(view.queryByRole("button", { name: "Retry" }), null);
+  } finally {
+    view.unmount();
+    globalThis.fetch = originalFetch;
   }
 });
 

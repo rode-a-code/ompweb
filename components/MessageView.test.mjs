@@ -16,7 +16,8 @@ test("held messages name every delivery leg and only offer Delete before dispatc
   for (const [state, label, actions, spinner] of [
     ["sending", "Sending…", false, true],
     ["waiting_host", "Waiting for Build box", true, false],
-    ["delivering", "Delivering…", false, true],
+    ["held", "Server has it. Waiting to send", true, false],
+    ["delivering", "Waiting for the agent", false, false],
     ["failed", "Not sent", true, false],
   ]) {
     const html = renderToStaticMarkup(React.createElement(HeldMessageView, { held: { ...base, state }, hostLabel: "Build box", onDelete() {} }));
@@ -92,6 +93,99 @@ test("a queued message on its way stays hidden for a second; known-unqueued ones
   act(() => view.rerender(React.createElement(HeldMessageView, { ...props, held: { ...props.held, state: "held" } })));
   assert.equal(count(), 1, "a shown bubble stays shown");
   view.unmount();
+});
+
+test("a held message shows the worker's stage: connecting, a failed try with a countdown and Try now, then sending", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  const start = Date.now();
+  const base = { id: "held", mode: "prompt", message: "Stage me.", createdAt: start, local: true, state: "sending" };
+  let retried = 0;
+  const view = render(React.createElement(HeldMessageView, { held: { ...base, stage: { phase: "connecting", since: start, tries: 0 } }, onRetryNow: () => { retried += 1; } }));
+  const line = () => view.container.textContent;
+  assert.match(line(), /Connecting to the server…/);
+  // Without a connection Try now tries at once; a connection that comes by itself takes it from here.
+  act(() => fireEvent.click(view.getByRole("button", { name: "Try now" })));
+  assert.equal(retried, 1);
+  // After the first failed try: the reason, a countdown and Try now.
+  act(() => view.rerender(React.createElement(HeldMessageView, { held: { ...base, stage: { phase: "waiting", since: start + 1000, tries: 1, reason: "offline", retryAt: start + 8000 } }, onRetryNow: () => { retried += 1; } })));
+  assert.match(line(), /No connection\. Trying again in 8 s \(try 2\)/);
+  assert.equal(view.getByRole("status").textContent, "No connection. Trying again", "the announcement holds still");
+  act(() => t.mock.timers.tick(1000));
+  assert.match(line(), /No connection\. Trying again in 7 s \(try 2\)/);
+  assert.equal(view.getByRole("status").textContent, "No connection. Trying again", "the countdown is not re-announced");
+  act(() => fireEvent.click(view.getByRole("button", { name: "Try now" })));
+  assert.equal(retried, 2);
+  // Try now sent the worker to try again: no connection yet, it is connecting once more, still with Try now.
+  act(() => view.rerender(React.createElement(HeldMessageView, { held: { ...base, stage: { phase: "connecting", since: start + 2000, tries: 1, reason: "offline" } }, onRetryNow: () => { retried += 1; } })));
+  assert.match(line(), /Connecting to the server \(try 2\)…/);
+  act(() => fireEvent.click(view.getByRole("button", { name: "Try now" })));
+  assert.equal(retried, 3);
+  // The request is out, then the server has it, then the agent gets it: no Try now while it is on its way.
+  act(() => view.rerender(React.createElement(HeldMessageView, { held: { ...base, stage: { phase: "sending", since: start + 3000, tries: 1, reason: "offline" } }, onRetryNow: () => { retried += 1; } })));
+  assert.match(line(), /Sending…/);
+  assert.equal(view.queryByRole("button", { name: "Try now" }), null);
+  act(() => view.rerender(React.createElement(HeldMessageView, { held: { ...base, state: "held" }, onRetryNow: () => { retried += 1; } })));
+  assert.match(line(), /Server has it\. Waiting to send/);
+  assert.equal(view.queryByRole("button", { name: "Try now" }), null);
+  act(() => view.rerender(React.createElement(HeldMessageView, { held: { ...base, state: "delivering" } })));
+  assert.match(line(), /Waiting for the agent/);
+  view.unmount();
+});
+
+test("a held message names the reason of a refused or failed try and never hides a may-have-been-sent warning", () => {
+  const now = Date.now();
+  const base = { id: "held", mode: "prompt", message: "Try me.", createdAt: now, local: true, state: "sending" };
+  const label = (held) => renderToStaticMarkup(React.createElement(HeldMessageView, { held }));
+  assert.match(label({ ...base, stage: { phase: "waiting", since: now, tries: 1, reason: "signedOut", retryAt: now + 500 } }), /Sign in again\. Trying again in 1 s/);
+  assert.match(label({ ...base, stage: { phase: "waiting", since: now, tries: 1, reason: "busy", retryAt: now + 8000 } }), /The server is busy\. Trying again in 8 s/);
+  assert.match(label({ ...base, stage: { phase: "waiting", since: now, tries: 1, reason: "timeout", retryAt: now + 8000 } }), /No answer from the server\. Trying again in 8 s/);
+  const failed = label({ ...base, state: "failed", error: "Too large", stage: { phase: "failed", since: now, tries: 2, reason: "busy" } });
+  assert.match(failed, /Not sent: Too large · 2 earlier tries failed: The server is busy/);
+  assert.match(label({ ...base, state: "failed", error: "Too large", stage: { phase: "failed", since: now, tries: 1, reason: "signedOut" } }), /1 earlier try failed: Sign in again/);
+  const uncertain = label({ ...base, state: "failed", mayHaveBeenSent: true, stage: { phase: "failed", since: now, tries: 1, reason: "timeout" } });
+  assert.match(uncertain, /Not sent: it may have been sent; check the transcript/);
+  assert.match(uncertain, /No answer from the server/);
+});
+
+test("pictures in a held message show how many and their size, with progress only when the wire acks it", () => {
+  const now = Date.now();
+  const images = Array.from({ length: 2 }, () => ({ mimeType: "image/png", data: "A".repeat(4 * 300_000) }));
+  const base = { id: "held", mode: "prompt", message: "Look.", images, createdAt: now, local: true, state: "sending" };
+  const label = (held) => renderToStaticMarkup(React.createElement(HeldMessageView, { held }));
+  assert.match(label(base), /Uploading 2 images, 1\.8 MB/);
+  const partial = label({ ...base, stage: { phase: "sending", since: now, tries: 0, acked: 900_000, bytes: 2_700_000 } });
+  assert.ok(partial.includes("Uploading 2 images, 600 KB of 1.8 MB"));
+  assert.match(partial, /role="status"[^>]*>Uploading 2 images, 1\.8 MB</, "progress is not announced with every ack");
+  assert.match(label({ ...base, stage: { phase: "sending", since: now, tries: 0, acked: 2_700_000, bytes: 2_700_000 } }), /Uploading 2 images, 1\.8 MB of 1\.8 MB/);
+  const single = { ...base, images: [images[0]] };
+  assert.match(label(single), /Uploading 1 image, 900 KB/);
+  const queued = label({ ...base, stage: { phase: "queued", since: now, tries: 0 } });
+  assert.match(queued, /Waiting for an earlier message/);
+});
+
+test("a stage shows how long it has lasted after 5 s, and an entry without a stage shows Sending…", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  const start = Date.now();
+  const held = { id: "held", mode: "prompt", message: "Slow.", createdAt: start, local: true, state: "sending", stage: { phase: "sending", since: start, tries: 0 } };
+  const view = render(React.createElement(HeldMessageView, { held }));
+  const line = () => view.container.textContent;
+  assert.equal(line().includes(" · "), false, "nothing while it is quick");
+  act(() => t.mock.timers.tick(4999));
+  assert.equal(line().includes(" · "), false);
+  act(() => t.mock.timers.tick(1));
+  assert.match(line(), /Sending… · 5 s/);
+  act(() => t.mock.timers.tick(1000));
+  assert.match(line(), /Sending… · 6 s/);
+  assert.equal(view.getByRole("status").textContent, "Sending…", "the clock is not announced");
+  view.unmount();
+  // A server state carries no start time: the view clocks it from when it first showed it.
+  const serving = render(React.createElement(HeldMessageView, { held: { ...held, local: false, state: "delivering" } }));
+  assert.match(serving.container.textContent, /Waiting for the agent/);
+  act(() => t.mock.timers.tick(5000));
+  assert.match(serving.container.textContent, /Waiting for the agent · 5 s/);
+  serving.unmount();
+  // An old worker tells no stage: the same line as before.
+  assert.ok(renderToStaticMarkup(React.createElement(HeldMessageView, { held: { ...held, stage: undefined } })).includes("Sending…"));
 });
 
 test("sent messages without timestamps or branch metadata still offer copy", () => {
@@ -1721,4 +1815,51 @@ test("user-bubble overflow toggle appears when a late-loading image pushes past 
   grown = true;
   fireEvent.load(img);
   assert.ok(view.getByRole("button", { name: "Show full input" }), "image load must re-measure overflow and reveal the toggle");
+});
+
+test("user photos with a media URL render a lazy thumbnail and open the original in the viewer", () => {
+  const view = render(React.createElement(MessageView, {
+    message: { role: "user", content: [{ type: "image", mimeType: "image/png", url: "/api/media/photo" }] },
+  }));
+  const button = view.getByRole("button", { name: "Open image preview" });
+  const img = button.querySelector("img");
+  assert.equal(img.getAttribute("src"), "/api/media/photo?thumb=1");
+  assert.equal(img.getAttribute("loading"), "lazy");
+  assert.equal(img.getAttribute("decoding"), "async");
+  assert.equal(button.getAttribute("data-lightbox-src"), "/api/media/photo");
+  // Holding today's tallest photo height keeps the chat from jumping while the thumbnail loads.
+  assert.equal(button.parentElement.style.height, "240px");
+  assert.equal(button.parentElement.style.minWidth, "96px");
+  fireEvent.load(img);
+  assert.equal(button.parentElement.style.height, "", "the slot releases its height once the photo loads");
+  assert.equal(button.parentElement.style.minWidth, "");
+});
+
+test("inline user photos from a pending message or older daemon still render", () => {
+  const view = render(React.createElement(MessageView, {
+    message: {
+      role: "user",
+      content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "QUJD" } }],
+    },
+  }));
+  const img = view.container.querySelector("img");
+  assert.equal(img.getAttribute("src"), "data:image/png;base64,QUJD");
+  assert.equal(img.closest("button").getAttribute("data-lightbox-src"), "data:image/png;base64,QUJD");
+});
+
+test("origin user photos with a media URL use the thumbnail and open the original", () => {
+  const view = render(React.createElement(MessageView, {
+    message: {
+      role: "user",
+      content: [{ type: "text", text: `${sessionHeader}\n\nSee the screenshot.` }, { type: "image", mimeType: "image/png", url: "/api/media/origin" }],
+      origin: sessionOrigin,
+    },
+  }));
+  const img = view.container.querySelector("img");
+  assert.equal(img.getAttribute("src"), "/api/media/origin?thumb=1");
+  assert.equal(img.getAttribute("loading"), "lazy");
+  assert.equal(img.closest("button").getAttribute("data-lightbox-src"), "/api/media/origin");
+  assert.equal(img.closest("button").parentElement.style.height, "240px");
+  fireEvent.load(img);
+  assert.equal(img.closest("button").parentElement.style.height, "");
 });

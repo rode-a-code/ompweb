@@ -17,6 +17,11 @@ export function registerAbortHandler(handler: (() => void) | null): void {
   globalAbortHandler = handler;
 }
 
+/** Window events fired by global shortcuts for components that own the UI. */
+export const OPEN_MODEL_PICKER_EVENT = "omp:open-model-picker";
+export const FOCUS_COMPOSER_EVENT = "omp:focus-composer";
+export const CYCLE_SESSION_TAB_EVENT = "omp:cycle-session-tab";
+
 // ---------------------------------------------------------------------------
 // Hook: global keyboard shortcuts
 // ---------------------------------------------------------------------------
@@ -44,6 +49,9 @@ interface UseGlobalKeyboardShortcutsOptions {
  * Shortcuts handled here:
  *   Esc          – stop the running agent (via module-level abort handler)
  *   Ctrl+Alt+N   – create a new session in the active project directory
+ *   Alt+M        – open the model picker (by code: Option+M types a character on macOS)
+ *   Alt+I        – focus the message box (by code)
+ *   Alt+Shift+[ / ] – previous / next open session tab
  *   Ctrl/Cmd+A   – select the active message, transcript, or file contents
  *   ⌘[/⌘] (Alt+←/→ on Windows/Linux, plus the mouse back/forward buttons)
  *                – in-app navigate back/forward (see lib/navigation-history.ts)
@@ -213,6 +221,34 @@ export function useGlobalKeyboardShortcuts(
   useEffect(() => {
     const handler = (e: KeyboardEvent): void => {
       if (e.target instanceof Element && e.target.closest(".themed-select-trigger, .themed-select-list")) return;
+      const inDialog = e.target instanceof Element && !!e.target.closest("dialog, [role='dialog']");
+      const settingsOpen = !!document.querySelector(".settings-view");
+      if (!inDialog && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229) {
+        // ---- Alt+M / Alt+I: open the model picker / focus the message box ----
+        // By physical code: Option+M and Option+I type characters on macOS.
+        // Settings covers the composer, so both shortcuts wait until it closes.
+        if (!settingsOpen && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+          if (e.code === "KeyM") {
+            e.preventDefault();
+            window.dispatchEvent(new Event(OPEN_MODEL_PICKER_EVENT));
+            return;
+          }
+          if (e.code === "KeyI") {
+            e.preventDefault();
+            window.dispatchEvent(new Event(FOCUS_COMPOSER_EVENT));
+            return;
+          }
+        }
+        // ---- Alt+Shift+[ / ]: previous / next open session tab ----
+        if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey) {
+          const direction = e.code === "BracketRight" ? 1 : e.code === "BracketLeft" ? -1 : 0;
+          if (direction !== 0) {
+            e.preventDefault();
+            window.dispatchEvent(new CustomEvent(CYCLE_SESSION_TAB_EVENT, { detail: { direction } }));
+            return;
+          }
+        }
+      }
       // ---- Esc: stop agent ----
       if (e.key === "Escape") {
         if (!globalAbortHandler) return;
@@ -231,7 +267,6 @@ export function useGlobalKeyboardShortcuts(
         // Not while a modal is open: the palette/config dialogs own the
         // keyboard then, and navigating the chat behind them hides the
         // effect of the keystroke.
-        const inDialog = e.target instanceof Element && !!e.target.closest("[role='dialog']");
         const direction = inDialog ? 0 : navigateShortcutDirection(e, isMacPlatform());
         if (direction !== 0) {
           // Always swallowed, including an empty stack: the browser's own

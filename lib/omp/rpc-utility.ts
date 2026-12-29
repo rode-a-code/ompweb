@@ -43,6 +43,11 @@ export interface OmpModel {
   contextWindow?: number | null;
   maxTokens?: number | null;
   cost?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number };
+  /** Vendor lineage, product family and `major.minor.patch` revision, resolved by omp's compat engine. */
+  identity?: { class: string; family?: string; revision?: string; logicalId?: string };
+  /** Catalog intelligence score (one per model) and estimated output speed. */
+  int?: number | null;
+  tps?: number | null;
 }
 
 /** Entry of the get_login_providers response (modes/rpc/rpc-types.ts). */

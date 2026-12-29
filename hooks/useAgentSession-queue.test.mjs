@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { EMPTY_SERVER_OUTBOX, applyOutboxSnapshot, markOutboxUncertain, mergeHeldMessages, rememberLocalOutbox, rememberOutboxEntries } from "./useAgentSession-queue.ts";
+import { EMPTY_SERVER_OUTBOX, applyOutboxSnapshot, markOutboxUncertain, mergeHeldMessages, queuedHeldMessages, rememberLocalOutbox, rememberOutboxEntries } from "./useAgentSession-queue.ts";
 import { readQueueSnapshot } from "../lib/client-message-ids";
 
 const local = (id, createdAt, enqueueOrder) => ({ id, sessionId: "s", scope: "scope", mode: "followUp", message: id, state: "sending", createdAt, enqueueOrder });
@@ -82,6 +82,27 @@ test("a worker replay of a browser copy never moves a server-remembered row back
   assert.deepEqual(order(mergeHeldMessages("moved", [], [], outbox)), ["row:server"], "the moved session still shows its bridge");
   // A browser-only row has nothing to protect: its replay still remembers the browser's payload.
   assert.equal(rememberOutboxEntries(EMPTY_SERVER_OUTBOX, [local("only-here", 100, 1)], true).known.get("only-here")?.sessionId, "s");
+});
+
+test("a queued prompt shows the live status of its unconfirmed outbox record, never a confirmed or unrelated one", () => {
+  const held = [
+    { id: "steer-1", mode: "steer", message: "please steer", local: true, state: "sending" },
+    { id: "follow-1", mode: "followUp", message: "later", local: true, state: "failed" },
+    { id: "prompt-1", mode: "prompt", message: "", images: [{ type: "image", data: "AAAA", mimeType: "image/png" }], local: true, state: "sending" },
+    { id: "confirmed", mode: "steer", message: "already confirmed", local: false, state: "held" },
+  ];
+  // No native client message ids (an older omp): matched by mode and text, each record once.
+  const matched = queuedHeldMessages({ steering: ["please steer", "already confirmed", "steer of another device"], followUp: ["later"] }, held);
+  assert.deepEqual(matched.steering.map((entry) => entry?.id ?? null), ["steer-1", null, null]);
+  assert.deepEqual(matched.followUp.map((entry) => entry?.id ?? null), ["follow-1"]);
+  // A slot reporting the outbox's own native id proves the server stored and dispatched it: confirmed.
+  assert.deepEqual(queuedHeldMessages({ steering: ["please steer"], followUp: [], clientMessageIds: { steering: ["steer-1"], followUp: [] } }, held).steering, [null]);
+  // A steer record never matches a follow-up slot; omp labels an image-only message "[Image]".
+  assert.equal(queuedHeldMessages({ steering: [], followUp: ["please steer"] }, held).followUp[0], null);
+  assert.equal(queuedHeldMessages({ steering: [], followUp: ["[Image]"] }, held).followUp[0]?.id, "prompt-1");
+  // Twice the same text: only as many slots match as there are records.
+  const twice = queuedHeldMessages({ steering: ["please steer", "please steer"], followUp: [] }, held);
+  assert.deepEqual(twice.steering.map((entry) => entry?.id ?? null), ["steer-1", null]);
 });
 
 test("only this chat's entries from the worker's all-session list are remembered", () => {

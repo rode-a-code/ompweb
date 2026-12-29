@@ -120,3 +120,19 @@ for (const [label, body] of [
     assert.equal(toggle.getAttribute("aria-checked"), "true");
   });
 }
+
+test("Keyboard shortcuts use + on Windows, list next before previous, and sit above the timing table", async (t) => {
+  fakeSettings(t, () => Response.json({}));
+  const { container } = render(createElement(SettingsConfig, { ...settingsProps, activeTab: "general" }));
+  await settle();
+  const section = container.querySelector('[data-search-id="keyboard-shortcuts"]');
+  assert.ok(section);
+  const text = section.textContent;
+  for (const key of ["Ctrl+K", "Ctrl+Alt+N", "Alt+M", "Alt+I", "Alt+Shift+]", "Alt+Shift+[", "Ctrl+Alt+M", "Ctrl+Alt+T", "Shift+Tab"]) {
+    assert.ok(text.includes(key), key);
+  }
+  assert.ok(text.indexOf("Alt+Shift+]") < text.indexOf("Alt+Shift+["), "next tab before previous tab");
+  const timings = container.querySelector('[data-search-id="load-timings"]');
+  assert.ok(timings);
+  assert.ok(section.compareDocumentPosition(timings) & Node.DOCUMENT_POSITION_FOLLOWING, "shortcuts precede load timings");
+});

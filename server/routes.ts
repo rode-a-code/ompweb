@@ -47,6 +47,7 @@ import * as modelsConfigCatalog from "@/app/api/models-config/catalog/route";
 import * as modelsConfig from "@/app/api/models-config/route";
 import * as modelsConfigTest from "@/app/api/models-config/test/route";
 import * as models from "@/app/api/models/route";
+import * as modelsIntelligenceKey from "@/app/api/models/intelligence-key/route";
 import * as notificationsAnswer from "@/app/api/notifications/answer/route";
 import * as notificationsDevices from "@/app/api/notifications/devices/route";
 import * as notificationsHistory from "@/app/api/notifications/history/route";
@@ -61,6 +62,7 @@ import * as projects from "@/app/api/projects/route";
 import * as providerUsage from "@/app/api/provider-usage/route";
 import * as providerUsageReset from "@/app/api/provider-usage/reset/route";
 import * as providersEnable from "@/app/api/providers/enable/route";
+import * as sessionCategories from "@/app/api/session-categories/route";
 import * as sessionsIdArchive from "@/app/api/sessions/[id]/archive/route";
 import * as sessionsIdAutoName from "@/app/api/sessions/[id]/auto-name/route";
 import * as sessionsIdContext from "@/app/api/sessions/[id]/context/route";
@@ -165,6 +167,7 @@ export const ROUTE_MODULES: Record<string, RouteModule> = {
   "models-config": modelsConfig,
   "models-config/test": modelsConfigTest,
   "models": models,
+  "models/intelligence-key": modelsIntelligenceKey,
   "notifications/answer": notificationsAnswer,
   "notifications/devices": notificationsDevices,
   "notifications/history": notificationsHistory,
@@ -179,6 +182,7 @@ export const ROUTE_MODULES: Record<string, RouteModule> = {
   "provider-usage": providerUsage,
   "provider-usage/reset": providerUsageReset,
   "providers/enable": providersEnable,
+  "session-categories": sessionCategories,
   "sessions/[id]/archive": sessionsIdArchive,
   "sessions/[id]/auto-name": sessionsIdAutoName,
   "sessions/[id]/context": sessionsIdContext,

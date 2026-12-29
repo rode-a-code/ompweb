@@ -150,7 +150,7 @@ test("running state stays empty until the server answers and the cache never hol
   assert.equal(readSessionList().runningSessions[0].awaitingInput, true);
 
   const stored = idb.entries.get("list");
-  assert.deepEqual(Object.keys(stored).sort(), ["id", "pinnedSessionIds", "savedAt", "sessions"], "only rows and pins are written");
+  assert.deepEqual(Object.keys(stored).sort(), ["categories", "id", "pinnedSessionIds", "savedAt", "sessions"], "only rows, pins and categories are written");
 });
 
 test("the first request carries no validator even with a cached list, later ones carry the live one", async () => {

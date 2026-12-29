@@ -88,9 +88,12 @@ export function withLiveMessages(
   return { messages: merged, entryIds: ids };
 }
 
-/** When the first prompt on its way to omp was sent, or null: the chat shows a run from Send, ahead of `agent_start`. */
-export function sendingSince(held: readonly { mode: string; state: string; createdAt: number }[]): number | null {
-  const prompt = held.find((message) => message.mode === "prompt" && message.state !== "failed" && message.state !== "waiting_host");
+/** When the first prompt on its way to omp was sent, or null: the chat shows a run from Send, ahead of `agent_start`.
+ * A browser entry still waiting for its first leg (no connection, a retry, behind an earlier message) is not a run:
+ * its own bubble says what it waits for, not "waiting for model". */
+export function sendingSince(held: readonly { mode: string; state: string; createdAt: number; stage?: { phase: string } }[]): number | null {
+  const prompt = held.find((message) => message.mode === "prompt" && message.state !== "failed" && message.state !== "waiting_host"
+    && message.stage?.phase !== "queued" && message.stage?.phase !== "connecting" && message.stage?.phase !== "waiting");
   return prompt ? prompt.createdAt : null;
 }
 

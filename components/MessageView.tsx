@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useState, useId, useRef, useEffect, useLayoutEffect, useMemo, useCallback, useContext, type ComponentProps } from "react";
-import { Copy, Check, GitFork, CornerUpLeft, ChevronRight, ChevronDown, Brain, EyeOff, CircleAlert, CircleSlash, Clock, LoaderCircle, FileText, Search, FileEdit, Terminal, CheckSquare, Bot, Code2, Globe, MessagesSquare, Wrench, Volume2, Square, Trash2, Paperclip, RotateCcw } from "lucide-react";
+import { Copy, Check, GitFork, CornerUpLeft, ChevronRight, ChevronDown, Brain, EyeOff, CircleAlert, CircleSlash, Clock, LoaderCircle, FileText, Search, FileEdit, Terminal, CheckSquare, Bot, Code2, Globe, MessagesSquare, Wrench, Volume2, Square, Trash2, Paperclip, RotateCcw, ImageUp, ListOrdered, WifiOff, Lock, Hourglass, TimerOff, TriangleAlert, CircleQuestionMark, RefreshCw } from "lucide-react";
 import { MarkdownBody } from "./MarkdownBody";
 import { WorkspaceFileContext } from "@/lib/workspace-file-context";
 import { AgentLinkContext, agentLinkIds } from "../lib/agent-links";
@@ -55,6 +55,7 @@ import type {
   ThinkingContent,
 } from "@/lib/types";
 import type { HeldMessage } from "@/hooks/useAgentSession-queue";
+import type { OutboxTryReason } from "@/lib/event-stream";
 
 function ToolCategoryIcon({
   category,
@@ -344,6 +345,7 @@ export const MessageView = memo(function MessageView({ message, isStreaming, too
 // lib/types.ts ImageContent uses the Anthropic-style {source:{type,data,media_type,url}}
 // shape; pi-ai on-disk format uses flat {data, mimeType} — handle both.
 function imageBlockSrc(img: ImageContent): string {
+  if (img.url) return img.url;
   const flat = img as unknown as { data?: string; mimeType?: string };
   return img.source
     ? img.source.type === "base64"
@@ -352,6 +354,33 @@ function imageBlockSrc(img: ImageContent): string {
     : flat.data
       ? `data:${flat.mimeType};base64,${flat.data}`
       : "";
+}
+
+/** Today's tall user-photo cap; holding it while the lazy thumbnail loads keeps the chat from jumping. */
+const MESSAGE_IMAGE_MAX_HEIGHT = 240;
+
+/** One image block in a message: lazy 480px thumbnail in the transcript, original only in the viewer. */
+function MessageImageBlock({ img, onLoad, border }: { img: ImageContent; onLoad?: () => void; border: string }) {
+  const [loaded, setLoaded] = useState(false);
+  const mediaUrl = img.url || undefined;
+  const src = mediaUrl ? `${mediaUrl}?thumb=1` : imageBlockSrc(img);
+  if (!src) return null;
+  return (
+    <div style={{ height: loaded ? undefined : MESSAGE_IMAGE_MAX_HEIGHT, minWidth: loaded ? undefined : 96, display: "flex", alignItems: "center", justifyContent: "center" }}>
+      <ClickableImage
+        src={src}
+        fullSrc={mediaUrl}
+        alt=""
+        onLoad={() => {
+          setLoaded(true);
+          onLoad?.();
+        }}
+        loading="lazy"
+        decoding="async"
+        style={{ maxWidth: 240, maxHeight: MESSAGE_IMAGE_MAX_HEIGHT, borderRadius: 6, objectFit: "contain", display: "block", border }}
+      />
+    </div>
+  );
 }
 
 /**
@@ -519,20 +548,14 @@ function UserMessageView({ message, cwd, onOpenFile, sessionId, entryId, onFork,
         >
           {imageBlocks.length > 0 && (
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: content ? 8 : 0 }}>
-              {imageBlocks.map((img, i) => {
-                // lib/types.ts ImageContent uses {source:{type,data,media_type,url}}
-                // pi-ai on-disk format uses flat {data, mimeType} — handle both
-                const src = imageBlockSrc(img);
-                return (
-                  <ClickableImage
-                    key={i}
-                    src={src}
-                    alt=""
-                    onLoad={updateOverflow}
-                    style={{ maxWidth: 240, maxHeight: 240, borderRadius: 6, objectFit: "contain", display: "block", border: "1px solid color-mix(in srgb, var(--accent) 18%, transparent)" }}
-                  />
-                );
-              })}
+              {imageBlocks.map((img, i) => (
+                <MessageImageBlock
+                  key={i}
+                  img={img}
+                  onLoad={updateOverflow}
+                  border="1px solid color-mix(in srgb, var(--accent) 18%, transparent)"
+                />
+              ))}
             </div>
           )}
           {content && <div data-message-text data-entry-id={entryId}><SafeMarkdownBody className="markdown-user-message" cwd={cwd} onOpenFile={onOpenFile} sourceSessionId={sessionId}>{content}</SafeMarkdownBody></div>}
@@ -617,23 +640,225 @@ function UserMessageView({ message, cwd, onOpenFile, sessionId, entryId, onFork,
 const heldActionStyle = {
   display: "flex", alignItems: "center", gap: 4, padding: "3px 8px", height: 24, minHeight: 24,
   background: "none", border: "none", borderRadius: 5, color: "var(--text-dim)", cursor: "pointer",
-  fontSize: 11, whiteSpace: "nowrap",
+  fontSize: 12, whiteSpace: "nowrap",
 } as const;
 
 /** How long a queued (follow-up or steer) held message stays hidden: omp's queue chip usually replaces it sooner. */
 const QUEUED_HELD_REVEAL_MS = 1000;
 
+/** A stage shows how long it has lasted from this long on. */
+const HELD_STAGE_CLOCK_MS = 5000;
+
+type HeldTone = "muted" | "warning" | "error";
+type HeldTranslate = (key: string, vars?: Record<string, string | number>) => string;
+type HeldTranslatePlural = (key: string, count: number, vars?: Record<string, string | number>) => string;
+
+interface HeldStatusLine {
+  text: string;
+  /** What a screen reader hears: the same, without the changing countdown or elapsed time. */
+  announced: string;
+  tone: HeldTone;
+  icon: typeof Clock;
+  spin: boolean;
+  /** When this phase began (epoch ms), for the elapsed time after 5 s; null while a countdown is shown instead. */
+  since: number | null;
+  /** When the next try goes (epoch ms), while it waits to try again. */
+  retryAt: number | null;
+  /** Try now wakes the worker to try at once: while it waits to try again, or has no connection at all. */
+  retry: boolean;
+}
+
+const HELD_REASON_ICONS: Record<OutboxTryReason, typeof Clock> = {
+  offline: WifiOff, signedOut: Lock, busy: Hourglass, timeout: TimerOff, unconfirmed: CircleQuestionMark, storage: TriangleAlert,
+};
+
+/** The decoded size of the pictures the message carries (base64 text), for showing how much is on its way. */
+function heldImageBytes(images: HeldMessage["images"]): number {
+  let bytes = 0;
+  for (const { data } of images ?? []) {
+    bytes += Math.floor(data.length * 3 / 4) - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
+  }
+  return bytes;
+}
+
+function heldSize(bytes: number): string {
+  return bytes >= 1_000_000 ? `${(bytes / 1_000_000).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1_000))} KB`;
+}
+
+/** How long a stage has lasted, once it has lasted a while. */
+function heldElapsed(ms: number, t: HeldTranslate): string | null {
+  if (ms < HELD_STAGE_CLOCK_MS) return null;
+  const seconds = Math.floor(ms / 1000);
+  return seconds < 60
+    ? t("heldMessage.elapsedSeconds", { seconds })
+    : t("heldMessage.elapsedMinutes", { minutes: Math.floor(seconds / 60), seconds: seconds % 60 });
+}
+
+/** What a held message is doing right now, from the server's state or the worker's stage of this browser's entry. */
+function heldStatus(held: HeldMessage, now: number, t: HeldTranslate, tn: HeldTranslatePlural, hostLabel?: string): HeldStatusLine {
+  const stage = held.local ? held.stage : undefined;
+  const muted: HeldTone = "muted";
+  if (held.state === "failed") {
+    const text = held.mayHaveBeenSent ? t("heldMessage.mayHaveBeenSent") : held.error ? t("heldMessage.notSentReason", { reason: held.error }) : t("heldMessage.notSent");
+    const reason = stage?.reason ? t(`heldMessage.reason.${stage.reason}`) : "";
+    const earlier = stage && stage.tries > 0 && reason ? tn("heldMessage.earlierTry", stage.tries, { reason }) : null;
+    const line = earlier ? `${text} · ${earlier}` : text;
+    return { text: line, announced: line, tone: "error", icon: CircleAlert, spin: false, since: null, retryAt: null, retry: false };
+  }
+  if (held.state === "waiting_host") {
+    const text = t("heldMessage.waitingForHost", { host: hostLabel || t("heldMessage.theHost") });
+    return { text, announced: text, tone: muted, icon: Clock, spin: false, since: null, retryAt: null, retry: false };
+  }
+  if (held.state === "held") {
+    // Stored by the server, not yet taken by omp: a steer behind an open ask and a busy session wait here too.
+    const text = t("heldMessage.serverHasIt");
+    return { text, announced: text, tone: muted, icon: Clock, spin: false, since: null, retryAt: null, retry: false };
+  }
+  if (held.state === "delivering") {
+    const text = t("heldMessage.waitingAgent");
+    return { text, announced: text, tone: muted, icon: Clock, spin: false, since: null, retryAt: null, retry: false };
+  }
+  // Sending: the first leg in this browser.
+  if (stage?.phase === "waiting" && stage.retryAt !== undefined) {
+    const reason = t(`heldMessage.reason.${stage.reason ?? "offline"}`);
+    const seconds = Math.max(1, Math.ceil((stage.retryAt - now) / 1000));
+    return {
+      text: t("heldMessage.tryingAgain", { reason, seconds, n: stage.tries + 1 }),
+      announced: t("heldMessage.tryingAgainAnnounce", { reason }),
+      tone: "warning", icon: HELD_REASON_ICONS[stage.reason ?? "offline"], spin: false, since: null, retryAt: stage.retryAt, retry: true,
+    };
+  }
+  if (stage?.phase === "queued") {
+    const text = t("heldMessage.queued");
+    return { text, announced: text, tone: muted, icon: ListOrdered, spin: false, since: stage.since, retryAt: null, retry: false };
+  }
+  if (stage?.phase === "connecting") {
+    const text = stage.tries > 0 ? t("heldMessage.connectingTry", { n: stage.tries + 1 }) : t("heldMessage.connecting");
+    return {
+      text, announced: text, tone: stage.tries > 0 ? "warning" : muted,
+      icon: stage.tries > 0 && stage.reason ? HELD_REASON_ICONS[stage.reason] : LoaderCircle, spin: stage.tries === 0,
+      since: stage.since, retryAt: null, retry: true,
+    };
+  }
+  // Sending, or an old worker that tells no stage: "Sending…" as before, with picture sizes when the message has them.
+  const since = stage?.since ?? held.createdAt;
+  const images = held.images?.length ?? 0;
+  if (images === 0) {
+    const text = t("heldMessage.sending");
+    return { text, announced: text, tone: muted, icon: LoaderCircle, spin: true, since, retryAt: null, retry: false };
+  }
+  const total = heldImageBytes(held.images);
+  const size = heldSize(total);
+  const uploading = tn("heldMessage.uploading", images, { size });
+  const done = stage?.acked !== undefined && stage.bytes ? (stage.acked >= stage.bytes ? size : heldSize(total * stage.acked / stage.bytes)) : null;
+  // The screen reader hears the count and the size; how much is done changes with every ack and stays out of it.
+  return {
+    text: done === null ? uploading : tn("heldMessage.uploadingProgress", images, { done, size }),
+    announced: uploading, tone: muted, icon: ImageUp, spin: false, since, retryAt: null, retry: false,
+  };
+}
+
+/** A held message's live status: its stage line, its clock after 5 s, and Try now or Retry where they apply. Shared by
+ * the held bubble and the composer's queued strip. `announce`: the bubble owns the live region; a second showing must
+ * not announce the same change again. */
+export function HeldStatus({ held, hostLabel, onRetry, onRetryNow, announce = true }: {
+  held: HeldMessage;
+  hostLabel?: string;
+  onRetry?: (id: string) => void;
+  /** Try now: wakes the worker's retry at once, with no connection or while it waits to try again. */
+  onRetryNow?: () => void;
+  announce?: boolean;
+}) {
+  const { t, tn } = useI18n();
+  const [confirmingRetry, setConfirmingRetry] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  const status = heldStatus(held, now, t, tn, hostLabel);
+  // The server's states carry no start time: this view notes when it was first told of the phase. An entry waiting for
+  // its next try shows the countdown instead; a failed one is final.
+  const phaseKey = `${held.state}:${held.local ? held.stage?.phase ?? "" : ""}`;
+  const [phaseStart, setPhaseStart] = useState<{ key: string; since: number } | null>(null);
+  useEffect(() => {
+    if (phaseStart?.key !== phaseKey) setPhaseStart({ key: phaseKey, since: Date.now() });
+  }, [phaseKey, phaseStart]);
+  const since = status.retryAt !== null || held.state === "failed"
+    ? null
+    : status.since ?? (phaseStart?.key === phaseKey ? phaseStart.since : null);
+  // A countdown ticks every second; otherwise the clock starts only once the stage has lasted 5 s. Never in `announced`:
+  // the screen reader hears the stage, not each second. A hidden tab keeps no timer: the clock resumes when shown.
+  const [visible, setVisible] = useState(() => typeof document === "undefined" || document.visibilityState === "visible");
+  useEffect(() => {
+    const onChange = () => setVisible(document.visibilityState === "visible");
+    document.addEventListener("visibilitychange", onChange);
+    return () => document.removeEventListener("visibilitychange", onChange);
+  }, []);
+  useEffect(() => {
+    if (!visible) return;
+    const first = status.retryAt !== null ? 0 : since === null ? null : Math.max(0, HELD_STAGE_CLOCK_MS - (Date.now() - since));
+    if (first === null) return;
+    let interval: ReturnType<typeof setInterval> | undefined;
+    const start = setTimeout(() => {
+      setNow(Date.now());
+      interval = setInterval(() => setNow(Date.now()), 1000);
+    }, first);
+    return () => {
+      clearTimeout(start);
+      clearInterval(interval);
+    };
+  }, [status.retryAt, since, visible]);
+  const elapsed = since === null ? null : heldElapsed(now - since, t);
+  const statusColor = status.tone === "error" ? "var(--status-error)" : status.tone === "warning" ? "var(--status-warning)" : "var(--text-muted)";
+  const StatusIcon = status.icon;
+  const failed = held.state === "failed";
+  return (
+    <>
+      {announce && <span role="status" className="sr-only">{status.announced}</span>}
+      <span aria-hidden={announce ? true : undefined} style={{ display: "inline-flex", alignItems: "center", gap: 4, color: statusColor, minWidth: 0 }}>
+        <StatusIcon size={12} strokeWidth={1.8} className={status.spin ? "activity-row-spinner" : undefined} style={{ flexShrink: 0 }} />
+        <span>{status.text}{elapsed ? ` · ${elapsed}` : ""}</span>
+      </span>
+      {status.retry && onRetryNow && (
+        <button type="button" className="ui-focus-ring" style={{ ...heldActionStyle, color: "var(--accent)" }} onClick={onRetryNow}>
+          <RefreshCw size={11} strokeWidth={1.8} aria-hidden />
+          {t("heldMessage.tryNow")}
+        </button>
+      )}
+      {failed && onRetry && <>
+        <button
+          type="button"
+          className="ui-focus-ring"
+          style={heldActionStyle}
+          onClick={() => held.mayHaveBeenSent ? setConfirmingRetry(true) : onRetry(held.id)}
+          aria-label={t("heldMessage.retryTitle")}
+        >
+          <RotateCcw size={11} strokeWidth={1.8} aria-hidden />
+          {t("heldMessage.retry")}
+        </button>
+        <ConfirmDialog
+          open={confirmingRetry}
+          onOpenChange={setConfirmingRetry}
+          title={t("heldMessage.retryTitle")}
+          description={t("heldMessage.retryConfirmMayHaveBeenSent")}
+          confirmLabel={t("heldMessage.retry")}
+          cancelLabel={t("chatInput.cancel")}
+          onConfirm={() => { setConfirmingRetry(false); onRetry(held.id); }}
+        />
+      </>}
+    </>
+  );
+}
+
 /** A message omp-web holds until omp has it (docs/specs/2026-11-04-message-outbox-design.md O1): dimmed, after the
  * live turn, naming the leg it waits on. Delete only while nothing of it can have reached omp; Retry a failed one. */
-export function HeldMessageView({ held, hostLabel, onDelete, onRetry }: {
+export function HeldMessageView({ held, hostLabel, onDelete, onRetry, onRetryNow }: {
   held: HeldMessage;
   hostLabel?: string;
   onDelete?: (id: string) => void;
   onRetry?: (id: string) => void;
+  /** Try now: wakes the worker's retry at once, with no connection or while it waits to try again. */
+  onRetryNow?: () => void;
 }) {
   const { t, locale } = useI18n();
   const [confirmingDelete, setConfirmingDelete] = useState(false);
-  const [confirmingRetry, setConfirmingRetry] = useState(false);
   // A queued message that is on its way would flash here before becoming omp's queue chip; one known not to be queued
   // (failed, host offline) shows at once, and an idle prompt always does. Once shown, it stays shown.
   const deferred = held.mode !== "prompt" && held.state !== "failed" && held.state !== "waiting_host";
@@ -646,15 +871,7 @@ export function HeldMessageView({ held, hostLabel, onDelete, onRetry }: {
   }, [revealed, deferred]);
   if (!revealed && deferred) return null;
   const failed = held.state === "failed";
-  const status = failed
-    ? held.mayHaveBeenSent ? t("heldMessage.mayHaveBeenSent") : held.error ? t("heldMessage.notSentReason", { reason: held.error }) : t("heldMessage.notSent")
-    : held.state === "waiting_host" ? t("heldMessage.waitingForHost", { host: hostLabel || t("heldMessage.theHost") })
-    : held.state === "held" ? t("heldMessage.waiting")
-    : held.state === "delivering" ? t("heldMessage.delivering")
-    : t("heldMessage.sending");
-  const waits = held.state === "waiting_host" || held.state === "held";
-  const StatusIcon = failed ? CircleAlert : waits ? Clock : LoaderCircle;
-  const canDelete = !!onDelete && (failed || waits);
+  const canDelete = !!onDelete && (failed || held.state === "waiting_host" || held.state === "held");
   const mode = held.mode === "steer" ? t("heldMessage.modeSteer") : held.mode === "followUp" ? t("heldMessage.modeFollowUp") : t("heldMessage.modePrompt");
   const time = formatTime(held.createdAt, locale);
   return (
@@ -693,33 +910,9 @@ export function HeldMessageView({ held, hostLabel, onDelete, onRetry }: {
             </div>
           ) : null}
         </div>
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "flex-end", gap: 6, marginTop: 3, width: "100%", fontSize: 11 }}>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "flex-end", gap: 6, marginTop: 3, width: "100%", fontSize: 12 }}>
           <span style={{ padding: "1px 6px", border: "1px solid var(--border)", borderRadius: 999, color: "var(--text-dim)" }}>{mode}</span>
-          <span style={{ display: "flex", alignItems: "center", gap: 4, color: failed ? "var(--status-error)" : "var(--text-dim)" }}>
-            <StatusIcon size={12} strokeWidth={1.8} className={failed || waits ? undefined : "activity-row-spinner"} aria-hidden />
-            {status}
-          </span>
-          {failed && onRetry && <>
-            <button
-              type="button"
-              className="ui-focus-ring"
-              style={heldActionStyle}
-              onClick={() => held.mayHaveBeenSent ? setConfirmingRetry(true) : onRetry(held.id)}
-              aria-label={t("heldMessage.retryTitle")}
-            >
-              <RotateCcw size={11} strokeWidth={1.8} aria-hidden />
-              {t("heldMessage.retry")}
-            </button>
-            <ConfirmDialog
-              open={confirmingRetry}
-              onOpenChange={setConfirmingRetry}
-              title={t("heldMessage.retryTitle")}
-              description={t("heldMessage.retryConfirmMayHaveBeenSent")}
-              confirmLabel={t("heldMessage.retry")}
-              cancelLabel={t("chatInput.cancel")}
-              onConfirm={() => { setConfirmingRetry(false); onRetry(held.id); }}
-            />
-          </>}
+          <HeldStatus held={held} hostLabel={hostLabel} onRetry={onRetry} onRetryNow={onRetryNow} />
           {canDelete && <>
             <button type="button" className="ui-focus-ring" style={heldActionStyle} onClick={() => setConfirmingDelete(true)} aria-label={t("heldMessage.deleteTitle")}>
               <Trash2 size={11} strokeWidth={1.8} aria-hidden />
@@ -1793,18 +1986,9 @@ function HiddenExtensionView({ message, cwd, onOpenFile, sessionId }: { message:
             <div style={{ padding: "8px 10px" }}>
               {images.length > 0 && (
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: cleanText ? 8 : 0 }}>
-                  {images.map((img, i) => {
-                    const src = imageSource(img);
-                    if (!src) return null;
-                    return (
-                      <ClickableImage
-                        key={i}
-                        src={src}
-                        alt=""
-                        style={{ maxWidth: 240, maxHeight: 240, borderRadius: 6, objectFit: "contain", display: "block", border: "1px solid var(--border)" }}
-                      />
-                    );
-                  })}
+                  {images.map((img, i) => (
+                    <MessageImageBlock key={i} img={img} border="1px solid var(--border)" />
+                  ))}
                 </div>
               )}
               {cleanText ? (
@@ -1998,18 +2182,9 @@ function CustomMessageView({ message, cwd, onOpenFile, sessionId }: { message: C
           <div style={{ padding: "6px 9px" }}>
             {images.length > 0 && (
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: displayText ? 8 : 0 }}>
-                {images.map((img, i) => {
-                  const src = imageSource(img);
-                  if (!src) return null;
-                  return (
-                    <ClickableImage
-                      key={i}
-                      src={src}
-                      alt=""
-                      style={{ maxWidth: 240, maxHeight: 240, borderRadius: 6, objectFit: "contain", display: "block", border: "1px solid var(--border)" }}
-                    />
-                  );
-                })}
+                {images.map((img, i) => (
+                  <MessageImageBlock key={i} img={img} border="1px solid var(--border)" />
+                ))}
               </div>
             )}
             {!displayText ? (
@@ -2124,16 +2299,6 @@ function getMessageText(content: CustomMessage["content"] | UserMessage["content
 function getMessageImages(content: CustomMessage["content"] | UserMessage["content"]): ImageContent[] {
   if (typeof content === "string") return [];
   return content.filter((b): b is ImageContent => b.type === "image");
-}
-
-function imageSource(img: ImageContent): string {
-  const flat = img as unknown as { data?: string; mimeType?: string };
-  if (img.source) {
-    return img.source.type === "base64"
-      ? `data:${img.source.media_type};base64,${img.source.data}`
-      : img.source.url ?? "";
-  }
-  return flat.data ? `data:${flat.mimeType};base64,${flat.data}` : "";
 }
 
 function safeJson(value: unknown): string {
