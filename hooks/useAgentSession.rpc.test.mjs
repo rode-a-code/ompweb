@@ -3629,6 +3629,30 @@ test("roster recovery started by progress cannot repopulate a finished run", asy
   assert.deepEqual(w.latest.subagents, [], "the old generation cannot restore a ghost chip");
 });
 
+test("the end of a run keeps its subagents on their card until the session file answers", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const { w, es } = await startStreamingRun("s1");
+  const lifecycle = (id, status) => es.emit({ type: "subagent_lifecycle", payload: { id, agent: "explore", status, index: 0, parentToolCallId: "call" } });
+  await act(async () => { lifecycle("done", "started"); lifecycle("lost", "started"); lifecycle("done", "completed"); });
+  assert.equal(w.latest.activeSubagentCount, 1);
+  const releases = [];
+  const hold = {
+    match: (method, url) => method === "GET" && /\/api\/sessions\/s1\/subagents/.test(url),
+    produce: () => new Promise((resolve) => {
+      releases.push(() => resolve({ value: { subagents: [{ id: "done", agent: "explore", status: "completed", index: 0, parentToolCallId: "call", batchSeq: 0 }] } }));
+    }),
+  };
+  world.holds.push(hold, { ...hold }, { ...hold });
+  await act(async () => { es.emit({ type: "agent_end", isTerminal: true }); });
+  await until(() => !w.latest.agentRunning && releases.length > 0, "the run ends and the file is read");
+  assert.deepEqual(w.latest.subagents.map(({ id, source }) => [id, source]).sort(), [["done", "history"], ["lost", "history"]], "the card does not empty in between");
+  assert.equal(w.latest.activeSubagentCount, 0);
+  await act(async () => { for (const release of releases) release(); });
+  await until(() => w.latest.subagents.length === 1, "the file's list replaces the run's");
+  assert.deepEqual(w.latest.subagents.map(({ id, saved }) => [id, saved]), [["done", undefined]]);
+});
+
 test("every recoverable stream reconnect restores quiet subagents across prompt runs", async () => {
   resetWorld();
   primeSession("s1", [userMsg("u0", "q")]);

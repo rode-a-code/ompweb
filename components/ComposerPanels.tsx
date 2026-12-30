@@ -65,7 +65,7 @@ const CARD_CONTROL_WIDTH = 36;
 const CARD_CONTROL_WIDTH_MOBILE = 40;
 
 function SubagentStatusBadge({ subagent }: { subagent: SubagentInfo }) {
-  return <SubagentStatusIcon status={subagent.status} live={subagent.source !== "history"} />;
+  return <SubagentStatusIcon status={subagent.status} live={subagent.source !== "history" && !subagent.saved} />;
 }
 
 /** Icon-first telemetry keeps the compact roster scannable without label noise. */
@@ -199,7 +199,7 @@ function SubagentsPanel({ subagents, onSelectSubagent, defaultExpanded = false, 
   function renderChip(subagent: SubagentInfo) {
     const stateLabel = t(SUBAGENT_STATE_KEYS[subagent.status]);
     const label = `${subagent.id} (${subagent.agent}) · ${stateLabel} · ${subagent.task ?? subagent.description ?? ""}`.replace(/\s+$/, "");
-    const live = subagent.source !== "history";
+    const live = subagent.source !== "history" && !subagent.saved;
     return (
       <button
         key={subagent.id}

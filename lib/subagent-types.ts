@@ -358,6 +358,9 @@ export interface SubagentInfo {
    * session file. Authoritative launch order, but only available once that
    * call's result is on disk — `extractSubagentHistory` supplies it. */
   batchSeq?: number;
+  /** Shown from before (this browser's saved copy of the session, or the run that just ended): the server has not
+   * confirmed it yet, so it is neither counted nor updated as a running one. */
+  saved?: true;
 }
 
 /** Ordinal for sorting: a batch the file has not recorded yet sorts last. */
@@ -382,6 +385,9 @@ export function compareSubagents(a: SubagentInfo, b: SubagentInfo): number {
  * session file knows launch order, and the history entry carrying it is often
  * the one that loses to a newer live frame. A batch the file has not recorded
  * yet simply sorts last until the next history merge supplies its ordinal.
+ *
+ * A `saved` entry yields to whatever the server says about it, except that a
+ * file entry still "started" cannot tell whether a running child has ended.
  */
 export function mergeSubagentRoster(
   prev: SubagentInfo[],
@@ -396,6 +402,10 @@ export function mergeSubagentRoster(
       continue;
     }
     const batchSeq = existing.batchSeq ?? entry.batchSeq;
+    if (existing.saved && (entry.source !== "history" || entry.status !== "started" || existing.source === "history")) {
+      byId.set(entry.id, { ...entry, batchSeq });
+      continue;
+    }
     if (skipNewerThan !== undefined && (existing.lastUpdate ?? 0) >= skipNewerThan) {
       if (batchSeq !== existing.batchSeq) byId.set(entry.id, { ...existing, batchSeq });
       continue;
@@ -411,4 +421,25 @@ export function mergeSubagentRoster(
     byId.set(entry.id, { ...existing, ...entry, batchSeq });
   }
   return [...byId.values()].sort(compareSubagents);
+}
+
+/** The run ended: nothing is live any more. Its entries stay on screen until the session file's answer replaces them. */
+export function endSubagents(roster: SubagentInfo[]): SubagentInfo[] {
+  return roster.map((subagent) => ({ ...subagent, source: "history", saved: true }));
+}
+
+/** omp has answered, or cannot: a saved entry it did not confirm no longer runs, and the session file decides the rest. */
+export function settleSavedSubagents(roster: SubagentInfo[]): SubagentInfo[] {
+  return roster.some(awaitsOmp) ? roster.map((subagent) => (awaitsOmp(subagent) ? { ...subagent, source: "history" } : subagent)) : roster;
+}
+
+/** A saved entry that ran when it was saved: only omp knows whether it still does. */
+export function awaitsOmp(subagent: SubagentInfo): boolean {
+  return subagent.saved === true && subagent.source !== "history";
+}
+
+/** The session file has answered: what waited for its answer goes, and its own entries take their place. */
+export function dropSavedHistory(roster: SubagentInfo[]): SubagentInfo[] {
+  const waiting = (subagent: SubagentInfo) => subagent.saved === true && subagent.source === "history";
+  return roster.some(waiting) ? roster.filter((subagent) => !waiting(subagent)) : roster;
 }

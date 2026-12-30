@@ -4,6 +4,16 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ---
 
+## [v0.9.0-rode.25] - 2026-12-30
+
+### Changed
+- **"Cached – updating…" is back at the top left of the chat** and replaces the pill of rode.24. It lies over the chat, so nothing moves when it comes or goes.
+
+### Fixed
+- **The Tasks and Subagents cards no longer disappear while a session updates.** The saved copy of a session now includes them, so the chat no longer jumps up when the server answers.
+- **The Subagents card no longer blinks at the end of a turn.** It stays until the final list has arrived.
+- **The intelligence number matches the thinking level you see.** With "Level: High" it showed the model's best score, the one for max.
+
 ## [v0.9.0-rode.24] - 2026-12-30
 
 ### Added

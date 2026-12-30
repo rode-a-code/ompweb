@@ -20,7 +20,8 @@ class FakeSharedWorker {
       postMessage: (message) => {
         world.posted.push(message);
         if (message.op === "cmd") {
-          queueMicrotask(() => this.port.onmessage?.({ data: { cmd: message.n, recvAt: null, repliedAt: null, attempts: 1, deduped: false, behindBytes: 0, status: 200, body: { success: true, data: {} } } }));
+          const data = message.type === "get_subagents" ? world.rosterAnswer() : {};
+          void Promise.resolve(data).then((value) => this.port.onmessage?.({ data: { cmd: message.n, recvAt: null, repliedAt: null, attempts: 1, deduped: false, behindBytes: 0, status: 200, body: { success: true, data: value } } }));
         } else if (message.op === "outbox_reconcile") {
           queueMicrotask(() => this.port.onmessage?.({ data: { outboxReconciled: message.n } }));
         } else if (message.op === "outbox_drop") {
@@ -37,7 +38,12 @@ const world = {
   sessions: new Map(), // sid -> { leafId, messages, entryIds } the server answers with
   /** Test-owned answer to `GET /api/sessions/{id}`; null serves `world.sessions`. */
   loadAnswer: null,
+  /** Answers to the reads behind the composer's cards: `/state`, `/subagents` (the session file's) and `get_subagents` (omp's). */
+  stateAnswer: () => ({ running: false, state: {} }),
+  historyAnswer: () => [],
+  rosterAnswer: () => ({}),
 };
+const emptyCards = { stateAnswer: world.stateAnswer, historyAnswer: world.historyAnswer, rosterAnswer: world.rosterAnswer };
 
 function sessionBody(sid, f) {
   return {
@@ -51,8 +57,8 @@ async function fetchStub(url, init = {}) {
   const u = String(url);
   world.calls.push({ method, url: u });
   let m;
-  if ((m = u.match(/\/api\/sessions\/([^/?#]+)\/state/))) return Response.json({ running: false, state: {}, outboxScope: "test-scope" });
-  if (/\/api\/sessions\/[^/?#]+\/subagents/.test(u)) return Response.json({ subagents: [] });
+  if ((m = u.match(/\/api\/sessions\/([^/?#]+)\/state/))) return Response.json({ ...(await world.stateAnswer()), outboxScope: "test-scope" });
+  if (/\/api\/sessions\/[^/?#]+\/subagents/.test(u)) return Response.json({ subagents: await world.historyAnswer() });
   if ((m = u.match(/\/api\/sessions\/([^/?#]+)\/context/)) && method === "GET") {
     const sid = decodeURIComponent(m[1]);
     const f = world.sessions.get(sid);
@@ -67,7 +73,9 @@ async function fetchStub(url, init = {}) {
     return f ? Response.json(sessionBody(sid, f)) : Response.json({}, { status: 404 });
   }
   if (/^\/api\/models/.test(u)) return Response.json({ models: {}, modelList: [], defaultModel: null });
-  if (u.match(/\/api\/agent\/([^/?#]+)/)) return method === "POST" ? Response.json({ success: true, data: {} }) : Response.json({ running: false, state: {} });
+  if (u.match(/\/api\/agent\/([^/?#]+)/)) return method === "POST"
+    ? Response.json({ success: true, data: JSON.parse(init.body).type === "get_subagents" ? await world.rosterAnswer() : {} })
+    : Response.json({ running: false, state: {} });
   return Response.json({}, { status: 404 });
 }
 
@@ -121,6 +129,7 @@ beforeEach(() => {
   world.calls.length = 0;
   world.sessions.clear();
   world.loadAnswer = null;
+  Object.assign(world, emptyCards);
   catchUpCalls.seed = 0;
   catchUpCalls.history = 0;
   catchUpCalls.seededEntryIds.length = 0;
@@ -155,8 +164,9 @@ function viewOf(sid, messages) {
 function serve(sid, messages) {
   world.sessions.set(sid, { leafId: `e${messages.length}`, messages, entryIds: messages.map((_, index) => `e${index + 1}`) });
 }
-async function saved(sid, messages, hostId) {
-  await putCachedContext({ sessionId: sid, hostId, data: viewOf(sid, messages) });
+async function saved(sid, messages, hostId, { todoPhases = [], subagents } = {}) {
+  const data = viewOf(sid, messages);
+  await putCachedContext({ sessionId: sid, hostId, data: { ...data, context: { ...data.context, todoPhases } }, subagents });
 }
 /** The cache as the next open would read it: views the hook scheduled are written first. */
 async function cachedView(sid, hostId) {
@@ -426,6 +436,12 @@ async function mountChat(sid = "s1", { early = false } = {}) {
   await settle(early ? 30 : 120);
   return view;
 }
+const plan = (status) => [{ name: "Build", tasks: [{ content: "write it", status }] }];
+const child = (id, fields = {}) => ({ id, agent: "scout", status: "started", index: 0, parentToolCallId: "call", source: "live", ...fields });
+const rosterOf = (result) => result.current.subagents.map(({ id, status }) => `${id} ${status}`).sort();
+/** The composer's cards on screen, by name. */
+const cardsOf = (view) => [translate("chatWindow.todoList"), translate("chatWindow.subagentsPanel")]
+  .filter((name) => view.container.querySelector(`section[aria-label="${name}"]`));
 async function typeAndSubmit(view, text) {
   const box = view.container.querySelector("textarea");
   assert.ok(box, "the composer is on screen");
@@ -435,19 +451,16 @@ async function typeAndSubmit(view, text) {
   return box;
 }
 
-test("a saved transcript shows an 'updating' pill and holds the composer until the server answers", async () => {
+test("a saved transcript shows an 'updating' note and holds the composer until the server answers", async () => {
   await saved("s1", [user("old question"), reply("old answer")]);
   const held = Promise.withResolvers();
   world.loadAnswer = () => held.promise;
   const view = await mountChat("s1", { early: true });
   assert.ok(within(view.container).queryByText("old answer"), "the saved transcript is on screen");
   assert.equal(within(view.container).queryByText(translate("chatWindow.loadingSession")), null, "no loading screen");
-  assert.equal(view.container.querySelector('[data-cache-state="cached"]'), null, "the pill does not flash before 400 ms");
-  await settle(450);
-  const pill = view.container.querySelector('[data-cache-state="cached"]');
-  assert.ok(pill, "the pill is mounted once the load took a moment");
-  assert.ok(pill.textContent.startsWith(translate("sessionCache.updating")), pill.textContent);
-  assert.ok(pill.querySelector(".session-cache-ring"), "the pill shows the progress ring");
+  const note = view.container.querySelector('[data-cache-state="cached"]');
+  assert.ok(note, "the note is mounted");
+  assert.ok(note.textContent.startsWith(translate("sessionCache.updating")), note.textContent);
   await typeAndSubmit(view, "typed too early");
   assert.deepEqual(postedMessages(), [], "nothing is sent from a transcript the server has not confirmed");
   assert.equal(world.posted.some((message) => message.op === "outbox_add"), false);
@@ -455,10 +468,7 @@ test("a saved transcript shows an 'updating' pill and holds the composer until t
   serve("s1", [user("old question"), reply("old answer"), reply("fresh", 3)]);
   held.resolve(Response.json(sessionBody("s1", world.sessions.get("s1"))));
   await settle();
-  assert.equal(view.container.querySelector('[data-cache-state="cached"]'), null, "the updating pill is replaced once the server has answered");
-  const done = view.container.querySelector('[data-cache-state="done"]');
-  assert.ok(done, "the pill confirms the transcript is up to date");
-  assert.ok(done.textContent.includes(translate("sessionCache.upToDate")), done.textContent);
+  assert.equal(view.container.querySelectorAll("[data-cache-state]").length, 0, "the note is gone once the server has answered");
   assert.ok(within(view.container).queryByText("fresh"));
 });
 
@@ -478,20 +488,114 @@ test("an unreachable server leaves the saved transcript under an offline banner 
   serve("s1", [user("old question"), reply("old answer"), reply("back online", 3)]);
   await act(async () => { fireEvent.click(within(banner).getByRole("button", { name: translate("chatWindow.retry") })); });
   await settle();
-  assert.equal(view.container.querySelector("[data-cache-state]")?.getAttribute("data-cache-state"), "done", "the offline pill confirms the retry worked");
+  assert.equal(view.container.querySelectorAll("[data-cache-state]").length, 0, "the offline banner is gone once the retry worked");
   assert.ok(within(view.container).queryByText("back online"));
 });
 
-test("a session deleted elsewhere is not called up to date when the retry finds it gone", async () => {
-  await saved("s1", [user("old question"), reply("old answer")]);
+test("a session deleted elsewhere leaves nothing of its saved copy when the retry finds it gone", async () => {
+  await saved("s1", [user("old question"), reply("old answer")], undefined, { todoPhases: plan("in_progress"), subagents: [child("a")] });
   world.loadAnswer = networkDown;
   const view = await mountChat();
-  const pill = view.container.querySelector('[data-cache-state="stale"]');
+  assert.deepEqual(cardsOf(view), [translate("chatWindow.todoList"), translate("chatWindow.subagentsPanel")]);
+  const banner = view.container.querySelector('[data-cache-state="stale"]');
   world.loadAnswer = () => Response.json({}, { status: 404 });
-  await act(async () => { fireEvent.click(within(pill).getByRole("button", { name: translate("chatWindow.retry") })); });
+  await act(async () => { fireEvent.click(within(banner).getByRole("button", { name: translate("chatWindow.retry") })); });
   await settle();
   assert.equal(view.container.querySelectorAll("[data-cache-state]").length, 0);
   assert.equal(within(view.container).queryAllByText("old answer").length, 0);
+  assert.deepEqual(cardsOf(view), []);
+});
+
+// ---------------------------------------------------------------------------
+// The Tasks and Subagents cards sit between the transcript and the input: one that arrives after the saved transcript
+// pushes the chat up, so the saved copy brings them and only an answer about them takes them away.
+// ---------------------------------------------------------------------------
+test("the saved copy brings its Tasks and Subagents cards, and they stay in place while the server answers", async () => {
+  await saved("s1", [user("q"), reply("a")], undefined, { todoPhases: plan("in_progress"), subagents: [child("done", { status: "completed", source: "history" }), child("busy")] });
+  const cards = [translate("chatWindow.todoList"), translate("chatWindow.subagentsPanel")];
+  const transcript = Promise.withResolvers();
+  const state = Promise.withResolvers();
+  const history = Promise.withResolvers();
+  const roster = Promise.withResolvers();
+  world.loadAnswer = () => transcript.promise;
+  Object.assign(world, { stateAnswer: () => state.promise, historyAnswer: () => history.promise, rosterAnswer: () => roster.promise });
+  const view = await mountChat("s1", { early: true });
+  assert.deepEqual(cardsOf(view), cards, "with the saved transcript");
+
+  const f = { leafId: "e2", messages: [user("q"), reply("a")], entryIds: ["e1", "e2"], todoPhases: plan("in_progress") };
+  transcript.resolve(Response.json(sessionBody("s1", f)));
+  await settle();
+  assert.deepEqual(cardsOf(view), cards, "after the transcript");
+  state.resolve({ running: true, state: { todoPhases: plan("in_progress") } });
+  await settle();
+  assert.deepEqual(cardsOf(view), cards, "after the state");
+  history.resolve([{ id: "done", agent: "scout", status: "completed", index: 0, parentToolCallId: "call", batchSeq: 0 }]);
+  await settle();
+  assert.deepEqual(cardsOf(view), cards, "after the session file's subagents");
+  roster.resolve({ subagents: [{ id: "busy", agent: "scout", status: "running", index: 1, parentToolCallId: "call" }] });
+  await settle();
+  assert.deepEqual(cardsOf(view), cards, "after omp's subagents");
+});
+
+test("omp's answer decides which of the saved copy's running subagents still run", async () => {
+  await saved("s1", [user("q"), reply("a")], undefined, { subagents: [child("busy"), child("ended"), child("lost")] });
+  serve("s1", [user("q"), reply("a")]);
+  Object.assign(world, {
+    stateAnswer: () => ({ running: true, state: {} }),
+    historyAnswer: () => [{ id: "ended", agent: "scout", status: "completed", index: 0, parentToolCallId: "call", batchSeq: 0 }],
+    rosterAnswer: () => ({ subagents: [{ id: "busy", agent: "scout", status: "running", index: 0, parentToolCallId: "call" }] }),
+  });
+  const { result } = await mount();
+  assert.deepEqual(rosterOf(result), ["busy started", "ended completed"]);
+  assert.equal(result.current.activeSubagentCount, 1);
+});
+
+for (const running of [true, false]) {
+  test(`subagents that ended during the saved run stay on their card until the session file answers (omp ${running ? "running" : "stopped"})`, async () => {
+    await saved("s1", [user("q"), reply("a")], undefined, { subagents: [child("ended", { status: "completed" }), child("unfinished")] });
+    serve("s1", [user("q"), reply("a")]);
+    const history = [Promise.withResolvers(), Promise.withResolvers()];
+    let asked = 0;
+    Object.assign(world, { stateAnswer: () => ({ running, state: {} }), historyAnswer: () => history[asked++].promise, rosterAnswer: () => ({ subagents: [] }) });
+    const { result } = await mount();
+    assert.deepEqual(rosterOf(result), ["ended completed", "unfinished started"], "omp's answer alone removes nothing");
+    assert.ok(result.current.subagents.every((subagent) => subagent.source === "history"), "none is shown as running");
+    const file = [["ended", "completed"], ["unfinished", "started"]].map(([id, status], index) => ({ id, agent: "scout", status, index, parentToolCallId: "call", batchSeq: 0 }));
+    history[0].resolve(file);
+    await settle();
+    history[1].resolve(file);
+    await settle();
+    assert.equal(asked, 2, "the file is asked again once omp has answered");
+    assert.deepEqual(rosterOf(result), ["ended completed", "unfinished started"], "a child omp never finished is still the file's to list");
+    assert.ok(result.current.subagents.every((subagent) => !subagent.saved));
+  });
+}
+
+test("a saved copy's running subagents and tasks are gone once omp turns out to be stopped", async () => {
+  await saved("s1", [user("q"), reply("a")], undefined, { todoPhases: plan("in_progress"), subagents: [child("busy")] });
+  const held = Promise.withResolvers();
+  world.loadAnswer = () => held.promise;
+  const { result } = await mountEarly();
+  assert.deepEqual(rosterOf(result), ["busy started"]);
+  assert.equal(result.current.activeSubagentCount, 0, "not counted as running before omp says so");
+  serve("s1", [user("q"), reply("a")]);
+  held.resolve(Response.json(sessionBody("s1", world.sessions.get("s1"))));
+  await settle();
+  assert.deepEqual(rosterOf(result), []);
+  assert.deepEqual(result.current.todoPhases, [], "the session file has no tasks");
+});
+
+test("the cards on screen are saved beside the transcript, without what only the open card needs", async () => {
+  world.sessions.set("s1", { leafId: "e2", messages: [user("q"), reply("a")], entryIds: ["e1", "e2"], todoPhases: plan("in_progress") });
+  Object.assign(world, {
+    stateAnswer: () => ({ running: true, state: { todoPhases: plan("completed") } }),
+    historyAnswer: () => [{ id: "done", agent: "scout", status: "completed", index: 0, parentToolCallId: "call", batchSeq: 0, assignment: "long assignment", result: { exitCode: 0, output: "long output" } }],
+  });
+  await mount();
+  const cached = await cachedView("s1");
+  assert.deepEqual(cached.data.context.todoPhases, plan("completed"), "omp's tasks, not the session file's older ones");
+  assert.deepEqual(cached.subagents.map(({ id, status, source }) => [id, status, source]), [["done", "completed", "history"]]);
+  assert.equal(/long (assignment|output)/.test(JSON.stringify(cached.subagents)), false);
 });
 
 test("a transcript the server has answered shows no cache banner and takes input as before", async () => {

@@ -513,7 +513,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
   }, [onAgentEnd]);
 
   const {
-    data, loading, error, cacheState, cachedAt, messages, entryIds, showPreCompactionHistory, historyViewLoad, streamState,
+    loading, error, cacheState, cachedAt, messages, entryIds, showPreCompactionHistory, historyViewLoad, streamState,
     agentRunning, bashRunning, pendingBash, deferredBash, modelNames, modelList, modelsLoading, modelError, modelThinkingLevels, modelThinkingLevelMaps, configuredThinkingLevel, observedThinkingLevel, thinkingLevelDisabled, fastModeEnabled, fastModeActive, slowModeSupported, slowModeEnabled, slowModeScope, usageLimit, scheduledPrompt,
     externalRunActive,
     toolPreset, sessionToolPreset,
@@ -1466,6 +1466,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
       ) : (
       <>
       {hostBanner}
+      <CacheStatusBanner state={cacheState} cachedAt={cachedAt} onRetry={retrySession} inset={CHAT_COLUMN_PADDING} compact={softKeyboardOpen} />
       {/* clip, not just hidden: scrollIntoView (scroll to bottom, search jumps) also
           scrolls a hidden-overflow box, which shifted the transcript up and left a blank
           band above the composer. The class stays as the fallback where clip is unknown. */}
@@ -1590,9 +1591,8 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
             {/* After the live turn, in submission order: what omp does not have yet. */}
             {(promptPending ? heldMessages.filter((held) => held.mode !== "prompt") : heldMessages).map(renderHeld)}
 
-            {/* Room for the attachment chips over the transcript's bottom edge: the last line ends above them.
-                The offline pill, which can stay up as long as the server is unreachable, gets its own 48 px. */}
-            <div data-attachment-room style={{ height: attachmentOverlay.height + (cacheState === "stale" ? 48 : 0) }} />
+            {/* Room for the attachment chips over the transcript's bottom edge: the last line ends above them. */}
+            <div data-attachment-room style={{ height: attachmentOverlay.height }} />
             </div>
           </div>
         </div>
@@ -1616,16 +1616,6 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
               messageRefs={messageRefs}
             />
           </div>
-        )}
-        {/* A session the server no longer has clears `data`: nothing is up to date then. */}
-        {data && (
-          <CacheStatusBanner
-            key={session?.id ?? sessionIdRef.current}
-            state={cacheState}
-            cachedAt={cachedAt}
-            onRetry={retrySession}
-            bottom={8 + attachmentOverlay.height}
-          />
         )}
         {/* The composer's attachment chips (ChatInput portals them into the inner column) lie over the transcript's
             bottom edge instead of cutting it with a band of their own. The strip takes no pointer, so the transcript

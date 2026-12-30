@@ -2444,7 +2444,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const currentModelOption = model
     ? modelOptions.find((o) => o.modelId === model.modelId && o.provider === model.provider)
     : undefined;
-  const thinkingIntelligence = intelligenceForLevel(currentModelOption, configuredThinkingLevel);
+  // The level the label names: omp may report only the one in use, without saying whether it is fixed.
+  const shownThinkingLevel = configuredThinkingLevel === "auto" ? observedThinkingLevel : configuredThinkingLevel ?? observedThinkingLevel;
+  const thinkingIntelligence = intelligenceForLevel(currentModelOption, shownThinkingLevel);
   // Artificial Analysis is credited for its per-level scores only; omp's own
   // number is the catalog score for the model and says so.
   const thinkingIntelligenceTitle = !thinkingIntelligence
@@ -2452,9 +2454,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     : thinkingIntelligence.source === "omp"
       ? t("chatInput.catalogScoreValue", { value: thinkingIntelligence.value })
       : thinkingIntelligence.exact
-        ? t("chatInput.intelligenceIndexLevel", { value: thinkingIntelligence.value, level: configuredThinkingLevel ?? "" })
-        : configuredThinkingLevel && configuredThinkingLevel !== "auto"
-          ? t("chatInput.intelligenceIndexOtherLevel", { value: thinkingIntelligence.value, level: configuredThinkingLevel })
+        ? t("chatInput.intelligenceIndexLevel", { value: thinkingIntelligence.value, level: shownThinkingLevel ?? "" })
+        : shownThinkingLevel && shownThinkingLevel !== "auto"
+          ? t("chatInput.intelligenceIndexOtherLevel", { value: thinkingIntelligence.value, level: shownThinkingLevel })
           : t("chatInput.intelligenceIndexModel", { value: thinkingIntelligence.value });
   // An earlier branch or its pending live confirmation can lock an already open picker; a change on its way cannot.
   useEffect(() => {

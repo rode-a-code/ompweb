@@ -59,11 +59,15 @@ import { EVENT_STREAM_CLOSED, EVENT_STREAM_OPEN, addToOutbox, dropFromOutbox, ne
 import { createSessionCatchUp, type SessionCatchUp, type SessionLiveFields } from "./useAgentSession-sync";
 import type { SessionLiveSnapshot } from "@/lib/session-sync";
 import {
+  awaitsOmp,
+  dropSavedHistory,
+  endSubagents,
   mergeSubagentRoster,
   parseSubagentActivityEvent,
   parseSubagentLifecycle,
   parseSubagentProgress,
   parseSubagentSnapshot,
+  settleSavedSubagents,
   type SubagentActivityEvent,
   type SubagentHistoryEntry,
   type SubagentInfo,
@@ -798,7 +802,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // must survive the global default arriving late; the load effect below
   // only applies the default while this is false.
   const advisorTouchedForNewRef = useRef(false);
-  const activeSubagentCount = subagents.filter((subagent) => subagent.source !== "history" && subagent.status === "started").length;
+  const activeSubagentCount = subagents.filter((subagent) => !subagent.saved && subagent.source !== "history" && subagent.status === "started").length;
 
   const eventSourceRef = useRef<EventStream | null>(null);
   // Closing the transport does not emit onerror. Its pending readiness wait
@@ -1264,11 +1268,20 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // have changed while the response was in flight.
       if (sessionIdRef.current !== sid || subagentRosterGenerationRef.current !== generation) return;
       const entries = (data.subagents ?? []).map(historyEntryToSubagentInfo);
+      setSubagents(dropSavedHistory);
       mergeSubagents(entries);
     } catch {
       // Best effort; live frames take precedence while a run is active.
     }
   }, [mergeSubagents]);
+
+  // omp has answered, or cannot: a saved entry it did not confirm no longer runs. It stays on its card until the
+  // session file, asked again because its entry may have lost to the saved one, says what became of it.
+  const settleSavedRoster = useCallback((sid: string) => {
+    if (!hookAliveRef.current || sessionIdRef.current !== sid || !subagentsRef.current.some(awaitsOmp)) return;
+    setSubagents(settleSavedSubagents);
+    void refreshSubagentHistory(sid);
+  }, [refreshSubagentHistory]);
 
   // Hydrate the LIVE roster from get_subagents. The registry only holds
   // currently-running subagents, so this fills gaps after an SSE reconnect or
@@ -1287,7 +1300,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // run ended and a new prompt started, or the roster was cleared — its
       // snapshot belongs to a different roster generation and must not merge
       // or prune the new one.
-      if (!hookAliveRef.current || sessionIdRef.current !== sid || promptRunIdRef.current !== runId || subagentRosterGenerationRef.current !== generation) return;
+      if (!hookAliveRef.current || sessionIdRef.current !== sid || promptRunIdRef.current !== runId || subagentRosterGenerationRef.current !== generation) {
+        settleSavedRoster(sid);
+        return;
+      }
       const snapshots = (result.subagents ?? [])
         .map(parseSubagentSnapshot)
         .filter((subagent): subagent is SubagentInfo => subagent !== undefined);
@@ -1303,8 +1319,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const liveIds = new Set(snapshots.map((s) => s.id));
       setSubagents((prev) => {
         if (!hookAliveRef.current || sessionIdRef.current !== sid || promptRunIdRef.current !== runId || subagentRosterGenerationRef.current !== generation) return prev;
-        const next = prev.filter((s) => s.source !== "live" || liveIds.has(s.id) || (s.lastUpdate ?? 0) >= requestedAt);
-        return next.length === prev.length ? prev : next;
+        const settled = settleSavedSubagents(prev);
+        const next = settled.filter((s) => s.source !== "live" || liveIds.has(s.id) || (s.lastUpdate ?? 0) >= requestedAt);
+        return next.length === settled.length ? settled : next;
       });
       // Mid-run disk history can gain completed task calls that live frames
       // missed (a child finishing before the subscription attached is deleted
@@ -1312,10 +1329,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       void refreshSubagentHistory(sid);
     } catch {
       // Best effort: subagent_lifecycle/progress frames are the primary source.
+      settleSavedRoster(sid);
     } finally {
       if (rosterRefreshInFlightRef.current === request) rosterRefreshInFlightRef.current = null;
     }
-  }, [mergeSubagents, refreshSubagentHistory]);
+  }, [mergeSubagents, refreshSubagentHistory, settleSavedRoster]);
 
   // Clear per-run activity and cancel its pending rAF. Keep the bounded
   // transcript versions: an open dialog must still observe a child's final
@@ -1543,6 +1561,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           if (cachedViewRef.current) {
             cachedViewRef.current = false;
             setEntryIds([]);
+            setTodoPhases([]);
+            setSubagents([]);
             setCacheState("live");
             setCachedAt(null);
           }
@@ -1595,12 +1615,16 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       messagesLoaded = true;
       if (showLoading) setLoading(false);
       if (!stateRequest) {
+        settleSavedRoster(sid);
         return { context: d.context, agentState: null };
       }
 
       try {
         const { token, queueRevision, goalRead, modeSeqs } = stateRequest;
         const reply = await stateRequest.response;
+        // The saved copy's running subagents stay on their card until omp says which of them still run.
+        if (!reply?.agentState.running) settleSavedRoster(sid);
+        else if (hookAliveRef.current && sessionIdRef.current === sid && subagentsRef.current.some(awaitsOmp)) void refreshSubagentRoster(sid);
         if (!reply) {
           updateGoal((view) => view.applyUnreachable());
           if (showLoading) setLoading(false);
@@ -1663,7 +1687,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         // A saved view stays, read-only, when the server cannot be reached; only an empty screen becomes the error screen.
         await hydrationRef.current;
         if (cachedViewRef.current) setCacheState("stale");
-        else setError(String(e));
+        else {
+          setError(String(e));
+          settleSavedRoster(sid);
+        }
       } else console.warn("Background loadSession failed:", e);
       if (showLoading && includeState) initialHydrationPendingRef.current = false;
       return null;
@@ -1674,7 +1701,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // Ensure the flag is cleared even if the pre-state early-return path was taken
       if (showLoading && includeState && !messagesLoaded) initialHydrationPendingRef.current = false;
     }
-  }, [catchUp, refreshSubagentHistory, applyAuthoritativeModel, applyLiveModes, applyLiveThinking, beginAuthoritativeModelSync, applyQueueStateSnapshot, goalView, updateGoal, applyFileGoal, setHistoryViewLoad]);
+  }, [catchUp, refreshSubagentHistory, refreshSubagentRoster, settleSavedRoster, applyAuthoritativeModel, applyLiveModes, applyLiveThinking, beginAuthoritativeModelSync, applyQueueStateSnapshot, goalView, updateGoal, applyFileGoal, setHistoryViewLoad]);
 
   // End-of-turn refresh without the transcript body: catch-up carries only the
   // new entries, and ?meta=1&includeState=1 the tree, leaf and live state. Any
@@ -1876,6 +1903,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     setData(view);
     setMessages(view.context.messages);
     setEntryIds(view.context.entryIds);
+    // The composer's cards as well: arriving after the transcript they would push it up.
+    setTodoPhases(view.context.todoPhases ?? []);
+    // The ref at once: the state answer, which may beat the next render, asks it for unconfirmed entries.
+    subagentsRef.current = cached.subagents.map((subagent) => ({ ...subagent, saved: true }));
+    setSubagents(subagentsRef.current);
     applyFileGoal(view.context.goal);
     setActiveLeafId(view.leafId);
     setCachedAt(cached.savedAt);
@@ -1885,14 +1917,22 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, [applyFileGoal]);
 
   // Every server answer the screen holds (a successful load, a history commit) is saved for the next open. Only the
-  // tip view is: a branch or pre-compaction view is not what the next open shows first.
+  // tip view is: a branch or pre-compaction view is not what the next open shows first. The composer's cards go along
+  // as they are on screen, and are saved again when a task or a subagent changes state (not on every progress frame).
+  const cardsKey = useMemo(() => JSON.stringify([todoPhases, subagents.map(({ id, status, source }) => [id, status, source])]), [todoPhases, subagents]);
+  const todoPhasesRef = useRef(todoPhases);
+  todoPhasesRef.current = todoPhases;
   useEffect(() => {
     const sid = sessionIdRef.current;
-    if (!data || !sid || cacheState !== "live" || data.context.messages.length === 0) return;
-    const view = catchUp.view();
-    if (view.leafId || view.includePreCompaction) return;
-    scheduleCachedContext({ sessionId: sid, hostId: sessionHostRef.current, data });
-  }, [data, cacheState, catchUp]);
+    if (!data || !sid || data.sessionId !== sid || cacheState !== "live" || data.context.messages.length === 0) return;
+    // `data` follows the confirmed view: while a switch back to the tip is under way it still holds the other one.
+    if ([catchUp.view(), confirmedViewRef.current].some((view) => view.leafId || view.includePreCompaction)) return;
+    scheduleCachedContext({
+      sessionId: sid, hostId: sessionHostRef.current,
+      data: { ...data, context: { ...data.context, todoPhases: todoPhasesRef.current } },
+      subagents: subagentsRef.current,
+    });
+  }, [data, cacheState, catchUp, cardsKey]);
 
   // A read-only saved view tries the server again once the browser reports the network is back.
   useEffect(() => {
@@ -2917,7 +2957,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       setAgentPhase(null);
       clearLiveToolResults();
       setRetryInfo(null);
-      setSubagents([]);
+      setSubagents(endSubagents);
       setAdvisorActiveAt(0);
       subagentRosterGenerationRef.current += 1;
       // Drop per-run activity; retain bounded transcript versions for open dialogs.
@@ -3408,7 +3448,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setLiveToolResults((current) => [...current.values()].some((result) => result.partial)
           ? new Map([...current].filter(([, result]) => !result.partial)) : current);
         setRetryInfo(null);
-        setSubagents([]);
+        setSubagents(endSubagents);
         setAdvisorActiveAt(0);
         subagentRosterGenerationRef.current += 1;
         resetSubagentActivityState();
@@ -3864,7 +3904,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         // was cleared while detached children kept running. Recover from omp's
         // registry, not from this possibly late frame (which may be stale).
         if (progressId && (progress?.status === "running" || progress?.status === "pending")
-          && !subagentsRef.current.some((subagent) => subagent.id === progressId)) {
+          && !subagentsRef.current.some((subagent) => subagent.id === progressId && !subagent.saved)) {
           const sid = sessionIdRef.current;
           if (sid) void refreshSubagentRoster(sid);
         }
@@ -3890,7 +3930,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
             if (target === -1 && parentToolCallId) target = prev.findIndex((subagent) => subagent.parentToolCallId === parentToolCallId);
             if (target === -1 && index >= 0) target = prev.findIndex((subagent) => subagent.index === index);
           }
-          if (target === -1) return prev;
+          if (target === -1 || prev[target].saved) return prev;
           const current = prev[target];
           const nextEntry: SubagentInfo = {
             ...current,

@@ -1,6 +1,7 @@
 import type { SessionData } from "@/hooks/useAgentSession-stream";
 import { splitTurns } from "./chat-transcript-plan";
 import { parseCategoryAssignments, parseCategoryList, type SessionCategories } from "./session-categories";
+import type { SubagentInfo } from "./subagent-types";
 import { isRecord } from "./type-guards";
 import type { AgentMessage, ManagedProject, SessionInfo } from "./types";
 
@@ -8,8 +9,10 @@ import type { AgentMessage, ManagedProject, SessionInfo } from "./types";
  * This browser's copy of what the server answered last: the session list, the
  * workspaces and the newest tip view of recently opened transcripts, in
  * IndexedDB (unencrypted, this device only). It only paints a screen before the
- * server answers; a live answer replaces it wholesale. Running state is never
- * stored and a cached validator is never sent, so omp stays the only authority.
+ * server answers; a live answer replaces it wholesale. No running state is
+ * stored except the subagent roster beside a transcript, which only keeps the
+ * composer's cards in place until omp confirms it. A cached validator is never
+ * sent, so omp stays the only authority.
  *
  * Every call is a no-op when IndexedDB or storage is unavailable.
  */
@@ -39,6 +42,8 @@ export interface CachedSessionContext {
   sessionId: string;
   hostId: string;
   data: SessionData;
+  /** The roster as the composer's card showed it, without outputs and assignments. Unconfirmed: a child may have ended since. */
+  subagents: SubagentInfo[];
   savedAt: number;
   /** Display-only trimmed tip (newest whole turns; inline images placeholders): never a sync base or input. */
   partial?: boolean;
@@ -57,6 +62,7 @@ type StoredSession = Omit<SessionCacheEntryMeta, "key"> & {
   hostId: string;
   savedAt: number;
   json: string;
+  subagents: SubagentInfo[];
   partial?: true;
 };
 
@@ -66,6 +72,7 @@ interface ContextWrite {
   sessionId: string;
   hostId?: string;
   data: SessionData;
+  subagents?: SubagentInfo[];
 }
 
 /** Session ids repeat across hosts, so a transcript belongs to a host and a session. */
@@ -268,6 +275,7 @@ function parseCachedContext(sessionId: string, hostId: string | undefined, raw: 
     if (!context || !Array.isArray(context.messages) || !Array.isArray(context.entryIds)) return null;
     return {
       sessionId, hostId: hostId ?? "local", data: data as unknown as SessionData, savedAt: raw.savedAt,
+      subagents: Array.isArray(raw.subagents) ? raw.subagents.filter((entry): entry is SubagentInfo => isRecord(entry) && typeof entry.id === "string") : [],
       ...(raw.partial === true ? { partial: true } : {}),
     };
   } catch {
@@ -448,8 +456,26 @@ function trimTipView(data: SessionData, maxBytes: number): SessionData | null {
   return { ...baseData, context: { ...contextBase, messages: keptMessages, entryIds: keptIds } };
 }
 
+const ROSTER_TEXT_LENGTH = 200;
+
+/** What the Subagents card draws; the server's answer brings the rest. */
+function rosterForCache(subagents: SubagentInfo[]): SubagentInfo[] {
+  const short = (text: string | undefined) => text?.slice(0, ROSTER_TEXT_LENGTH);
+  return subagents.map(({ id, agent, agentSource, description, status, task, parentToolCallId, index, detached, source, batchSeq, progress }) => ({
+    id, agent, agentSource, description: short(description), status, task: short(task), parentToolCallId, index, detached, source, batchSeq,
+    ...(progress ? {
+      progress: {
+        currentTool: progress.currentTool, lastIntent: short(progress.lastIntent), tokens: progress.tokens, cost: progress.cost,
+        contextTokens: progress.contextTokens, contextWindow: progress.contextWindow, resolvedModel: progress.resolvedModel, durationMs: progress.durationMs,
+      },
+    } : {}),
+  }));
+}
+
 async function storeContext(value: ContextWrite): Promise<void> {
-  const maxBytes = DEFAULT_CAPS.maxEntryBytes;
+  const subagents = rosterForCache(value.subagents ?? []);
+  const rosterBytes = subagents.length > 0 ? new Blob([JSON.stringify(subagents)]).size : 0;
+  const maxBytes = DEFAULT_CAPS.maxEntryBytes - rosterBytes;
   let json = "";
   let bytes = maxBytes + 1;
   let partial = false;
@@ -474,6 +500,7 @@ async function storeContext(value: ContextWrite): Promise<void> {
       }
     }
   }
+  bytes += rosterBytes;
   const key = sessionCacheKey(value.hostId, value.sessionId);
   const now = Date.now();
   await mutateIndex((current, store) => {
@@ -484,7 +511,7 @@ async function storeContext(value: ContextWrite): Promise<void> {
     if (!evicted.has(key) && json !== "") {
       const record: StoredSession = {
         id: sessionRecordId(key), key, sessionId: value.sessionId, hostId: value.hostId ?? "local",
-        lastOpenedAt: now, bytes, savedAt: now, ...(partial ? { partial: true as const } : {}), json,
+        lastOpenedAt: now, bytes, savedAt: now, ...(partial ? { partial: true as const } : {}), json, subagents,
       };
       store.put(record);
     }

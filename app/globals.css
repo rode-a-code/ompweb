@@ -5647,71 +5647,9 @@ html[data-touch-targets="accessible"] :is(
     min-height: 44px;
 }
 
-/* Session cache pill: floats centred over the transcript's bottom edge (CacheStatusBanner). */
-.session-cache-pill {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-width: 0;
-  min-height: 36px;
-  padding: 4px 14px;
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
-  border-radius: 999px;
-  background: var(--bg-panel);
-  box-shadow: var(--shadow-pop);
-  color: var(--text);
-  font-size: 12.5px;
-  font-weight: 500;
-  line-height: 1.35;
-  pointer-events: auto;
-  animation: session-cache-pill-in 250ms var(--ease-out-warm);
-}
-.session-cache-pill[data-cache-state="done"] { border-color: color-mix(in srgb, var(--status-success) 55%, var(--border)); }
-.session-cache-pill[data-cache-state="stale"] { gap: 7px; border-color: color-mix(in srgb, var(--status-warning) 55%, var(--border)); padding: 4px 5px 4px 12px; }
-/* An older copy names its date as well: a second line instead of a cut-off time. */
-.session-cache-pill[data-cache-state="stale"] .session-cache-text { white-space: normal; }
-.session-cache-pill.is-fading { opacity: 0; transition: opacity 700ms var(--ease-out-warm); }
-.session-cache-ring { flex: none; width: 24px; height: 24px; border-radius: 50%; }
-.session-cache-ring.is-indeterminate {
-  border: 2px solid color-mix(in srgb, var(--accent) 22%, transparent);
-  border-top-color: var(--accent);
-  animation: session-cache-spin 900ms linear infinite;
-}
-.session-cache-ring.is-determinate { display: grid; place-items: center; }
-.session-cache-ring.is-determinate > span { width: 18px; height: 18px; border-radius: 50%; background: var(--bg-panel); }
-.session-cache-icon { flex: none; }
-.session-cache-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.session-cache-detail {
-  flex: none;
-  white-space: nowrap;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-dim);
-}
-.session-cache-retry {
-  position: relative;
-  flex: none;
-  height: 26px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--bg);
-  color: var(--text);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-@media (max-width: 640px) {
-  .session-cache-retry::after { content: ""; position: absolute; inset: -9px -6px; }
-}
-@keyframes session-cache-pill-in { from { opacity: 0; transform: translateY(8px); } }
-@keyframes session-cache-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) {
-  .session-cache-pill { animation: none; }
-  .session-cache-pill.is-fading { transition: none; }
-  .session-cache-ring.is-indeterminate { animation: none; }
-}
+/* "Cached – updating…" (CacheStatusBanner): a load that is done within 400 ms never shows it. */
+.session-cache-note { animation: session-cache-note-in 150ms 400ms both; }
+@keyframes session-cache-note-in { from { opacity: 0; } }
 html[data-touch-targets="accessible"] :is(
   .toast-close-button
 ) {

@@ -258,6 +258,10 @@ test("shows the Intelligence Index for the selected model and thinking level bes
   // A level Artificial Analysis did not measure: the model's best, named as another level's, not this one's.
   assert.equal(index([glm], { configuredThinkingLevel: "low", availableThinkingLevels: ["off", "low", "high", "max"] }).label, "Artificial Analysis Intelligence Index: 66 at another thinking level, not at low");
   assert.equal(index([glm], { configuredThinkingLevel: "auto" }).label, "Artificial Analysis Intelligence Index: 66 for the model");
+  // "Level: high" and "Auto: high": the number belongs to the level the label names.
+  assert.equal(index([glm], { configuredThinkingLevel: undefined, observedThinkingLevel: "high" }).label, "Artificial Analysis Intelligence Index: 61 at high thinking");
+  assert.equal(index([glm], { configuredThinkingLevel: "auto", observedThinkingLevel: "high" }).label, "Artificial Analysis Intelligence Index: 61 at high thinking");
+  assert.equal(index([glm], { configuredThinkingLevel: "max", observedThinkingLevel: "high" }).label, "Artificial Analysis Intelligence Index: 66 at max thinking");
   // Only omp's single score is known: it is omp's catalog score for the model, not an Artificial Analysis index.
   const { ...catalogOnly } = glm;
   delete catalogOnly.intelligenceByLevel;
