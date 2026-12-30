@@ -4,6 +4,16 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ---
 
+## [v0.9.0-rode.24] - 2026-12-30
+
+### Added
+- **Three themes: Claude, Messenger and Daylight.** Pick them in the theme menu; OMP Midnight stays the default.
+- **Cache timer.** A small chip beside the context ring (on a phone: in the top bar) says whether the provider still has the chat cached and for how many minutes. Tap it to see what the next message costs with and without the cache. It shows only for providers that report how long they keep the cache, at the moment Anthropic.
+
+### Changed
+- **The loading message is a small pill** at the bottom of the chat instead of a bar across the top: updating, up to date, or offline with "Try again". It appears only when updating takes a moment.
+- **The Tasks and Subagents cards keep their full width.** The arrow that hides the message box now sits inside the header of the lowest card.
+
 ## [v0.9.0-rode.23] - 2026-12-29
 
 ### Changed

@@ -28,6 +28,7 @@ import { useSessionLoadProgress } from "@/lib/session-load-progress";
 import { BtwHistoryDialog, type BtwPanelProps } from "./BtwPanel";
 import OmpWebLogo from "./OmpWebLogo";
 import { CHAT_COLUMN_MAX_WIDTH, MINIMAP_WIDTH } from "@/lib/chat-layout";
+import { promptCacheInfo } from "@/lib/prompt-cache";
 import { WorkspaceState } from "./AppShell-layout";
 import { useAgentSession, type AgentPhase, type NoticeItem, type SubagentInfo } from "@/hooks/useAgentSession";
 import { useAudio } from "@/hooks/useAudio";
@@ -512,7 +513,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
   }, [onAgentEnd]);
 
   const {
-    loading, error, cacheState, cachedAt, messages, entryIds, showPreCompactionHistory, historyViewLoad, streamState,
+    data, loading, error, cacheState, cachedAt, messages, entryIds, showPreCompactionHistory, historyViewLoad, streamState,
     agentRunning, bashRunning, pendingBash, deferredBash, modelNames, modelList, modelsLoading, modelError, modelThinkingLevels, modelThinkingLevelMaps, configuredThinkingLevel, observedThinkingLevel, thinkingLevelDisabled, fastModeEnabled, fastModeActive, slowModeSupported, slowModeEnabled, slowModeScope, usageLimit, scheduledPrompt,
     externalRunActive,
     toolPreset, sessionToolPreset,
@@ -558,6 +559,20 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
     if (!model || (!model.contextWindow && !model.maxTokens)) return null;
     return { contextWindow: model.contextWindow, maxTokens: model.maxTokens };
   }, [displayModelValue, modelList]);
+  // Whether the next message reads the provider's prompt cache. Nothing to tell while the context is rewritten,
+  // from an offline copy, or beside a subagent's transcript.
+  const promptCache = useMemo(() => {
+    if (isCompacting || cacheState === "stale" || selectedSubagentId || !displayModelValue) return null;
+    const { provider, modelId } = displayModelValue;
+    const info = promptCacheInfo(messages, { provider, modelId }, contextUsage?.tokens ?? null);
+    if (!info) return null;
+    const modelName = modelList.find((entry) => entry.provider === provider && entry.id === modelId)?.name
+      ?? modelNames[`${provider}:${modelId}`]
+      ?? modelId;
+    return { info, modelName };
+    // The model's identity, not the wrapper object a streaming frame re-creates.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [messages, displayModelValue?.provider, displayModelValue?.modelId, contextUsage?.tokens, modelList, modelNames, isCompacting, cacheState === "stale", selectedSubagentId]);
 
   const providerUsageContext = useMemo<ProviderUsageContext | null>(
     () => displayModelValue ? { provider: displayModelValue.provider, modelId: displayModelValue.modelId } : null,
@@ -1270,6 +1285,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
       advisorActive={advisorActive}
       onCompact={handleCompact}
       contextUsage={contextUsage}
+      promptCache={promptCache}
       sessionStats={sessionStats}
       modelCapacity={modelCapacity}
       generationSpeed={generationSpeed}
@@ -1450,7 +1466,6 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
       ) : (
       <>
       {hostBanner}
-      <CacheStatusBanner state={cacheState} cachedAt={cachedAt} onRetry={retrySession} inset={CHAT_COLUMN_PADDING} compact={softKeyboardOpen} />
       {/* clip, not just hidden: scrollIntoView (scroll to bottom, search jumps) also
           scrolls a hidden-overflow box, which shifted the transcript up and left a blank
           band above the composer. The class stays as the fallback where clip is unknown. */}
@@ -1575,8 +1590,9 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
             {/* After the live turn, in submission order: what omp does not have yet. */}
             {(promptPending ? heldMessages.filter((held) => held.mode !== "prompt") : heldMessages).map(renderHeld)}
 
-            {/* Room for the attachment chips over the transcript's bottom edge: the last line ends above them. */}
-            <div data-attachment-room style={{ height: attachmentOverlay.height }} />
+            {/* Room for the attachment chips over the transcript's bottom edge: the last line ends above them.
+                The offline pill, which can stay up as long as the server is unreachable, gets its own 48 px. */}
+            <div data-attachment-room style={{ height: attachmentOverlay.height + (cacheState === "stale" ? 48 : 0) }} />
             </div>
           </div>
         </div>
@@ -1600,6 +1616,16 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
               messageRefs={messageRefs}
             />
           </div>
+        )}
+        {/* A session the server no longer has clears `data`: nothing is up to date then. */}
+        {data && (
+          <CacheStatusBanner
+            key={session?.id ?? sessionIdRef.current}
+            state={cacheState}
+            cachedAt={cachedAt}
+            onRetry={retrySession}
+            bottom={8 + attachmentOverlay.height}
+          />
         )}
         {/* The composer's attachment chips (ChatInput portals them into the inner column) lie over the transcript's
             bottom edge instead of cutting it with a band of their own. The strip takes no pointer, so the transcript
@@ -1633,7 +1659,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
           being clipped off the bottom. */}
       <div className="relative" style={{ display: composerMinimized ? "none" : "flex", flexDirection: "column", minHeight: 0 }}>
         {/* Minimize chevron above the composer area (not while the phone keyboard is up). */}
-        {/* With a Tasks or Subagents card it sits beside that card instead (ComposerPanels). */}
+        {/* With a Tasks or Subagents card it sits in that card's header instead (ComposerPanels). */}
         {!softKeyboardOpen && !hasStatusHostRow && (
           <div style={{ padding: `0 ${CHAT_COLUMN_PADDING}px`, flexShrink: 0 }}>
             <div style={{ maxWidth: CHAT_COLUMN_MAX_WIDTH, margin: "0 auto", display: "flex", justifyContent: "center" }}>

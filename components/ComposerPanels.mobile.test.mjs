@@ -199,20 +199,63 @@ test("expanded cards keep the desktop cap on a desktop", () => {
 
 // ---- the cards' width -----------------------------------------------------------
 
-test("a long live status ellipsizes inside its card instead of pushing the count and the minimize button off a phone", () => {
+test("a long live status ellipsizes inside its card instead of pushing the count and the header controls off a phone", () => {
   phone();
   const status = "Running tools: bash, bash, bash, read, edit, grep, grep, grep and then some more tools with long names";
   const view = renderPanels({ todoPhases: plan(3, 13), liveStatus: status, onMinimize() {}, onShowGoal() {} });
-  const wrapper = view.container.firstElementChild;
+  const grid = view.container.firstElementChild;
   // The track may shrink to nothing: an automatic one grows to the nowrap status and widens the card past the
   // phone, where the transcript box would scroll sideways.
-  assert.equal(wrapper.style.gridTemplateColumns, "minmax(0, 1fr)");
+  assert.equal(grid.style.gridTemplateColumns, "minmax(0, 1fr)");
   const live = screen.getByRole("status");
   assert.equal(live.textContent, status);
   assert.equal(live.style.textOverflow, "ellipsis");
   assert.equal(live.style.whiteSpace, "nowrap");
-  assert.ok(wrapper.contains(screen.getByRole("button", { name: "Minimize input" })), "the minimize button stays beside the card");
+  const card = screen.getByRole("region", { name: "Tasks" });
+  const wrapper = card.parentElement;
+  assert.equal(wrapper.parentElement, grid);
+  assert.equal(wrapper.style.position, "relative");
+  const minimize = screen.getByRole("button", { name: "Minimize input" });
+  assert.equal(minimize.parentElement, wrapper, "the minimize button is a sibling of the card, not nested in its header");
+  assert.equal(minimize.style.position, "absolute");
+  const goal = screen.getByRole("button", { name: "Show goal" });
+  assert.equal(goal.style.position, "absolute");
+  const taken = parseFloat(minimize.style.width) + parseFloat(goal.style.width);
+  assert.equal(wrapper.style.getPropertyValue("--card-header-room"), `${taken}px`, "the header keeps the buttons' room free");
+  const header = card.querySelector("button");
+  assert.equal(header.style.height, minimize.style.height, "the buttons are as tall as the header");
+  assert.equal(header.style.paddingRight, "calc(12px + var(--card-header-room, 0px))");
   assert.ok(wrapper.contains(screen.getByText("3/13 complete")), "and the count inside it");
+});
+
+test("an expanded card's body spans the full card, with the controls out of flow over the header", () => {
+  phone();
+  renderPanels({
+    todoPhases: plan(3, 13),
+    subagents: roster(1, "started"),
+    defaultExpanded: true,
+    onMinimize() {},
+    onShowGoal() {},
+  });
+  const todoCard = tasksCard();
+  const todoWrapper = todoCard.parentElement;
+  assert.equal(todoWrapper.style.getPropertyValue("--card-header-room"), "0px", "not the lowest card: no room reserved");
+  assert.equal(todoWrapper.contains(screen.queryByRole("button", { name: "Minimize input" })), false);
+  assert.equal(todoCard.querySelector("button").style.paddingRight, "calc(12px + var(--card-header-room, 0px))");
+  assert.equal(todoCard.parentElement, todoWrapper, "the todo card is the full-width child");
+
+  const agentsCard = subagentsCard();
+  const agentsWrapper = agentsCard.parentElement;
+  assert.equal(agentsWrapper.style.position, "relative");
+  const minimize = screen.getByRole("button", { name: "Minimize input" });
+  assert.equal(minimize.parentElement, agentsWrapper);
+  assert.equal(agentsCard.contains(minimize), false, "not inside the card or its header button");
+  assert.equal(minimize.style.position, "absolute");
+  assert.equal(agentsWrapper.contains(screen.getByRole("button", { name: "Show goal" })), true);
+  const body = agentsCard.querySelector(".animate-slide-down");
+  assert.ok(body, "expanded body renders");
+  assert.equal(body.parentElement, agentsCard, "the body is not inside a narrowed column beside the controls");
+  assert.equal(agentsCard.parentElement, agentsWrapper);
 });
 
 // ---- the transcript floor ------------------------------------------------------

@@ -97,14 +97,14 @@ export function ThemeSwitcher() {
         break;
       case "ArrowRight":
         e.preventDefault();
-        // If in light column (0..3), jump to dark column
+        // If in light column, jump to dark column
         if (i < LIGHT_THEMES.length) {
           setActiveIndex(Math.min(ALL_OPTIONS.length - 2, i + LIGHT_THEMES.length));
         }
         break;
       case "ArrowLeft":
         e.preventDefault();
-        // If in dark column (4..13), jump to light column
+        // If in dark column, jump to light column
         if (i >= LIGHT_THEMES.length && i < ALL_OPTIONS.length - 1) {
           setActiveIndex(Math.min(LIGHT_THEMES.length - 1, i - LIGHT_THEMES.length));
         }

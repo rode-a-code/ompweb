@@ -5,6 +5,9 @@ import { Ban, CheckCircle2, ChevronDown, Circle, CircleAlert, CircleDotDashed, L
 import { useI18n } from "@/lib/i18n";
 import type { TodoItem, TodoPhase } from "@/lib/pi-types";
 
+/** Header row of the Tasks and Subagents cards; ComposerPanels lays its buttons over it at the same height. */
+export const CARD_HEADER_HEIGHT = 32;
+
 function TodoStatusIcon({ status }: { status: TodoItem["status"] }) {
   const props = { size: 14, strokeWidth: 1.8, "aria-hidden": true as const };
   if (status === "completed") return <CheckCircle2 {...props} color="var(--accent)" />;
@@ -71,6 +74,7 @@ export function TodoList({ phases = [], liveStatus = null, collapsible = false, 
 
   const headerRowClass = "flex items-center gap-2 px-3 py-2 text-xs text-text-muted";
   const headerBorderClass = collapsed ? "" : "border-b border-border";
+  const headerRowStyle = { height: CARD_HEADER_HEIGHT, paddingRight: "calc(12px + var(--card-header-room, 0px))" };
   const progress = t("chatWindow.todoProgress", { done, total: tasks.length });
   // Merged live status (#245): sits in this already-present header row so
   // it changes in place instead of mounting a separate line above the
@@ -100,7 +104,7 @@ export function TodoList({ phases = [], liveStatus = null, collapsible = false, 
           onClick={() => setCollapsed((value) => !value)}
           title={collapsed ? t("chatWindow.expandPanel") : t("chatWindow.collapsePanel")}
           className={`${headerRowClass} ${headerBorderClass} w-full cursor-pointer text-left`}
-          style={{ background: "none" }}
+          style={{ ...headerRowStyle, background: "none" }}
         >
           <ListChecks size={15} strokeWidth={1.8} aria-hidden />
           <strong className="font-medium text-text">{t("chatWindow.todoList")}</strong>
@@ -118,7 +122,7 @@ export function TodoList({ phases = [], liveStatus = null, collapsible = false, 
           />
         </button>
       ) : (
-        <div className={`${headerRowClass} ${headerBorderClass}`}>
+        <div className={`${headerRowClass} ${headerBorderClass}`} style={headerRowStyle}>
           <ListChecks size={15} strokeWidth={1.8} aria-hidden />
           <strong className="font-medium text-text">{t("chatWindow.todoList")}</strong>
           {liveStatusNode}

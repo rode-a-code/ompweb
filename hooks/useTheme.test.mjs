@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import test, { afterEach } from "node:test";
 const { act, cleanup, renderHook } = await import("@testing-library/react/pure.js");
 
-const { nextThemePreference, resolveTheme, isDarkTheme, LIGHT_THEMES, DARK_THEMES, ALL_THEMES, useTheme } = await import("./useTheme.ts");
+const { nextThemePreference, resolveTheme, isDarkTheme, ALL_THEMES, useTheme } = await import("./useTheme.ts");
 
 afterEach(cleanup);
 
@@ -26,12 +26,11 @@ test("resolves the omp theme independently of the operating system preference", 
 });
 
 test("correctly classifies light and dark themes", () => {
-  for (const theme of LIGHT_THEMES) {
-    assert.equal(isDarkTheme(theme.id), false, `${theme.id} should be light`);
+  // List membership drives the switcher's columns and the `dark` class; each entry's mode must agree with it.
+  for (const theme of ALL_THEMES) {
+    assert.equal(isDarkTheme(theme.id), theme.mode === "dark", `${theme.id} should be ${theme.mode}`);
   }
-  for (const theme of DARK_THEMES) {
-    assert.equal(isDarkTheme(theme.id), true, `${theme.id} should be dark`);
-  }
+  assert.equal(new Set(ALL_THEMES.map((theme) => theme.id)).size, ALL_THEMES.length, "theme ids are unique");
 });
 
 test("resolves custom themes directly", () => {
@@ -39,6 +38,9 @@ test("resolves custom themes directly", () => {
   assert.equal(resolveTheme("nord"), "nord");
   assert.equal(resolveTheme("catppuccin-latte"), "catppuccin-latte");
   assert.equal(resolveTheme("tokyo-night"), "tokyo-night");
+  assert.equal(resolveTheme("claude"), "claude");
+  assert.equal(resolveTheme("messenger"), "messenger");
+  assert.equal(resolveTheme("daylight"), "daylight");
 });
 
 test("nextThemePreference toggles custom dark themes to light and custom light themes to dark", () => {
@@ -47,6 +49,9 @@ test("nextThemePreference toggles custom dark themes to light and custom light t
   assert.equal(nextThemePreference("tokyo-night"), "light");
   assert.equal(nextThemePreference("catppuccin-latte"), "dark");
   assert.equal(nextThemePreference("one-light"), "dark");
+  assert.equal(nextThemePreference("claude"), "light");
+  assert.equal(nextThemePreference("messenger"), "light");
+  assert.equal(nextThemePreference("daylight"), "dark");
 });
 
 test("each theme's browser chrome color is its CSS --bg-panel, the top bar's color", async () => {
@@ -58,6 +63,84 @@ test("each theme's browser chrome color is its CSS --bg-panel, the top bar's col
     // The first `:root` block holds the self-hosted font variables; take the one that sets --bg-panel.
     const match = css.match(new RegExp(`(^|, )${selector.replace(".", "\\.")} \\{[^}]*--bg-panel:\\s*(#[0-9A-Fa-f]{6})`, "m"));
     assert.equal(match?.[2].toUpperCase(), panel, id);
+  }
+});
+
+// A theme the pre-paint script does not know paints as omp on load and flips after hydration.
+test("the pre-paint script applies every theme of the list as the hook will after hydration", async (t) => {
+  const html = await readFile(new URL("../app/index.html", import.meta.url), "utf8");
+  const source = html.match(/<script>([^<]*getItem\("omp-theme"\)[^<]*)<\/script>/)?.[1];
+  assert.ok(source, "the pre-paint theme script is in app/index.html");
+  const prepaint = new Function(source);
+  const root = document.documentElement;
+  const original = { class: root.getAttribute("class"), theme: root.getAttribute("data-theme"), preference: localStorage.getItem("omp-theme") };
+  t.after(() => {
+    for (const [attribute, value] of [["class", original.class], ["data-theme", original.theme]]) {
+      if (value === null) root.removeAttribute(attribute);
+      else root.setAttribute(attribute, value);
+    }
+    if (original.preference === null) localStorage.removeItem("omp-theme");
+    else localStorage.setItem("omp-theme", original.preference);
+  });
+  const paint = (preference) => {
+    localStorage.setItem("omp-theme", preference);
+    root.removeAttribute("class");
+    root.removeAttribute("data-theme");
+    prepaint();
+  };
+  for (const { id } of ALL_THEMES) {
+    paint(id);
+    assert.equal(root.getAttribute("data-theme"), id, `${id} before hydration`);
+    const expected = id === "omp" ? ["omp"] : [...(isDarkTheme(id) ? ["dark"] : []), `theme-${id}`];
+    assert.deepEqual([...root.classList].sort(), expected.sort(), `${id} classes before hydration`);
+  }
+  paint("system");
+  assert.equal(root.getAttribute("data-theme"), "light", "system follows the OS, light here, before hydration");
+  paint("no-such-theme");
+  assert.equal(root.getAttribute("data-theme"), "omp", "an unknown stored theme falls back to omp");
+});
+
+function luminance(hex) {
+  const [r, g, b] = [1, 3, 5]
+    .map((at) => Number.parseInt(hex.slice(at, at + 2), 16) / 255)
+    .map((channel) => (channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrast(foreground, background) {
+  const [hi, lo] = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/** Custom properties of one rule of globals.css, by its selector. */
+function palette(css, selector) {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const body = css.match(new RegExp(`${escaped} \\{([^}]*)\\}`))?.[1];
+  assert.ok(body, `${selector} rule in globals.css`);
+  return Object.fromEntries([...body.matchAll(/(--[a-z0-9-]+):\s*([^;]+);/g)].map(([, name, value]) => [name, value.trim()]));
+}
+
+test("Claude, Messenger and Daylight keep WCAG AA (4.5:1) for text, links and status colours", async () => {
+  const css = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
+  const surfaces = ["--bg", "--bg-panel"];
+  const status = ["--status-error", "--status-success", "--status-warning", "--status-modified", "--status-renamed"];
+  const assertReadable = (theme, foreground, background, label) => {
+    const ratio = contrast(foreground, background);
+    assert.ok(ratio >= 4.5, `${theme}: ${label} ${foreground} on ${background} is ${ratio.toFixed(2)}:1`);
+  };
+  for (const id of ["claude", "messenger", "daylight"]) {
+    const vars = palette(css, `html[data-theme="${id}"], html.theme-${id}`);
+    for (const foreground of ["--text", "--text-muted", "--text-dim", "--accent", ...status]) {
+      for (const background of surfaces) assertReadable(id, vars[foreground], vars[background], `${foreground} on ${background}`);
+    }
+    assertReadable(id, vars["--on-accent"], vars["--accent-strong"], "on-accent on accent-strong");
+    assertReadable(id, vars["--text"], vars["--user-bg"], "text on user-bg");
+  }
+  // Messenger's bubble is its accent blue: every text colour read inside it takes these overrides.
+  const bubble = palette(css, 'html:is([data-theme="messenger"], .theme-messenger) .chat-message-card.chat-user-bubble');
+  const messenger = palette(css, 'html[data-theme="messenger"], html.theme-messenger');
+  for (const name of ["--text", "--text-muted", "--text-dim", "--accent"]) {
+    assertReadable("messenger bubble", bubble[name], messenger["--user-bg"], `${name} on the bubble`);
   }
 });
 
@@ -123,6 +206,10 @@ test("browser chrome follows the selected theme and only follows OS changes in s
   assertTheme("dracula", "#21222C", true, ["dark", "theme-dracula"]);
   await act(() => hook.result.current.setTheme("catppuccin-latte"));
   assertTheme("catppuccin-latte", "#E6E9EF", false, ["theme-catppuccin-latte"]);
+  await act(() => hook.result.current.setTheme("claude"));
+  assertTheme("claude", "#1F1E1D", true, ["dark", "theme-claude"]);
+  await act(() => hook.result.current.setTheme("daylight"));
+  assertTheme("daylight", "#FFFFFF", false, ["theme-daylight"]);
   await act(() => hook.result.current.setTheme("system"));
   assertTheme("dark", "#231F1B", true, ["dark", "theme-dark"], "system");
   await changeOS(false);

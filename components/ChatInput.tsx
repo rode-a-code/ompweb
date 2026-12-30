@@ -15,7 +15,10 @@ import { toastBtwError } from "@/hooks/useBtw";
 import type { GenerationSpeedInfo, SessionStatsInfo, SlowModeScope, UsageLimitState } from "@/lib/pi-types";
 import type { SttAfter } from "@/lib/stt";
 import { formatCompactNumber, formatPercent } from "@/lib/format";
+import { getMenuBoundary } from "@/lib/menu-boundary";
 import { ContextDetailPanel } from "./ComposerPanels";
+import { PromptCacheControl, type PromptCacheControlHandle } from "./PromptCacheControl";
+import type { PromptCacheInfo } from "@/lib/prompt-cache";
 import { RecordingDeck } from "./RecordingDeck";
 import { beginDraftSubmission, clearDraft, consumeDraft, endDraftSubmission, getDraft, getDraftRevision, isSameDraft, markDraftEdited, mergeRecoveredText, moveDraftSubmissions, recoverDraft, requiresPromptMode, setDraft, subscribeDraftConsumption, subscribeDraftRecovery, type ChatDraft, type ChatDraftImage } from "@/lib/draft-store";
 import { expandWebSlashCommand } from "@/lib/web-slash-commands";
@@ -263,6 +266,8 @@ interface Props {
   contextUsage?: { percent: number | null; contextWindow: number; tokens: number | null } | null;
   /** Session stats shown in the context ring popover. */
   sessionStats?: SessionStatsInfo | null;
+  /** Whether the next message reads the provider's prompt cache, and the selected model's display name; null hides the chip. */
+  promptCache?: { info: PromptCacheInfo; modelName: string } | null;
   /** Mobile top-bar mount point for the session information control. */
   sessionInfoContainer?: HTMLDivElement | null;
   /** Mount point for the attachment chips over the transcript's bottom edge (ChatWindow), so they cut no band
@@ -325,19 +330,6 @@ const COMPOSITION_END_ENTER_GRACE_MS = 100;
 // ancestor and pick the side (above/below the input) with more room, then cap
 // the menu height so it never overflows that boundary.
 const MENU_EDGE_PAD = 8;
-
-function getMenuBoundary(el: HTMLElement | null): { top: number; bottom: number } {
-  if (typeof window === "undefined" || !el) return { top: 0, bottom: 0 };
-  let node: HTMLElement | null = el.parentElement;
-  while (node && node !== document.body && node !== document.documentElement) {
-    if (getComputedStyle(node).overflowY !== "visible") {
-      const rect = node.getBoundingClientRect();
-      return { top: rect.top, bottom: rect.bottom };
-    }
-    node = node.parentElement;
-  }
-  return { top: 0, bottom: window.innerHeight };
-}
 
 type MenuPlacement = "up" | "down";
 
@@ -417,6 +409,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   onCompact,
   contextUsage,
   sessionStats,
+  promptCache,
   sessionInfoContainer,
   attachmentLayer = null,
   modelCapacity,
@@ -572,6 +565,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const thinkingDropdownRef = useRef<HTMLDivElement>(null);
   const contextWrapRef = useRef<HTMLDivElement>(null);
   const contextReturnFocusRef = useRef<HTMLElement | null>(null);
+  const promptCacheRef = useRef<PromptCacheControlHandle>(null);
   const plusMenuRef = useRef<HTMLDivElement>(null);
   const historyMenuRef = useRef<HTMLDivElement>(null);
   const slashMenuRef = useRef<HTMLDivElement>(null);
@@ -4217,7 +4211,23 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
 
             {/* Desktop keeps the control in the composer; mobile uses the header mount. */}
             {onCompact && (
-              <div ref={setComposerContextContainer} style={{ display: isMobile ? "none" : undefined, flexShrink: 0 }} />
+              <div ref={setComposerContextContainer} style={{ display: isMobile ? "none" : "flex", alignItems: "center", gap: 2, flexShrink: 0 }} />
+            )}
+            {/* Prompt cache chip, mounted directly left of the ring. Its own portal, so it keeps that place when it comes and goes. */}
+            {onCompact && contextContainer && createPortal(
+              <div style={{ display: "flex", alignItems: "center", flexShrink: 0 }}>
+                {promptCache && (
+                  <PromptCacheControl
+                    ref={promptCacheRef}
+                    info={promptCache.info}
+                    modelName={promptCache.modelName}
+                    isMobile={isMobile}
+                    running={isStreaming}
+                    onOpenChange={(open) => { if (open) setContextOpen(false); }}
+                  />
+                )}
+              </div>,
+              contextContainer,
             )}
             {onCompact && contextContainer && createPortal(
               <div
@@ -4226,7 +4236,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               >
                 <button
                   type="button"
-                  onClick={() => setContextOpen((open) => !open)}
+                  onClick={() => { promptCacheRef.current?.close(); setContextOpen((open) => !open); }}
                   title={ringTitle}
                   aria-label={t("composerContext.title")}
                   aria-expanded={contextOpen}

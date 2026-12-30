@@ -442,10 +442,12 @@ test("a saved transcript shows an 'updating' pill and holds the composer until t
   const view = await mountChat("s1", { early: true });
   assert.ok(within(view.container).queryByText("old answer"), "the saved transcript is on screen");
   assert.equal(within(view.container).queryByText(translate("chatWindow.loadingSession")), null, "no loading screen");
+  assert.equal(view.container.querySelector('[data-cache-state="cached"]'), null, "the pill does not flash before 400 ms");
+  await settle(450);
   const pill = view.container.querySelector('[data-cache-state="cached"]');
-  assert.ok(pill, "the pill is mounted");
+  assert.ok(pill, "the pill is mounted once the load took a moment");
   assert.ok(pill.textContent.startsWith(translate("sessionCache.updating")), pill.textContent);
-  assert.match(pill.textContent, /Waiting for the server… \d+ s/, "the pill says which stage the load is at");
+  assert.ok(pill.querySelector(".session-cache-ring"), "the pill shows the progress ring");
   await typeAndSubmit(view, "typed too early");
   assert.deepEqual(postedMessages(), [], "nothing is sent from a transcript the server has not confirmed");
   assert.equal(world.posted.some((message) => message.op === "outbox_add"), false);
@@ -453,7 +455,10 @@ test("a saved transcript shows an 'updating' pill and holds the composer until t
   serve("s1", [user("old question"), reply("old answer"), reply("fresh", 3)]);
   held.resolve(Response.json(sessionBody("s1", world.sessions.get("s1"))));
   await settle();
-  assert.equal(view.container.querySelector("[data-cache-state]"), null, "the pill is gone once the server has answered");
+  assert.equal(view.container.querySelector('[data-cache-state="cached"]'), null, "the updating pill is replaced once the server has answered");
+  const done = view.container.querySelector('[data-cache-state="done"]');
+  assert.ok(done, "the pill confirms the transcript is up to date");
+  assert.ok(done.textContent.includes(translate("sessionCache.upToDate")), done.textContent);
   assert.ok(within(view.container).queryByText("fresh"));
 });
 
@@ -463,7 +468,7 @@ test("an unreachable server leaves the saved transcript under an offline banner 
   const view = await mountChat();
   const banner = view.container.querySelector('[data-cache-state="stale"]');
   assert.ok(banner, "the banner is mounted");
-  assert.match(banner.textContent, /Offline – showing cached session from /);
+  assert.ok(banner.textContent.includes(translate("sessionCache.offline", { time: "" })), banner.textContent);
   assert.ok(within(view.container).queryByText("old answer"), "the saved transcript stays on screen");
   assert.equal(within(view.container).queryByRole("alert"), null, "no error screen or alert");
   await typeAndSubmit(view, "while offline");
@@ -473,8 +478,20 @@ test("an unreachable server leaves the saved transcript under an offline banner 
   serve("s1", [user("old question"), reply("old answer"), reply("back online", 3)]);
   await act(async () => { fireEvent.click(within(banner).getByRole("button", { name: translate("chatWindow.retry") })); });
   await settle();
-  assert.equal(view.container.querySelector("[data-cache-state]"), null);
+  assert.equal(view.container.querySelector("[data-cache-state]")?.getAttribute("data-cache-state"), "done", "the offline pill confirms the retry worked");
   assert.ok(within(view.container).queryByText("back online"));
+});
+
+test("a session deleted elsewhere is not called up to date when the retry finds it gone", async () => {
+  await saved("s1", [user("old question"), reply("old answer")]);
+  world.loadAnswer = networkDown;
+  const view = await mountChat();
+  const pill = view.container.querySelector('[data-cache-state="stale"]');
+  world.loadAnswer = () => Response.json({}, { status: 404 });
+  await act(async () => { fireEvent.click(within(pill).getByRole("button", { name: translate("chatWindow.retry") })); });
+  await settle();
+  assert.equal(view.container.querySelectorAll("[data-cache-state]").length, 0);
+  assert.equal(within(view.container).queryAllByText("old answer").length, 0);
 });
 
 test("a transcript the server has answered shows no cache banner and takes input as before", async () => {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
   Activity, Bot, Check, ChevronDown, ChevronsDown, Copy,
   CircleDollarSign, Clock3, Cpu, Gauge, GitBranch, Loader2, Network, RefreshCw,
@@ -16,7 +16,7 @@ import { formatCompactNumber, formatPercent, getCacheHitRate } from "@/lib/forma
 import { isRecord } from "@/lib/type-guards";
 import type { SessionUsage, SessionUsageSums } from "@/lib/session-usage";
 import { copyText } from "@/lib/clipboard";
-import { TodoList } from "./TodoList";
+import { CARD_HEADER_HEIGHT, TodoList } from "./TodoList";
 import { SubagentStatusIcon } from "./SubagentStatusIcon";
 import { BtwPanel, type BtwPanelProps } from "./BtwPanel";
 import { GoalIconButton } from "./ChatInput-banners";
@@ -59,6 +59,10 @@ function isRunningSubagent(subagent: SubagentInfo): boolean {
 // Expanded card bodies are capped lower at phone width, where the composer
 // shares a short screen with the transcript (desktop keeps min(30vh, 240px)).
 const MOBILE_CARD_BODY_MAX_HEIGHT = "min(120px, 30dvh)";
+
+// Overlaid header controls (minimize / show goal): the header reserves their room through --card-header-room.
+const CARD_CONTROL_WIDTH = 36;
+const CARD_CONTROL_WIDTH_MOBILE = 40;
 
 function SubagentStatusBadge({ subagent }: { subagent: SubagentInfo }) {
   return <SubagentStatusIcon status={subagent.status} live={subagent.source !== "history"} />;
@@ -263,7 +267,7 @@ function SubagentsPanel({ subagents, onSelectSubagent, defaultExpanded = false, 
         onClick={() => setCollapsed((value) => { saveCollapsed(SUBAGENTS_COLLAPSED_STORAGE_KEY, !value); return !value; })}
         title={collapsed ? t("chatWindow.expandPanel") : t("chatWindow.collapsePanel")}
         className={`ui-focus-ring flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-xs text-text-muted ${collapsed ? "" : "border-b border-border"}`}
-        style={{ background: "none" }}
+        style={{ background: "none", height: CARD_HEADER_HEIGHT, paddingRight: "calc(12px + var(--card-header-room, 0px))" }}
       >
         <Network size={14} strokeWidth={1.8} aria-hidden />
         <strong className="font-medium text-text">{t("chatWindow.subagentsPanel")}</strong>
@@ -414,7 +418,7 @@ export function ComposerPanels({ todoPhases, subagents, onSelectSubagent, btw = 
    * row; when neither exists the caller keeps the standalone bar so the
    * status is never hidden. */
   liveStatus?: string | null;
-  /** Hides the composer. The button sits beside the lowest card's header, so
+  /** Hides the composer. The button sits in the lowest card's header row, so
    * it needs no row of its own; with no card the caller places it. */
   onMinimize?: () => void;
   /** Set while the goal bar is collapsed: its icon sits left of the minimize button. */
@@ -425,31 +429,49 @@ export function ComposerPanels({ todoPhases, subagents, onSelectSubagent, btw = 
   const cards = useComposerCardVisibility(todoPhases, subagents);
   if (!cards.todo && !cards.subagents && !btw) return null;
   const bodyMaxHeight = cards.isMobile ? MOBILE_CARD_BODY_MAX_HEIGHT : undefined;
-  // The wrapper is there for every card, so a card keeps its state when the button moves to the other one.
-  const beside = (lowest: boolean, card: ReactNode) => (
-    <div style={{ display: "flex", alignItems: "flex-start", gap: 4 }}>
-      <div style={{ flex: 1, minWidth: 0 }}>{card}</div>
-      {lowest && onMinimize && onShowGoal && <GoalIconButton onClick={onShowGoal} style={{ width: 32, height: 34 }} />}
-      {lowest && onMinimize && (
-        <button
-          type="button"
-          onClick={onMinimize}
-          title={t("chatWindow.minimizeComposer")}
-          aria-label={t("chatWindow.minimizeComposer")}
-          className="ui-focus-ring composer-minimize flex shrink-0 cursor-pointer items-center justify-center text-text-dim hover:bg-bg-hover hover:text-text-muted"
-          style={{ width: 32, height: 34, padding: 0, background: "none", border: "none", borderRadius: "var(--radius-control)" }}
-        >
-          <ChevronsDown size={14} strokeWidth={1.8} aria-hidden="true" />
-        </button>
-      )}
-    </div>
-  );
+  // The wrapper is there for every card, so a card keeps its state when the controls move to the other one.
+  const controlWidth = cards.isMobile ? CARD_CONTROL_WIDTH_MOBILE : CARD_CONTROL_WIDTH;
+  const withControls = (lowest: boolean, card: ReactNode) => {
+    const minimize = lowest ? onMinimize : undefined;
+    const goal = minimize && onShowGoal;
+    const room = minimize ? controlWidth * (goal ? 2 : 1) : 0;
+    return (
+      <div style={{ position: "relative", minWidth: 0, "--card-header-room": `${room}px` } as CSSProperties}>
+        {card}
+        {goal && (
+          <GoalIconButton
+            onClick={goal}
+            style={{
+              position: "absolute", top: 1, right: 1 + controlWidth, width: controlWidth, height: CARD_HEADER_HEIGHT,
+              padding: 0, borderRadius: 0, borderLeft: "1px solid var(--border)",
+            }}
+          />
+        )}
+        {minimize && (
+          <button
+            type="button"
+            onClick={minimize}
+            title={t("chatWindow.minimizeComposer")}
+            aria-label={t("chatWindow.minimizeComposer")}
+            className="ui-focus-ring composer-minimize flex shrink-0 cursor-pointer items-center justify-center text-text-dim hover:bg-bg-hover hover:text-text-muted"
+            style={{
+              position: "absolute", top: 1, right: 1, width: controlWidth, height: CARD_HEADER_HEIGHT,
+              padding: 0, border: "none", borderLeft: goal ? "none" : "1px solid var(--border)",
+              borderRadius: "0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px) 0",
+            }}
+          >
+            <ChevronsDown size={14} strokeWidth={1.8} aria-hidden="true" />
+          </button>
+        )}
+      </div>
+    );
+  };
   return (
     // The track may shrink to nothing: with an automatic one a card's nowrap live status would widen the track past
-    // the phone, pushing the count and the minimize button off-screen (the card ellipsizes its status instead).
+    // the phone, pushing the count, chevron and overlaid header controls off-screen (the card ellipsizes its status instead).
     <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 6, marginBottom: 8 }}>
       {btw && <BtwPanel key={btw.record.id} {...btw} />}
-      {cards.todo && beside(!cards.subagents, (
+      {cards.todo && withControls(!cards.subagents, (
         <TodoList
           phases={todoPhases}
           liveStatus={liveStatus}
@@ -460,7 +482,7 @@ export function ComposerPanels({ todoPhases, subagents, onSelectSubagent, btw = 
           bodyMaxHeight={bodyMaxHeight}
         />
       ))}
-      {cards.subagents && beside(true, (
+      {cards.subagents && withControls(true, (
         <SubagentsPanel
           subagents={subagents}
           onSelectSubagent={onSelectSubagent}

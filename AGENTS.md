@@ -294,7 +294,8 @@ components/
   SessionSidebar.tsx  session tree + FileExplorer; with a linked host the workspaces group per host (`HostGroup`), keyed by `hostProjectKey` (`lib/project-ordering.ts`: bare path on this machine, `<hostId>:<path>` elsewhere)
   ChatWindow.tsx      chat composition + completion sound wrapper
   AppWorker.tsx       mounted once in app/client.tsx: registers the worker, shows the update and install toasts
-  CacheStatusBanner.tsx  "Cached – updating…" pill / read-only "Offline" bar above the transcript (one line while the phone keyboard is up)
+  CacheStatusBanner.tsx  pill floating over the transcript's bottom edge: saved copy updating (after 400 ms, with the download's progress), "Up to date", "Offline" with Retry
+  PromptCacheControl.tsx  chip beside the context ring (phone: top bar): whether the next message reads the provider's prompt cache, for how long and at what cost (`lib/prompt-cache.ts`)
   ChatInput.tsx       input bar + model/thinking/tools/compact controls; the model picker lists newest released first (lib/model-order.ts) with each model's score (Artificial Analysis Intelligence Index per level, else omp's catalog score, named as such), the bottom bar shows that score for the selected model and thinking level
   ChatInput-model-picker.tsx  nested model picker (provider rail + models pane; search results are flat across providers), the score per row, same-name twins told apart by their id tail, and the Artificial Analysis credit (only when it has per-level scores)
   IntelligenceKeySetting.tsx Settings → AI Model Defaults: Artificial Analysis API key field (saved on the server, never shown again)

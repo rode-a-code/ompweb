@@ -688,7 +688,7 @@ function UserMessageView({ message, cwd, onOpenFile, sessionId, entryId, onFork,
     >
       <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", maxWidth: "85%", minWidth: 0 }}>
         <div
-          className="chat-message-card"
+          className="chat-message-card chat-user-bubble"
           ref={bodyRef}
           data-selection-scope="message"
           data-overflow={hasOverflow && !expanded ? "true" : undefined}
@@ -1042,7 +1042,7 @@ export function HeldMessageView({ held, hostLabel, onDelete, onRetry, onRetryNow
     <div data-held-message={held.state} style={{ marginBottom: 18, display: "flex", flexDirection: "column", alignItems: "flex-end", paddingRight: 6 }}>
       <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", maxWidth: "85%", minWidth: 0 }}>
         <div
-          className="chat-message-card"
+          className="chat-message-card chat-user-bubble"
           style={{
             maxWidth: "100%", minWidth: 0, background: "var(--user-bg)", border: "none", borderLeft: "3px solid var(--accent)",
             borderRadius: "var(--radius-card)", padding: "8px 12px", fontSize: "var(--chat-user-font-size)",

@@ -109,6 +109,8 @@ export interface AssistantMessage {
     cacheRead: number;
     cacheWrite: number;
     totalTokens?: number;
+    /** Cache-write tokens per lifetime (Anthropic only, only when something was written). */
+    cttl?: { ephemeral1h?: number; ephemeral5m?: number };
     cost: {
       input: number;
       output: number;

@@ -2079,6 +2079,7 @@ export function AppShell({ appName }: { appName: string }) {
     const content = mobileToolsContentRef.current;
     const right = header?.querySelector<HTMLElement>("[data-topbar-right-group]");
     const tools = header?.querySelector<HTMLElement>(".shell-topbar-tools");
+    const sessionInfo = header?.querySelector<HTMLElement>(".shell-session-info");
     if (!header || !details || !content || !right || !tools) return;
     const update = () => {
       const hadControlsFocus = content.contains(document.activeElement);
@@ -2107,16 +2108,26 @@ export function AppShell({ appName }: { appName: string }) {
       if (closed) details.open = false;
       content.style.display = display;
       content.style.visibility = visibility;
-      // Title pill: same inset on both sides = widest real cluster (+8px gap), so it
-      // is truly centered and never under a control. Expand the tools only if the
-      // pill still keeps >= 200px (the container-query hide threshold) with them.
-      header.style.setProperty(
-        "--topbar-side",
-        `${Math.ceil(Math.max(tools.offsetLeft + tools.offsetWidth, header.clientWidth - right.offsetLeft)) + 8}px`,
-      );
-      const titleFits = header.querySelector(".shell-topbar-center") === null
-        || 2 * Math.max(leftNeed, rightNeed) + 216 <= header.clientWidth;
-      const compact = required > header.clientWidth || !titleFits;
+      const toolsRight = Math.ceil(tools.offsetLeft + tools.offsetWidth);
+      if (isMobile) {
+        // Phone: the clusters differ (the cache chip and ring sit right), so the title is inset
+        // after the left tools and before the right group, +8px each, and fills what is left.
+        header.style.setProperty("--topbar-left", `${toolsRight + 8}px`);
+        header.style.setProperty("--topbar-right", `${Math.ceil(rightNeed) + 8}px`);
+      } else {
+        // Title pill: same inset on both sides = widest real cluster (+8px gap), so it
+        // is truly centered and never under a control.
+        header.style.setProperty(
+          "--topbar-side",
+          `${Math.max(toolsRight, Math.ceil(header.clientWidth - right.offsetLeft)) + 8}px`,
+        );
+      }
+      // Expand the tools only if the pill still keeps >= 200px (the container-query hide threshold) with them.
+      const titleRoom = isMobile
+        ? header.clientWidth - leftNeed - rightNeed - 16
+        : header.clientWidth - 2 * Math.max(leftNeed, rightNeed);
+      const compact = required > header.clientWidth
+        || (header.querySelector(".shell-topbar-center") !== null && titleRoom < 216);
       if (compact && details.dataset.compact !== "true" && hadControlsFocus) {
         restoreToolsFocusRef.current = true;
       }
@@ -2126,6 +2137,8 @@ export function AppShell({ appName }: { appName: string }) {
     observer.observe(header);
     observer.observe(right);
     observer.observe(tools);
+    // The prompt cache chip mounts here on a phone: its appearing or resizing changes the right group.
+    if (sessionInfo) observer.observe(sessionInfo);
     observer.observe(content);
     for (const child of content.children) observer.observe(child);
     document.fonts.addEventListener("loadingdone", update);

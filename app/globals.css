@@ -437,6 +437,36 @@ html[data-theme="rose-pine-dawn"], html.theme-rose-pine-dawn {
   --overlay-backdrop: color-mix(in srgb, var(--text) 24%, transparent);
 }
 
+/* Daylight palette. */
+html[data-theme="daylight"], html.theme-daylight {
+  color-scheme: light;
+  --bg: #F6F7F5;
+  --bg-panel: #FFFFFF;
+  --bg-hover: #ECEEEB;
+  --bg-selected: #E2F1EA;
+  --border: #DFE3DF;
+  --text: #14171A;
+  --text-muted: #434B4A;
+  --text-dim: #5F6766;
+  --accent: #0B6B4F;
+  --accent-strong: #0B6B4F;
+  --accent-hover: #08553F;
+  --accent-2: #2556A0;
+  --user-bg: #E2F1EA;
+  --tool-bg: #FFFFFF;
+  --bg-subtle: #14171A0A;
+  --status-error: #A92A1F;
+  --status-success: #0B6B4F;
+  --status-warning: #8A5200;
+  --status-modified: #8A5200;
+  --status-renamed: #2556A0;
+  --on-accent: #FFFFFF;
+  --overlay-backdrop: color-mix(in srgb, var(--text) 24%, transparent);
+  --shadow-card: 0 1px 2px rgba(20,23,26,0.07), 0 6px 18px rgba(20,23,26,0.055);
+  --shadow-pop: 0 2px 6px rgba(20,23,26,0.08), 0 18px 44px rgba(20,23,26,0.16);
+  --shadow-modal: 0 4px 14px rgba(20,23,26,0.08), 0 24px 60px rgba(20,23,26,0.18);
+}
+
 /* Dracula palette. */
 html[data-theme="dracula"], html.theme-dracula {
   color-scheme: dark;
@@ -669,6 +699,106 @@ html[data-theme="tokyo-night"], html.theme-tokyo-night {
   --shadow-modal: 0 8px 32px rgba(0,0,0,0.7), 0 0 0 1px rgba(255,255,255,0.07);
 }
 
+/* Claude palette. */
+html[data-theme="claude"], html.theme-claude {
+  color-scheme: dark;
+  --bg: #262624;
+  --bg-panel: #1F1E1D;
+  --bg-hover: #30302E;
+  --bg-selected: #3A3936;
+  --border: #3B3A37;
+  --text: #FAF9F5;
+  --text-muted: #C9C6BA;
+  --text-dim: #A19E93;
+  --accent: #D97757;
+  --accent-strong: #D97757;
+  --accent-hover: #E8906F;
+  --accent-2: #E8906F;
+  --user-bg: #1F1E1D;
+  --tool-bg: #2D2D2B;
+  --bg-subtle: #30302E80;
+  --status-error: #E2876C;
+  --status-success: #A3C78F;
+  --status-warning: #E6B45A;
+  --status-modified: #E6B45A;
+  --status-renamed: #9DB7E8;
+  --on-accent: #1F1E1D;
+  --overlay-backdrop: color-mix(in srgb, var(--text) 24%, transparent);
+  --shadow-card: 0 1px 2px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.04);
+  --shadow-pop: 0 2px 8px rgba(0,0,0,0.6), 0 0 0 1px rgba(255,255,255,0.05);
+  --shadow-modal: 0 8px 32px rgba(0,0,0,0.7), 0 0 0 1px rgba(255,255,255,0.07);
+  --radius-control: 10px;
+  --radius-card: 16px;
+  --radius-modal: 20px;
+}
+
+/* Messenger palette. */
+html[data-theme="messenger"], html.theme-messenger {
+  color-scheme: dark;
+  --bg: #0E1621;
+  --bg-panel: #17212B;
+  --bg-hover: #1D2B3A;
+  --bg-selected: #263A50;
+  --border: #253445;
+  --text: #F2F6FA;
+  --text-muted: #B9C8D7;
+  --text-dim: #8EA1B5;
+  --accent: #6EA3FF;
+  --accent-strong: #2B6FD6;
+  --accent-hover: #8DB8FF;
+  --accent-2: #2EC4C9;
+  --user-bg: #1A52B8;
+  --tool-bg: #17212B;
+  --bg-subtle: #FFFFFF08;
+  --status-error: #F0655F;
+  --status-success: #4FD18B;
+  --status-warning: #F2B13D;
+  --status-modified: #F2B13D;
+  --status-renamed: #6EA3FF;
+  --on-accent: #FFFFFF;
+  --overlay-backdrop: color-mix(in srgb, var(--text) 24%, transparent);
+  --shadow-card: 0 1px 2px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.04);
+  --shadow-pop: 0 2px 8px rgba(0,0,0,0.6), 0 0 0 1px rgba(255,255,255,0.05);
+  --shadow-modal: 0 8px 32px rgba(0,0,0,0.7), 0 0 0 1px rgba(255,255,255,0.07);
+  --radius-control: 12px;
+  --radius-card: 18px;
+  --radius-modal: 22px;
+}
+
+/* Claude, Messenger and Daylight use the bundled faces, like OMP Midnight. */
+html:is([data-theme="claude"], .theme-claude, [data-theme="messenger"], .theme-messenger, [data-theme="daylight"], .theme-daylight) {
+  --font-sans: "Symbols Nerd Font Mono", var(--font-geist), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Symbols Nerd Font Mono", var(--font-jb-mono), "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+/* The same three: selection tinted with the accent, and the user's
+   own bubble without the accent stripe (its 3px stays, transparent, so nothing
+   shifts) in the theme's shape. More specific than .chat-message-card:hover, so
+   the stripe also stays transparent there. Messenger's bubble is its accent blue:
+   the text colours read inside it, links included, resolve to white (7.1:1).
+   Headings take the theme's voice; Claude keeps the serif default. */
+html:is([data-theme="claude"], .theme-claude, [data-theme="messenger"], .theme-messenger, [data-theme="daylight"], .theme-daylight) ::selection {
+  background: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+html:is([data-theme="claude"], .theme-claude, [data-theme="messenger"], .theme-messenger, [data-theme="daylight"], .theme-daylight) .chat-message-card.chat-user-bubble {
+  border-left-color: transparent !important;
+}
+html:is([data-theme="claude"], .theme-claude) .chat-message-card.chat-user-bubble {
+  border-radius: 18px !important;
+}
+html:is([data-theme="messenger"], .theme-messenger) .chat-message-card.chat-user-bubble {
+  border-radius: 18px 18px 4px 18px !important;
+  --text: #FFFFFF;
+  --text-muted: #FFFFFF;
+  --text-dim: #FFFFFF;
+  --accent: #FFFFFF;
+}
+html:is([data-theme="daylight"], .theme-daylight) .chat-message-card.chat-user-bubble {
+  border-radius: 14px !important;
+}
+html:is([data-theme="messenger"], .theme-messenger, [data-theme="daylight"], .theme-daylight) :is(.markdown-body :is(h1, h2, h3, h4, h5, h6), .display-serif) {
+  font-family: var(--font-sans);
+}
+
 /* Shape / elevation / motion tokens (warm-humanistic system). */
 :root {
   --radius-control: 8px;
@@ -816,7 +946,7 @@ html, body {
   overflow: hidden;
   background: var(--bg);
   color: var(--text);
-  font-family: "Symbols Nerd Font Mono", -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-size: 14px;
   overscroll-behavior: none;
 }
@@ -859,6 +989,8 @@ html, body {
 
 :root {
   --font-mono: "Symbols Nerd Font Mono", var(--font-noto-mono), 'JetBrains Mono', 'Fira Code', 'Consolas', ui-monospace, 'PingFang SC', 'Microsoft YaHei', monospace;
+  /* UI text face. Themes that set headings in it read it here. */
+  --font-sans: "Symbols Nerd Font Mono", -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   /* Display serif for headings / session titles / modal titles / empty states.
      Latin: Source Serif 4; CJK: the bundled Noto Serif SC subset, then system
      CJK serifs for characters outside it or if a webfont fails. */
@@ -2570,6 +2702,127 @@ button.category-badge:focus-visible {
 }
 .composer-toolbar > button {
   flex-shrink: 0;
+}
+/* Prompt cache chip beside the context ring (PromptCacheControl.tsx): in the composer bar, on a
+   phone in the top bar beside the ring. */
+.prompt-cache-wrap {
+  position: relative;
+  flex: none;
+}
+.prompt-cache-chip {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out-warm);
+}
+.prompt-cache-chip:hover {
+  background: var(--bg-hover);
+}
+.prompt-cache-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--status-success);
+}
+.prompt-cache-chip.is-cold {
+  color: var(--status-warning);
+  border-color: color-mix(in srgb, var(--status-warning) 45%, var(--border));
+}
+.prompt-cache-chip.is-cold .prompt-cache-dot {
+  background: var(--status-warning);
+}
+.prompt-cache-icon {
+  display: none;
+}
+/* A narrow composer keeps the time only; a cold chip keeps its warning icon. */
+@container (max-width: 520px) {
+  .prompt-cache-chip {
+    padding: 0 5px;
+  }
+  .prompt-cache-chip > .prompt-cache-dot,
+  .prompt-cache-chip > .prompt-cache-word {
+    display: none;
+  }
+  .prompt-cache-chip.is-cold > .prompt-cache-icon {
+    display: block;
+  }
+}
+/* Phone: two short lines, as wide as the text needs, in a 44px target around the 32px chip. */
+.prompt-cache-wrap.is-phone {
+  align-self: center;
+}
+.prompt-cache-chip.is-phone {
+  flex-direction: column;
+  justify-content: center;
+  gap: 0;
+  max-width: 68px;
+  height: 32px;
+  padding: 0 6px;
+  font-size: 10px;
+  line-height: 12px;
+  text-align: center;
+  white-space: normal;
+  border-color: color-mix(in srgb, var(--status-success) 45%, var(--border));
+}
+.prompt-cache-chip.is-phone.is-cold {
+  border-color: color-mix(in srgb, var(--status-warning) 45%, var(--border));
+}
+.prompt-cache-chip.is-phone > .prompt-cache-dot,
+.prompt-cache-chip.is-phone > .prompt-cache-icon {
+  display: none;
+}
+.prompt-cache-chip.is-phone::after {
+  content: "";
+  position: absolute;
+  inset: -6px 0;
+}
+.prompt-cache-body {
+  padding: 10px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.prompt-cache-body p {
+  margin: 0 0 8px;
+}
+.prompt-cache-body p.prompt-cache-note {
+  margin: 8px 0 0;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.prompt-cache-body p.prompt-cache-note + p.prompt-cache-note {
+  margin-top: 2px;
+}
+.prompt-cache-costs {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 12px;
+  padding: 7px 9px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  color: var(--text-muted);
+}
+.prompt-cache-costs b {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.prompt-cache-costs b.on {
+  color: var(--accent);
+}
+.prompt-cache-costs b.is-cold {
+  color: var(--status-warning);
 }
 .composer-model-control {
   /* Shrink before wrapping; cap intrinsic width to keep adjacent controls close. */
@@ -4283,9 +4536,15 @@ html[data-touch-targets="accessible"] .right-panel-toolbar {
   }
   .shell-topbar {
     --topbar-side: max(96px, calc(92px + env(safe-area-inset-right, 0px)));
+    /* AppShell measures each side; until then the title keeps clear of either cluster. */
+    --topbar-left: var(--topbar-side);
+    --topbar-right: var(--topbar-side);
   }
   .shell-topbar-center {
     top: var(--safe-top);
+    /* The right cluster carries the cache chip and ring, so the title takes what is left rather than a centred box. */
+    left: var(--topbar-left);
+    right: var(--topbar-right);
   }
   .shell-topbar-center .shell-topbar-breadcrumb {
     visibility: visible;
@@ -5354,6 +5613,7 @@ html[data-touch-targets="accessible"] :is(
   .composer-toolbar > div > button,
   .composer-primary-action,
   .composer-context-control,
+  .prompt-cache-chip:not(.is-phone),
   .shell-toolbar-btn,
   .sidebar-icon-button,
   .sidebar-project-action,
@@ -5385,6 +5645,72 @@ html[data-touch-targets="accessible"] :is(
 ) {
     min-width: 44px;
     min-height: 44px;
+}
+
+/* Session cache pill: floats centred over the transcript's bottom edge (CacheStatusBanner). */
+.session-cache-pill {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 4px 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  border-radius: 999px;
+  background: var(--bg-panel);
+  box-shadow: var(--shadow-pop);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  pointer-events: auto;
+  animation: session-cache-pill-in 250ms var(--ease-out-warm);
+}
+.session-cache-pill[data-cache-state="done"] { border-color: color-mix(in srgb, var(--status-success) 55%, var(--border)); }
+.session-cache-pill[data-cache-state="stale"] { gap: 7px; border-color: color-mix(in srgb, var(--status-warning) 55%, var(--border)); padding: 4px 5px 4px 12px; }
+/* An older copy names its date as well: a second line instead of a cut-off time. */
+.session-cache-pill[data-cache-state="stale"] .session-cache-text { white-space: normal; }
+.session-cache-pill.is-fading { opacity: 0; transition: opacity 700ms var(--ease-out-warm); }
+.session-cache-ring { flex: none; width: 24px; height: 24px; border-radius: 50%; }
+.session-cache-ring.is-indeterminate {
+  border: 2px solid color-mix(in srgb, var(--accent) 22%, transparent);
+  border-top-color: var(--accent);
+  animation: session-cache-spin 900ms linear infinite;
+}
+.session-cache-ring.is-determinate { display: grid; place-items: center; }
+.session-cache-ring.is-determinate > span { width: 18px; height: 18px; border-radius: 50%; background: var(--bg-panel); }
+.session-cache-icon { flex: none; }
+.session-cache-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-cache-detail {
+  flex: none;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+}
+.session-cache-retry {
+  position: relative;
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+@media (max-width: 640px) {
+  .session-cache-retry::after { content: ""; position: absolute; inset: -9px -6px; }
+}
+@keyframes session-cache-pill-in { from { opacity: 0; transform: translateY(8px); } }
+@keyframes session-cache-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .session-cache-pill { animation: none; }
+  .session-cache-pill.is-fading { transition: none; }
+  .session-cache-ring.is-indeterminate { animation: none; }
 }
 html[data-touch-targets="accessible"] :is(
   .toast-close-button
