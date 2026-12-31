@@ -458,7 +458,7 @@ function trimTipView(data: SessionData, maxBytes: number): SessionData | null {
 
 const ROSTER_TEXT_LENGTH = 200;
 
-/** What the Subagents card draws; the server's answer brings the rest. */
+/** What the work row and the panel draw of a subagent; the server's answer brings the rest. */
 function rosterForCache(subagents: SubagentInfo[]): SubagentInfo[] {
   const short = (text: string | undefined) => text?.slice(0, ROSTER_TEXT_LENGTH);
   return subagents.map(({ id, agent, agentSource, description, status, task, parentToolCallId, index, detached, source, batchSeq, progress }) => ({

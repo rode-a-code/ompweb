@@ -285,7 +285,9 @@ lib/
   types.ts             shared TypeScript types
   normalize.ts         normalizeToolCalls() — field name mismatch between file format and our types
   navigation-history.ts  pure back/forward view-history stack + shortcut matcher (⌘[/⌘], Alt+←/→)
+  theme-fonts.ts       `themeFontsReady`: loads the theme's web fonts before the first render (client.tsx waits for it, 300 ms at most)
   word-prediction.ts   pure ghost-text arithmetic (advance/accept) for composer word prediction
+  work-summary.ts      pure: what the composer's work row and its body show of the todo plan and the subagent roster (tasks flattened, done/settled/current/position, running/finished/failed, `working`), plus `hasWork`
   worktree.ts          project/worktree resolution and git worktree operations
   git-branches.ts      daemon side: `listBranches`, the keep-updated flag (`branch.<name>.ompwebAutoUpdate` in the repo's config), `updateBranch` (fetch, then ff or merge before a run), `branchUpdateNote`
 
@@ -299,10 +301,11 @@ components/
   ChatInput.tsx       input bar + model/thinking/tools/compact controls; the model picker lists newest released first (lib/model-order.ts) with each model's score (Artificial Analysis Intelligence Index per level, else omp's catalog score, named as such), the bottom bar shows that score for the selected model and thinking level
   ChatInput-model-picker.tsx  nested model picker (provider rail + models pane; search results are flat across providers), the score per row, same-name twins told apart by their id tail, and the Artificial Analysis credit (only when it has per-level scores)
   IntelligenceKeySetting.tsx Settings → AI Model Defaults: Artificial Analysis API key field (saved on the server, never shown again)
-  ComposerPanels.tsx  composer-attached /btw + todo + subagent panels (collapsible, live states)
+  ComposerPanels.tsx  composer-attached: the /btw panel, then the work row (`WorkRow`) below it; `transcriptMinHeight`; `useWorkRowVisible` lives in WorkPanel
+  WorkPanel.tsx       the work row above the composer (a pill while something is under way, else a quiet summary; always 34 px) and the body it opens: the phone's bottom sheet (`WorkSheet`) or the desktop's Activity tab (`WorkPanelBody`, portalled by ChatWindow)
   BtwPanel.tsx        /btw side-question panel (stream, cancel, copy, follow-up) + history dialog
   SessionSearchMatches.tsx  a search result's hits under its sidebar row (10 at a time + "Load more…")
-  TodoList.tsx        todo phase grid with preview/show-all (used by ComposerPanels)
+  TodoList.tsx        `TodoRows`: the plan's task rows (status icon, strike-through, blocker line), used by WorkPanel
   SubagentTranscript.tsx  read-only conversation in the main pane; the parent ChatWindow stays mounted
   MessageView.tsx     renders one message (user/assistant/toolCall/toolResult)
   CommandPalette.tsx  ⌘K/Ctrl+K palette (cmdk): session switch, new session, theme
@@ -1177,7 +1180,7 @@ wait for that commit:
   (`transcriptMinHeight` plus a spacer above the end sentinel), the
   jump-to-bottom button moves up with it, and a following reader stays at the
   end while it appears, changes or goes. Whatever sits between the transcript
-  and the input (Tasks / Subagents cards, an attached question, the goal bar)
+  and the input (the work row, an attached question, the goal bar)
   is never covered: the strip never leaves the transcript box.
 - `tool_execution_update` is coalesced per tool call at display rate in
   `lib/message-update-coalescer.ts` (chatty commands emit ~10-100+ frames/s),
@@ -1701,17 +1704,38 @@ during the wait.
 - `useAgentSession` still treats its `session` channel as primary for chat events, but while a run is active it periodically calls `GET /api/agent/[id]?systemPrompt=0` (hidden tabs too) and also reconciles at once on `visibilitychange`/`online`; the terminal `agent_end` read keeps the full state (with the system prompt). This fixes missed `agent_end` events from background tabs or half-open connections.
 - Prompt runs use a monotonic run id; late SSE or slow reconciliation responses from an old run must be ignored so they cannot resurrect stale streaming bubbles.
 
-### Composer-attached panels (`components/ComposerPanels.tsx`)
-- The live todo plan (`TodoList`) and the subagent roster live **pinned above
-  the chat input**, not inside the scrollable message list. `ComposerPanels`
-  renders both, each independently collapsible via its header row (`chevron`);
-  panels start collapsed (headers always show live progress / running-summary).
-  Non-running chips (terminal or history) nest under a `Completed (N)` toggle
-  inside the roster, collapsed on every mount (not persisted).
-  Subagent chips carry live state (pulsing dot while `started`, check/alert/ban
-  for terminal states) fed by the same `subagent_lifecycle`/`subagent_progress`
-  SSE frames; a chip opens the child view, and only the open child appears under its parent in the sidebar. `TodoList` keeps a
-  non-collapsible default (`collapsible` prop) for SSR tests.
+### Composer-attached panels (`components/ComposerPanels.tsx`, `components/WorkPanel.tsx`)
+- The todo plan and the subagent roster live **pinned above the chat input**,
+  not inside the scrollable message list, as ONE row (`WorkRow`), 34 px in every
+  state on phones and desktops (`CARD_HEADER_HEIGHT` + 2 px border, set inline),
+  so the chat never moves at a run's start or end. `lib/work-summary.ts` says
+  what it shows: something under way (a running subagent, or a run on a task)
+  is a centred pill (spinner, "3 working", "· task 5 of 9"; without a subagent
+  the task's name); nothing under way is a full-width quiet line ("9 of 9 tasks
+  done · 49 subagents finished · 2 failed", a check, or a list icon for an
+  unfinished plan). A live status that is not a run (compaction, a shell
+  command) sits in the row instead (#245). The row is gone only without a task
+  and a subagent (`hasWork`), and on a phone while the soft keyboard is up
+  (`useWorkRowVisible`, which ChatWindow also uses for the lone chevron and its
+  own status bar); it stays while its panel is open and for finished work.
+- A tap opens the phone's bottom sheet (`WorkSheet`: a `role="dialog"` portal
+  to `document.body` through `useModalDialog`, at most 60dvh, reports its close
+  function through `onSheetChange` so the browser's Back closes it) or, on a
+  desktop, the right panel's Activity tab (first tab; `onToggleActivity`, and
+  the row's `aria-controls="workspace-file-panel"`). Both show the same
+  `WorkPanelBody`, which ChatWindow renders once more as a portal into the
+  panel's `activityHost` (null without work, so the panel's `:empty` hint
+  shows): header line (the sheet's close button sits in it), segment bar (one
+  segment per task up to 24, then one bar), a card per running subagent (its
+  last tool calls from `progress.recentTools`, which omp lists newest first;
+  Open; Message posts `steer_subagent`, Stop posts `cancel_subagent` after a
+  second tap on "Stop?"; both only with the server's transcript on screen,
+  and with the saved copy the spinners stand still), the tasks (`TodoRows`; settled
+  ones folded into "4 tasks done", closed per mount) and the finished
+  subagents folded away ("46 subagents finished"; failed first and marked,
+  aborted and history entries keep their own icon). The log box has a fixed
+  height so cards never grow; the elapsed time ticks from one shared interval
+  while something runs.
 
 ### Side questions (`/btw`, `lib/btw.ts`, `hooks/useBtw.ts`, `components/BtwPanel.tsx`)
 - `btw` / `btw_cancel` / `get_btw_history` are passthrough channel commands;
@@ -1751,7 +1775,7 @@ during the wait.
   before it started" failure is the user's own Cancel: no toast.
 - The panel sits first in `ComposerPanels` (also rendered in the empty
   new-chat layout) and is keyed by record id: each new topic starts expanded,
-  unlike todo/subagents. A running record this tab did not know yet opens it
+  unlike the work body's folds. A running record this tab did not know yet opens it
   (another tab, reconnect); a known topic never reopens a closed panel.
 
 ### Subagent integration (`lib/subagent-types.ts`, `lib/subagent-history.ts`)
@@ -2035,6 +2059,10 @@ during the wait.
   scroll changes nothing. A text selection pauses the pin. While following, the
   scroller has `overflow-anchor: none`. A layout that must be pinned before the
   next paint calls `follow.sync()` (the attachment overlay does).
+- The first painted frame of a transcript has its final heights: the fonts are
+  loaded before the first render (`lib/theme-fonts.ts`), and what adds a line
+  (a long question's "Show full input") is measured in a layout effect. State
+  set from a `ResizeObserver` renders only after the paint, a frame late.
 - Only the jump button scrolls smoothly, and it respects
   `prefers-reduced-motion` (`usePrefersReducedMotion` is also the only way to
   stop SVG SMIL animations, which CSS cannot).
@@ -2455,9 +2483,9 @@ during the wait.
 - **The service worker (`public/sw.js`) is one file with two jobs**: notifications/outbox (above) and the offline shell. `scripts/build-client.ts` writes `dist/sw.js` from it, replacing `__OMPWEB_SHELL_VERSION__` (it must occur exactly once; `stampServiceWorker` throws otherwise) with the first 12 hex of sha256 over the built `index.html` and the bundle names (`scripts/shell-version.ts`). `server/http.ts` serves `dist` before `public`, so the stamped copy is what `/sw.js` returns. Every build with changed client code is a new worker version. A worker whose version is not 12 hex (a development server, `public/sw.js` served as is) never calls `respondWith`: nothing is cached in dev.
 - **What the worker handles.** Navigations: network first; the shell (200, not redirected, `basic`, `text/html`) is stored under the fixed key `/index.html` in `ompweb-shell-<version>` and answers only when the network fails. `/assets/*` (hashed, immutable): cache first, 200s cached at runtime in `ompweb-assets-<version>`. Everything else (`/api/*`, event streams, uploads, previews, `/_bun/*`, non-GET, cross-origin) gets no `respondWith`, so a route added later is never cached by accident; keep it that way. There is one `message` listener (`omp-outbox-capability`, `SKIP_WAITING`); the sandbox tests (`lib/app-sw.test.mjs`, `lib/notification-sw.test.mjs`) keep one listener per event type, so extend it rather than adding another.
 - **Install and update flow.** The first worker that caches (no `ompweb-shell-*` cache exists: a fresh profile or an upgrade from the old push-only worker) calls `skipWaiting()` at install. A later version waits; `lib/app-worker.ts` offers it as the "A new version is ready" toast (`components/AppWorker.tsx`), and the user's **Reload** click sends `SKIP_WAITING`, then reloads once on `controllerchange`. `activate` only claims clients. Earlier versions' caches are deleted once the new version has stored its own shell (`storeShell`), so an update that activates offline still has a shell. There is exactly one registration path (`ensureAppWorker`; `lib/notification-client.ts` and `lib/event-stream.ts` go through it). `/sw.js` stays exempt from the password gate (`proxy.ts`) and `/api/manifest` stays gated.
-- **Session cache.** `lib/session-cache.ts` keeps only the session list (rows and pins, **never running state**) and, per `<hostId>:<sessionId>`, the tip view `useAgentSession` already holds, with the Tasks and Subagents cards as they were on screen (a card that arrives after the transcript would push the chat up). Saved subagents carry `saved: true` until the server has answered for them, and so do those of a run that just ended (`endSubagents`), so the card never empties between two answers. omp answers first for the ones that ran: `get_subagents` confirms an entry, and `settleSavedRoster` turns the unconfirmed into file entries (also when omp is stopped or does not answer) and asks `/subagents` again. That answer replaces or removes every waiting file entry (`dropSavedHistory`). `saved` entries take no progress frames, show no live dot and are not in `activeSubagentCount`. Limits: 12 sessions / 32 MiB LRU (the LRU index is updated in the same IndexedDB transaction as the entry), 4 MiB per entry. Reads and clears are bounded (`READ_TIMEOUT_MS`, `CLEAR_TIMEOUT_MS`) so a stuck IndexedDB never blocks a screen; transcripts are written through `scheduleCachedContext` (debounced `CONTEXT_WRITE_DELAY_MS`, flushed on idle) after each successful load and history commit, never on a streaming timer. The cache paints a screen before the server answers and never takes part in correctness: the sidebar replaces cached rows wholesale with the first live list (never sends a cached `If-None-Match`; a `?session=` link waits for the live list before it is called missing); `useAgentSession` fills its display state from the cache directly (not `catchUp.seed` or the `history` callback, which clear outbox entries) with `cacheState: "cached"`. A cached view is **display-only**: `loadContext`, edit, fork and model changes return early while `cachedViewRef` is set, and the branch navigator gets an empty tree until `cacheState` is `"live"`. If the first live load fails, or has not answered within `CACHED_LOAD_TIMEOUT_MS` (15 s, aborted through an `AbortController`), the view stays read-only as `"stale"` (Retry, and an `online` listener); a 404 drops the entry and reports `onSessionGone(id)` (ChatWindow → AppShell). `ChatWindow` holds the composer (`submissionBlocked`) while `cacheState !== "live"`. A `password_required` 401 from the list or a context load runs `clearSessionCache()` then navigates to `loginUrl()` (`/login?next=/?session=…` when on the app root; `LoginForm` only follows a `next` back into `/`; there is no logout). The data is unencrypted, on the device; Settings has the toggle and Clear. SessionTabs and CommandPalette read the sidebar's `lib/session-list-store.ts`; the sidebar is the only fetcher of `/api/sessions`.
+- **Session cache.** `lib/session-cache.ts` keeps only the session list (rows and pins, **never running state**) and, per `<hostId>:<sessionId>`, the tip view `useAgentSession` already holds, with the work row as it was on screen (a row that arrives after the transcript would push the chat up). Saved subagents carry `saved: true` until the server has answered for them, and so do those of a run that just ended (`endSubagents`), so the row never comes or goes between two answers. omp answers first for the ones that ran: `get_subagents` confirms an entry, and `settleSavedRoster` turns the unconfirmed into file entries (also when omp is stopped or does not answer) and asks `/subagents` again. That answer replaces or removes every waiting file entry (`dropSavedHistory`). `saved` entries take no progress frames, show no live dot and are not in `activeSubagentCount`. Limits: 12 sessions / 32 MiB LRU (the LRU index is updated in the same IndexedDB transaction as the entry), 4 MiB per entry. Reads and clears are bounded (`READ_TIMEOUT_MS`, `CLEAR_TIMEOUT_MS`) so a stuck IndexedDB never blocks a screen; transcripts are written through `scheduleCachedContext` (debounced `CONTEXT_WRITE_DELAY_MS`, flushed on idle) after each successful load and history commit, never on a streaming timer. The cache paints a screen before the server answers and never takes part in correctness: the sidebar replaces cached rows wholesale with the first live list (never sends a cached `If-None-Match`; a `?session=` link waits for the live list before it is called missing); `useAgentSession` fills its display state from the cache directly (not `catchUp.seed` or the `history` callback, which clear outbox entries) with `cacheState: "cached"`. A cached view is **display-only**: `loadContext`, edit, fork and model changes return early while `cachedViewRef` is set, and the branch navigator gets an empty tree until `cacheState` is `"live"`. If the first live load fails, or has not answered within `CACHED_LOAD_TIMEOUT_MS` (15 s, aborted through an `AbortController`), the view stays read-only as `"stale"` (Retry, and an `online` listener); a 404 drops the entry and reports `onSessionGone(id)` (ChatWindow → AppShell). `ChatWindow` holds the composer (`submissionBlocked`) while `cacheState !== "live"`. A `password_required` 401 from the list or a context load runs `clearSessionCache()` then navigates to `loginUrl()` (`/login?next=/?session=…` when on the app root; `LoginForm` only follows a `next` back into `/`; there is no logout). The data is unencrypted, on the device; Settings has the toggle and Clear. SessionTabs and CommandPalette read the sidebar's `lib/session-list-store.ts`; the sidebar is the only fetcher of `/api/sessions`.
 - **Last-opened restore.** Only the installed app (`display-mode: standalone`) remembers a session: `AppShell` stores `{ id, hostId }` in `ompweb.lastOpenedSession` when a session is selected there (`rememberLastOpenedSession` is a no-op in a browser tab, so tabs never choose where the app starts). At boot, in standalone and without `?session=` or `cwd`, `restoreLastOpenedSession` writes the same `?session=&host=` params a session link carries (`history.replaceState`) before the URL is read. It is forgotten only on proof the session is gone: `onInitialRestoreDone({ live })` forgets it only for the server's live list (cached rows or an unreachable server prove nothing), and `onSessionGone` (a 404 on a session restored from cached rows) forgets it and shows the not-found placeholder.
-- **Phone keyboard (`hooks/useSoftKeyboardOpen.ts`).** One hook decides "keyboard open" (touch primary pointer, phone width, a focused text field and a visual viewport shortened by 120 px or more, or overlaid; a hardware keyboard never counts) and publishes `--composer-textarea-max` on `<html>` while open. `ChatWindow` uses it with `useIsMobile` (≤640 px) to drop the minimize chevron and the Tasks/Subagents cards, and to keep the cache banner to one line; `ComposerPanels` does not mount finished Tasks / idle Subagents cards on phones; the transcript keeps a `min(160px, 30dvh)` floor (`transcriptMinHeight`; none while an extension request is attached; the attachment chips over the transcript's bottom edge always fit, plus a line). Only `ExtensionDialog` releases focus when the keyboard collapses (`useSoftKeyboardCollapse`). The session tab strip is not rendered at ≤640 px (`AppShell`). Tests share `tests/mobile-viewport.mjs`.
+- **Phone keyboard (`hooks/useSoftKeyboardOpen.ts`).** One hook decides "keyboard open" (touch primary pointer, phone width, a focused text field and a visual viewport shortened by 120 px or more, or overlaid; a hardware keyboard never counts) and publishes `--composer-textarea-max` on `<html>` while open. `ChatWindow` uses it with `useIsMobile` (≤640 px) to drop the minimize chevron and the work row (`useWorkRowVisible`; finished work keeps its row on phones as on desktops), and to keep the cache banner to one line; the transcript keeps a `min(160px, 30dvh)` floor (`transcriptMinHeight`; none while an extension request is attached; the attachment chips over the transcript's bottom edge always fit, plus a line). Only `ExtensionDialog` releases focus when the keyboard collapses (`useSoftKeyboardCollapse`). The session tab strip is not rendered at ≤640 px (`AppShell`). Tests share `tests/mobile-viewport.mjs`.
 
 ## Git history and PR landing rules
 

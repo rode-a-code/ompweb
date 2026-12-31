@@ -439,9 +439,10 @@ async function mountChat(sid = "s1", { early = false } = {}) {
 const plan = (status) => [{ name: "Build", tasks: [{ content: "write it", status }] }];
 const child = (id, fields = {}) => ({ id, agent: "scout", status: "started", index: 0, parentToolCallId: "call", source: "live", ...fields });
 const rosterOf = (result) => result.current.subagents.map(({ id, status }) => `${id} ${status}`).sort();
-/** The composer's cards on screen, by name. */
-const cardsOf = (view) => [translate("chatWindow.todoList"), translate("chatWindow.subagentsPanel")]
-  .filter((name) => view.container.querySelector(`section[aria-label="${name}"]`));
+/** The composer's work row on screen (tasks and subagents in one 34 px line), or null without a task or a subagent. */
+const rowOf = (view) => view.container.querySelector("[data-work-row]");
+/** What the row says: its text in a fixed box, so a change of state that remounts it or moves the chat shows. */
+const rowText = (view) => rowOf(view) && `${rowOf(view).style.height} ${rowOf(view).querySelector("button").textContent}`;
 async function typeAndSubmit(view, text) {
   const box = view.container.querySelector("textarea");
   assert.ok(box, "the composer is on screen");
@@ -499,23 +500,24 @@ test("a session deleted elsewhere leaves nothing of its saved copy when the retr
   await saved("s1", [user("old question"), reply("old answer")], undefined, { todoPhases: plan("in_progress"), subagents: [child("a")] });
   world.loadAnswer = networkDown;
   const view = await mountChat();
-  assert.deepEqual(cardsOf(view), [translate("chatWindow.todoList"), translate("chatWindow.subagentsPanel")]);
+  assert.match(rowText(view) ?? "", /^34px 1 working · task 1 of 1$/, "the saved copy's task and subagent bring the row");
   const pill = view.container.querySelector('[data-cache-state="stale"]');
   world.loadAnswer = () => Response.json({}, { status: 404 });
   await act(async () => { fireEvent.click(within(pill).getByRole("button", { name: translate("chatWindow.retry") })); });
   await settle();
   assert.equal(view.container.querySelectorAll("[data-cache-state]").length, 0);
   assert.equal(within(view.container).queryAllByText("old answer").length, 0);
-  assert.deepEqual(cardsOf(view), []);
+  assert.equal(rowOf(view), null, "and their row with them");
 });
 
 // ---------------------------------------------------------------------------
-// The Tasks and Subagents cards sit between the transcript and the input: one that arrives after the saved transcript
-// pushes the chat up, so the saved copy brings them and only an answer about them takes them away.
+// The work row (tasks and subagents) sits between the transcript and the input: one that arrives after the saved transcript
+// pushes the chat up, so the saved copy brings it and only an answer about it takes it away.
 // ---------------------------------------------------------------------------
-test("the saved copy brings its Tasks and Subagents cards, and they stay in place while the server answers", async () => {
+test("the saved copy brings its work row, and it stays the same line while the server answers", async () => {
   await saved("s1", [user("q"), reply("a")], undefined, { todoPhases: plan("in_progress"), subagents: [child("done", { status: "completed", source: "history" }), child("busy")] });
-  const cards = [translate("chatWindow.todoList"), translate("chatWindow.subagentsPanel")];
+  // One running subagent over a plan of one task: the pill, in a row of one height.
+  const row = "34px 1 working · task 1 of 1";
   const transcript = Promise.withResolvers();
   const state = Promise.withResolvers();
   const history = Promise.withResolvers();
@@ -523,21 +525,23 @@ test("the saved copy brings its Tasks and Subagents cards, and they stay in plac
   world.loadAnswer = () => transcript.promise;
   Object.assign(world, { stateAnswer: () => state.promise, historyAnswer: () => history.promise, rosterAnswer: () => roster.promise });
   const view = await mountChat("s1", { early: true });
-  assert.deepEqual(cardsOf(view), cards, "with the saved transcript");
+  assert.equal(rowText(view), row, "with the saved transcript");
+  const element = rowOf(view);
 
   const f = { leafId: "e2", messages: [user("q"), reply("a")], entryIds: ["e1", "e2"], todoPhases: plan("in_progress") };
   transcript.resolve(Response.json(sessionBody("s1", f)));
   await settle();
-  assert.deepEqual(cardsOf(view), cards, "after the transcript");
+  assert.equal(rowText(view), row, "after the transcript");
   state.resolve({ running: true, state: { todoPhases: plan("in_progress") } });
   await settle();
-  assert.deepEqual(cardsOf(view), cards, "after the state");
+  assert.equal(rowText(view), row, "after the state");
   history.resolve([{ id: "done", agent: "scout", status: "completed", index: 0, parentToolCallId: "call", batchSeq: 0 }]);
   await settle();
-  assert.deepEqual(cardsOf(view), cards, "after the session file's subagents");
+  assert.equal(rowText(view), row, "after the session file's subagents");
   roster.resolve({ subagents: [{ id: "busy", agent: "scout", status: "running", index: 1, parentToolCallId: "call" }] });
   await settle();
-  assert.deepEqual(cardsOf(view), cards, "after omp's subagents");
+  assert.equal(rowText(view), row, "after omp's subagents");
+  assert.equal(rowOf(view), element, "the same element throughout: nothing below it moves");
 });
 
 test("omp's answer decides which of the saved copy's running subagents still run", async () => {

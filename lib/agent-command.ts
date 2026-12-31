@@ -20,6 +20,14 @@ export const NO_SPAWN_REPLIES: Record<string, unknown> = {
   predict_word_feedback: null,
   get_btw_history: { records: [] },
   btw_cancel: { cancelled: false },
+  cancel_subagent: { cancelled: false },
+};
+
+/** Commands that never spawn or replace a child, but have no canned success:
+ * without a live omp there is no subagent to steer, so the request is refused
+ * rather than acknowledged as if it had been delivered. */
+const NO_SPAWN_ERRORS: Record<string, { error: string; code: string }> = {
+  steer_subagent: { error: "This subagent is no longer running.", code: "subagent_not_running" },
 };
 
 /** omp-web's own failures carry a stable code the client can localize; omp's
@@ -154,7 +162,8 @@ export async function runAgentCommand(id: string, body: unknown, advisor: boolea
     let resumeId = id;
     let resumeHost: AgentSessionWrapper["host"] | undefined;
     let staleModels = false;
-    const noSpawn = Object.hasOwn(NO_SPAWN_REPLIES, type);
+    const noSpawnError = Object.hasOwn(NO_SPAWN_ERRORS, type) ? NO_SPAWN_ERRORS[type] : undefined;
+    const noSpawn = Object.hasOwn(NO_SPAWN_REPLIES, type) || noSpawnError !== undefined;
     if (existing?.isAlive()) {
       if (noSpawn || (existing.adopted && !existing.hostOwnedLifecycle)
         || existing.advisorSpawned === (advisor === true || existing.launchAdvisor === true) || existing.isRunning() || existing.isEditingHistory()) {
@@ -183,7 +192,11 @@ export async function runAgentCommand(id: string, body: unknown, advisor: boolea
       if (staleModels) await existing.destroyAndWait("model-not-found", true);
       else if (!existing.hostOwnedLifecycle) await existing.destroyAndWait("advisor", true);
     }
-    if (noSpawn) return Response.json({ success: true, data: NO_SPAWN_REPLIES[type] });
+    if (noSpawn) {
+      return noSpawnError
+        ? Response.json(noSpawnError, { status: 400 })
+        : Response.json({ success: true, data: NO_SPAWN_REPLIES[type] });
+    }
 
     const resolved = resumeHost ? { host: resumeHost } : await resolveSessionHostOr404(resumeId);
     if ("response" in resolved) return resolved.response;

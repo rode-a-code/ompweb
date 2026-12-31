@@ -4,6 +4,21 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ---
 
+## [v0.9.0-rode.27] - 2026-12-31
+
+### Changed
+- **One row instead of the Tasks and Subagents cards.** It is as high as one of the old cards was and never changes its height. While subagents work it is a small pill, "3 working · task 5 of 9"; otherwise it says what is done.
+- **Tap the row for everything behind it**: a card for each running subagent with its time, cost and last tool calls, then the tasks, then the finished ones. On a phone it opens as a sheet from below, on a desktop as the new "Activity" tab of the right panel.
+
+### Added
+- **Send a running subagent a message, or stop it,** from its card. Stop asks for a second tap.
+
+### Fixed
+- **A session no longer jumps when it opens.** The text first showed in a substitute font and wrapped again a moment later, and long questions got their "Show full input" line late.
+- **Subagents that work on after an answer ends are no longer shown as finished** for a moment.
+- **A subagent whose end was missed no longer runs on forever** on screen.
+- **Looking at a session whose omp has stopped no longer starts it again** just to ask for its subagents.
+
 ## [v0.9.0-rode.26] - 2026-12-31
 
 ### Changed

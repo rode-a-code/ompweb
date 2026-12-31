@@ -62,6 +62,7 @@ import {
   awaitsOmp,
   dropSavedHistory,
   endSubagents,
+  isRunningSubagent,
   mergeSubagentRoster,
   parseSubagentActivityEvent,
   parseSubagentLifecycle,
@@ -1275,7 +1276,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [mergeSubagents]);
 
-  // omp has answered, or cannot: a saved entry it did not confirm no longer runs. It stays on its card until the
+  // omp has answered, or cannot: a saved entry it did not confirm no longer runs. It stays in the work row until the
   // session file, asked again because its entry may have lost to the saved one, says what became of it.
   const settleSavedRoster = useCallback((sid: string) => {
     if (!hookAliveRef.current || sessionIdRef.current !== sid || !subagentsRef.current.some(awaitsOmp)) return;
@@ -1301,7 +1302,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // snapshot belongs to a different roster generation and must not merge
       // or prune the new one.
       if (!hookAliveRef.current || sessionIdRef.current !== sid || promptRunIdRef.current !== runId || subagentRosterGenerationRef.current !== generation) {
-        settleSavedRoster(sid);
+        // Children the end of the run left for omp to confirm still need an answer of their own.
+        if (hookAliveRef.current && sessionIdRef.current === sid && subagentsRef.current.some(awaitsOmp)) void refreshRosterRef.current(sid);
         return;
       }
       const snapshots = (result.subagents ?? [])
@@ -1312,16 +1314,17 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       mergeSubagents(snapshots, { skipNewerThan: requestedAt });
       // The registry deletes a subagent before get_subagents returns once its
       // lifecycle is terminal, so a live entry missing from the snapshot means
-      // a terminal frame was missed over SSE. Drop it; history recovery and
-      // fresh lifecycle frames remain authoritative for other entries. Entries
-      // updated AFTER the snapshot was requested are newer than the registry
-      // state we got and must survive the prune.
+      // a terminal frame was missed over SSE, or that it ended and was seen to.
+      // It no longer runs, but stays until the session file's answer replaces it:
+      // dropped here, the work row would go and come back. Entries updated AFTER
+      // the snapshot was requested are newer than the registry state we got and
+      // must survive the prune.
       const liveIds = new Set(snapshots.map((s) => s.id));
+      const missing = (s: SubagentInfo) => s.source === "live" && !liveIds.has(s.id) && (s.lastUpdate ?? 0) < requestedAt;
       setSubagents((prev) => {
         if (!hookAliveRef.current || sessionIdRef.current !== sid || promptRunIdRef.current !== runId || subagentRosterGenerationRef.current !== generation) return prev;
         const settled = settleSavedSubagents(prev);
-        const next = settled.filter((s) => s.source !== "live" || liveIds.has(s.id) || (s.lastUpdate ?? 0) >= requestedAt);
-        return next.length === settled.length ? settled : next;
+        return settled.some(missing) ? settled.map((s) => (missing(s) ? { ...s, source: "history" as const, saved: true as const } : s)) : settled;
       });
       // Mid-run disk history can gain completed task calls that live frames
       // missed (a child finishing before the subscription attached is deleted
@@ -1334,6 +1337,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (rosterRefreshInFlightRef.current === request) rosterRefreshInFlightRef.current = null;
     }
   }, [mergeSubagents, refreshSubagentHistory, settleSavedRoster]);
+  const refreshRosterRef = useRef(refreshSubagentRoster);
+  refreshRosterRef.current = refreshSubagentRoster;
 
   // Clear per-run activity and cancel its pending rAF. Keep the bounded
   // transcript versions: an open dialog must still observe a child's final
@@ -1622,7 +1627,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       try {
         const { token, queueRevision, goalRead, modeSeqs } = stateRequest;
         const reply = await stateRequest.response;
-        // The saved copy's running subagents stay on their card until omp says which of them still run.
+        // The saved copy's running subagents stay in the work row until omp says which of them still run.
         if (!reply?.agentState.running) settleSavedRoster(sid);
         else if (hookAliveRef.current && sessionIdRef.current === sid && subagentsRef.current.some(awaitsOmp)) void refreshSubagentRoster(sid);
         if (!reply) {
@@ -1691,7 +1696,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           setError(String(e));
           settleSavedRoster(sid);
         }
-      } else console.warn("Background loadSession failed:", e);
+      } else {
+        console.warn("Background loadSession failed:", e);
+        settleSavedRoster(sid);
+      }
       if (showLoading && includeState) initialHydrationPendingRef.current = false;
       return null;
     } finally {
@@ -1801,6 +1809,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           Array.isArray(body.nativeSettledIds) ? body.nativeSettledIds as string[] : []);
       }
     }
+    if (includeState) {
+      if (!agent?.running) settleSavedRoster(sid);
+      else if (subagentsRef.current.some(awaitsOmp)) void refreshSubagentRoster(sid);
+    }
     let agentState: SessionStatePayload | null = null;
     if (stateMeta && agent) {
       agentState = agent;
@@ -1835,7 +1847,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
     }
     return { context: latest, agentState };
-  }, [catchUp, refreshSubagentHistory, applyAuthoritativeModel, applyLiveModes, applyLiveThinking, beginAuthoritativeModelSync, applyQueueStateSnapshot, goalView, updateGoal, applyFileGoal, setHistoryViewLoad]);
+  }, [catchUp, refreshSubagentHistory, refreshSubagentRoster, settleSavedRoster, applyAuthoritativeModel, applyLiveModes, applyLiveThinking, beginAuthoritativeModelSync, applyQueueStateSnapshot, goalView, updateGoal, applyFileGoal, setHistoryViewLoad]);
 
   const loadSession = useCallback((sid: string, showLoading = false, includeState = false, fenceRunId?: number): Promise<SessionLoadResult> => {
     // Only terminal reads (a turn ending for a known run) coalesce, and only
@@ -1903,7 +1915,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     setData(view);
     setMessages(view.context.messages);
     setEntryIds(view.context.entryIds);
-    // The composer's cards as well: arriving after the transcript they would push it up.
+    // The composer's work row as well: arriving after the transcript it would push it up.
     setTodoPhases(view.context.todoPhases ?? []);
     // The ref at once: the state answer, which may beat the next render, asks it for unconfirmed entries.
     subagentsRef.current = cached.subagents.map((subagent) => ({ ...subagent, saved: true }));
@@ -1917,8 +1929,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, [applyFileGoal]);
 
   // Every server answer the screen holds (a successful load, a history commit) is saved for the next open. Only the
-  // tip view is: a branch or pre-compaction view is not what the next open shows first. The composer's cards go along
-  // as they are on screen, and are saved again when a task or a subagent changes state (not on every progress frame).
+  // tip view is: a branch or pre-compaction view is not what the next open shows first. The work row's tasks and subagents
+  // go along as they are on screen, and are saved again when one changes state (not on every progress frame).
   const cardsKey = useMemo(() => JSON.stringify([todoPhases, subagents.map(({ id, status, source }) => [id, status, source])]), [todoPhases, subagents]);
   const todoPhasesRef = useRef(todoPhases);
   todoPhasesRef.current = todoPhases;
@@ -2886,6 +2898,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     let recoveryLoaded = false;
     let transcriptRead = false;
     let stillBusy = false;
+    let ompRunning = false;
     try {
       // Pass the fence into loadSession: the pre-check above only guards the
       // start — a next prompt that begins while the reload is in flight must
@@ -2896,6 +2909,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         // A successful state response may report no wrapper; null instead
         // means the state request failed and cannot prove an empty completion.
         recoveryLoaded = loaded.agentState !== null;
+        ompRunning = loaded.agentState?.running === true;
         const state = loaded.agentState?.state;
         stillBusy = !!(state?.isStreaming || state?.isPromptRunning || state?.isCompacting);
         if (!promptDispatchPendingRef.current && state?.responseObserved) hadContent = true;
@@ -2957,15 +2971,18 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       setAgentPhase(null);
       clearLiveToolResults();
       setRetryInfo(null);
-      setSubagents(endSubagents);
+      // A stopped omp has no children left, and asking it would start it again.
+      setSubagents(ompRunning ? endSubagents : (roster) => settleSavedSubagents(endSubagents(roster)));
       setAdvisorActiveAt(0);
       subagentRosterGenerationRef.current += 1;
       // Drop per-run activity; retain bounded transcript versions for open dialogs.
       resetSubagentActivityState();
       // loadSession above already hydrated on-disk history, but it may have
       // resolved BEFORE this clear — re-issue so finished runs repopulate the
-      // roster (merge is idempotent).
+      // roster (merge is idempotent). omp says which children work on in the
+      // background (the ordinary end below asks it through loadSession).
       if (sid) void refreshSubagentHistory(sid);
+      if (sid && ompRunning && subagentsRef.current.some(isRunningSubagent)) void refreshSubagentRoster(sid);
       dispatch({ type: "end" });
       if (transcriptRead) dispatch({ type: "settle" });
       runHadContentRef.current = false;
@@ -2976,7 +2993,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       slashCommandRunRef.current = false;
       onAgentEnd?.();
     }
-  }, [addNotice, addUnconfirmedRunErrorNotice, catchUp, eventCoalescer, clearLiveToolResults, clearTerminalReconcileTimer, loadSession, onAgentEnd, refreshSubagentHistory, resetSubagentActivityState, surfaceQuotaOnStream]);
+  }, [addNotice, addUnconfirmedRunErrorNotice, catchUp, eventCoalescer, clearLiveToolResults, clearTerminalReconcileTimer, loadSession, onAgentEnd, refreshSubagentHistory, refreshSubagentRoster, resetSubagentActivityState, surfaceQuotaOnStream]);
   const waitForPromptSettlement = useCallback(async (sid: string, runId?: number) => {
     await delay(PROMPT_SETTLE_INITIAL_DELAY_MS);
     const startedAt = Date.now();
@@ -3085,8 +3102,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // Also mid-run: this poll is the only todo-phase refresh while streaming.
       if (state?.todoPhases !== undefined) setTodoPhases(state.todoPhases ?? []);
       updateGoal((view) => view.applyState(goalRead, data));
-      // And the only reliable re-sync for a missed subagent lifecycle frame.
-      void refreshSubagentRoster(sid);
+      // And the only reliable re-sync for a missed subagent lifecycle frame. Not for a stopped omp: the question starts it.
+      if (data.running) void refreshSubagentRoster(sid);
       applyQueueStateSnapshot(queueRevision, state?.queuedMessages);
       const busy = data.running && state
         && (state.isStreaming || state.isPromptRunning || state.isCompacting);

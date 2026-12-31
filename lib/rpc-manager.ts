@@ -316,6 +316,8 @@ const PASSTHROUGH_COMMANDS = new Set([
   "get_subagents",
   "get_subagent_messages",
   "set_subagent_subscription",
+  "cancel_subagent",
+  "steer_subagent",
   "get_login_providers",
   "login",
   "predict_word",

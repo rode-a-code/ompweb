@@ -4,7 +4,8 @@ import test, { afterEach } from "node:test";
 import React from "react";
 const { act, cleanup, render, renderHook, screen } = await import("@testing-library/react/pure.js");
 
-const { ComposerPanels, composerCardVisibility, transcriptMinHeight, useComposerCardVisibility } = await import("./ComposerPanels.tsx");
+const { ComposerPanels, transcriptMinHeight } = await import("./ComposerPanels.tsx");
+const { useWorkRowVisible } = await import("./WorkPanel.tsx");
 const { stubDesktop, stubPhone } = await import("../tests/mobile-viewport.mjs");
 
 const cleanups = [];
@@ -13,7 +14,6 @@ afterEach(() => {
   while (cleanups.length > 0) cleanups.pop()();
   document.body.replaceChildren();
   localStorage.clear();
-  // Collapsible headers scroll their active row into view.
   delete window.HTMLElement.prototype.scrollIntoView;
 });
 
@@ -47,215 +47,119 @@ function roster(count, status, extra = {}) {
 }
 
 function renderPanels(props = {}) {
-  return render(React.createElement(ComposerPanels, { todoPhases: [], subagents: [], onSelectSubagent() {}, ...props }));
+  return render(React.createElement(ComposerPanels, { todoPhases: [], subagents: [], ...props }));
 }
-
-const tasksCard = () => screen.queryByRole("region", { name: "Tasks" });
-const subagentsCard = () => screen.queryByRole("region", { name: "Subagents" });
 
 function keyboardField() {
-  const field = document.body.appendChild(document.createElement("textarea"));
-  return field;
+  return document.body.appendChild(document.createElement("textarea"));
 }
 
-// ---- finished cards on a phone -------------------------------------------------
+const row = (view) => view.container.querySelector("[data-work-row]");
 
-test("a phone drops a fully complete Tasks card and keeps an unfinished one", () => {
-  phone();
-  const view = renderPanels({ todoPhases: plan(13, 13) });
-  assert.equal(tasksCard(), null);
-  assert.equal(view.container.innerHTML, "", "nothing is left to mount above the composer");
+// ---- the row on a phone ---------------------------------------------------------
 
-  view.rerender(React.createElement(ComposerPanels, { todoPhases: plan(12, 13), subagents: [], onSelectSubagent() {} }));
-  assert.ok(tasksCard(), "12 of 13 is still work in progress");
-  assert.equal(screen.getByLabelText("Tasks", { selector: "section" }).textContent.includes("12/13 complete"), true);
-
-  view.rerender(React.createElement(ComposerPanels, { todoPhases: plan(13, 13), subagents: [], onSelectSubagent() {} }));
-  assert.equal(tasksCard(), null, "finishing the last task takes the card away again");
-});
-
-test("a phone drops a fully settled Subagents card and keeps one with a runner", () => {
-  phone();
-  const view = renderPanels({ subagents: roster(9, "completed") });
-  assert.equal(subagentsCard(), null);
-  assert.equal(view.container.innerHTML, "");
-
-  view.rerender(React.createElement(ComposerPanels, { todoPhases: [], subagents: [...roster(8, "completed"), { ...roster(1, "started")[0], id: "runner" }], onSelectSubagent() {} }));
-  assert.ok(subagentsCard(), "one subagent still runs");
-
-  // Failed and aborted runs are settled too; only a live `started` one is not.
-  view.rerender(React.createElement(ComposerPanels, { todoPhases: [], subagents: [...roster(2, "failed"), ...roster(2, "aborted")], onSelectSubagent() {} }));
-  assert.equal(subagentsCard(), null);
-  // A replayed history entry never runs, whatever its last status says.
-  view.rerender(React.createElement(ComposerPanels, { todoPhases: [], subagents: roster(2, "started", { source: "history" }), onSelectSubagent() {} }));
-  assert.equal(subagentsCard(), null);
-});
-
-test("a desktop keeps finished cards, as before", () => {
+test("a phone keeps the row for finished work too, with the same height as a desktop", () => {
+  const viewport = phone();
+  const view = renderPanels({ todoPhases: plan(13, 13), subagents: roster(9, "completed") });
+  assert.ok(row(view), "every task done and nothing running still has a row");
+  assert.equal(row(view).style.height, "34px");
+  view.rerender(React.createElement(ComposerPanels, { todoPhases: plan(12, 13), subagents: roster(2, "started") }));
+  assert.equal(row(view).style.height, "34px");
+  viewport.restore();
   desktop();
-  renderPanels({ todoPhases: plan(13, 13), subagents: roster(9, "completed") });
-  assert.ok(tasksCard());
-  assert.ok(subagentsCard());
-  assert.ok(screen.getByText("13/13 complete"));
-  assert.ok(screen.getByText("9/9 complete"));
+  view.rerender(React.createElement(ComposerPanels, { todoPhases: plan(12, 13), subagents: roster(2, "started") }));
+  assert.equal(row(view).style.height, "34px");
 });
 
-test("a plan without tasks is not a finished plan", () => {
-  assert.deepEqual(
-    composerCardVisibility([{ name: "Empty", tasks: [] }], [], { isMobile: true, keyboardOpen: false }),
-    { todo: true, subagents: false },
-  );
-});
-
-test("a phone with one live status keeps it on the card that is left to host it", () => {
+test("a plan without tasks has no row", () => {
   phone();
-  renderPanels({ todoPhases: plan(13, 13), subagents: [...roster(1, "started")], liveStatus: "Thinking" });
-  assert.equal(tasksCard(), null, "the finished plan is gone, so it cannot host the status");
+  const view = renderPanels({ todoPhases: [{ name: "Empty", tasks: [] }] });
+  assert.equal(view.container.innerHTML, "");
+});
+
+test("a phone with one live status hosts it in the row", () => {
+  phone();
+  renderPanels({ todoPhases: plan(13, 13), subagents: roster(1, "started"), liveStatus: "Thinking" });
   const status = screen.getByRole("status");
   assert.equal(status.textContent, "Thinking");
-  assert.ok(subagentsCard()?.contains(status), "the Subagents row hosts it");
-});
-
-test("a phone with no card left shows no status here: the composer's own bar carries it", () => {
-  phone();
-  const view = renderPanels({ todoPhases: plan(13, 13), subagents: roster(3, "completed"), liveStatus: "Thinking" });
-  assert.equal(view.container.innerHTML, "");
-  assert.equal(screen.queryByRole("status"), null);
-  assert.deepEqual(
-    composerCardVisibility(plan(13, 13), roster(3, "completed"), { isMobile: true, keyboardOpen: false }),
-    { todo: false, subagents: false },
-    "ChatWindow reads this to keep the standalone status bar",
-  );
+  assert.ok(row({ container: document.body }).contains(status));
 });
 
 // ---- the soft keyboard ---------------------------------------------------------
 
-test("the open phone keyboard hides unfinished cards too, and closing it brings them back", () => {
+test("the open phone keyboard hides the row, with the status it hosted, and closing it brings it back", () => {
   const viewport = phone();
-  renderPanels({ todoPhases: plan(3, 13), subagents: roster(2, "started"), liveStatus: "Thinking" });
-  assert.ok(tasksCard());
-  assert.ok(subagentsCard());
+  const view = renderPanels({ todoPhases: plan(3, 13), subagents: roster(2, "started"), liveStatus: "Thinking" });
+  assert.ok(row(view));
   assert.equal(screen.getByRole("status").textContent, "Thinking");
 
   const field = keyboardField();
   act(() => field.focus());
   viewport.resize(400);
-  assert.equal(tasksCard(), null);
-  assert.equal(subagentsCard(), null);
+  assert.equal(row(view), null);
   assert.equal(screen.queryByRole("status"), null, "no host row: the composer's bar takes over");
 
   act(() => field.blur());
-  assert.ok(tasksCard());
-  assert.ok(subagentsCard());
+  assert.ok(row(view));
+  assert.equal(screen.getByRole("status").textContent, "Thinking");
 });
 
-test("a focused field without a shrunken viewport (hardware keyboard) keeps the cards", () => {
+test("a focused field without a shrunken viewport (hardware keyboard) keeps the row", () => {
   phone();
-  renderPanels({ todoPhases: plan(3, 13), subagents: roster(2, "started") });
+  const view = renderPanels({ todoPhases: plan(3, 13), subagents: roster(2, "started") });
   act(() => keyboardField().focus());
-  assert.ok(tasksCard());
-  assert.ok(subagentsCard());
+  assert.ok(row(view));
 });
 
-test("the keyboard strips cards only at phone width", () => {
-  assert.deepEqual(composerCardVisibility(plan(3, 13), roster(2, "started"), { isMobile: false, keyboardOpen: true }), { todo: true, subagents: true });
-  assert.deepEqual(composerCardVisibility(plan(3, 13), roster(2, "started"), { isMobile: true, keyboardOpen: true }), { todo: false, subagents: false });
-  assert.deepEqual(composerCardVisibility([], [], { isMobile: true, keyboardOpen: false }), { todo: false, subagents: false });
-});
-
-test("useComposerCardVisibility follows the viewport and reports the breakpoint", () => {
-  const viewport = phone();
-  const hook = renderHook(() => useComposerCardVisibility(plan(3, 13), roster(1, "started")));
-  assert.deepEqual(hook.result.current, { todo: true, subagents: true, isMobile: true });
+test("the keyboard strips the row only at phone width", () => {
+  const viewport = desktop();
+  const view = renderPanels({ todoPhases: plan(3, 13), subagents: roster(2, "started") });
   const field = keyboardField();
   act(() => field.focus());
   viewport.resize(400);
-  assert.deepEqual(hook.result.current, { todo: false, subagents: false, isMobile: true });
+  assert.ok(row(view), "a desktop keeps the row whatever its window does");
 });
 
-// ---- expanded height -----------------------------------------------------------
-
-function bodies() {
-  return [tasksCard(), subagentsCard()].map((card) => card.querySelector(".animate-slide-down"));
-}
-
-test("expanded cards scroll inside a lower cap at phone width", () => {
-  phone();
-  renderPanels({ todoPhases: plan(3, 13), subagents: roster(2, "started"), defaultExpanded: true });
-  const [todoBody, agentBody] = bodies();
-  assert.equal(todoBody.style.maxHeight, "min(120px, 30dvh)");
-  assert.equal(agentBody.style.maxHeight, "min(120px, 30dvh)");
-  assert.equal(todoBody.style.overflowY, "auto");
-  assert.equal(agentBody.style.overflowY, "auto");
+test("useWorkRowVisible follows the viewport and the keyboard", () => {
+  const viewport = phone();
+  const hook = renderHook(() => useWorkRowVisible(plan(3, 13), roster(1, "started")));
+  assert.deepEqual(hook.result.current, { visible: true, isMobile: true });
+  const field = keyboardField();
+  act(() => field.focus());
+  viewport.resize(400);
+  assert.deepEqual(hook.result.current, { visible: false, isMobile: true });
+  // Typing to a subagent in the open sheet raises the keyboard too: the row it returns to stays.
+  assert.equal(renderHook(() => useWorkRowVisible(plan(3, 13), roster(1, "started"), true)).result.current.visible, true);
+  act(() => field.blur());
+  assert.equal(hook.result.current.visible, true);
+  // Without a task or a subagent there is no row, keyboard or not.
+  hook.rerender();
+  const empty = renderHook(() => useWorkRowVisible([], []));
+  assert.deepEqual(empty.result.current, { visible: false, isMobile: true });
 });
 
-test("expanded cards keep the desktop cap on a desktop", () => {
-  desktop();
-  renderPanels({ todoPhases: plan(3, 13), subagents: roster(2, "started"), defaultExpanded: true });
-  const [todoBody, agentBody] = bodies();
-  assert.equal(todoBody.style.maxHeight, "min(30vh, 240px)");
-  assert.equal(agentBody.style.maxHeight, "min(30vh, 240px)");
-});
+// ---- the row's width -----------------------------------------------------------
 
-// ---- the cards' width -----------------------------------------------------------
-
-test("a long live status ellipsizes inside its card instead of pushing the count and the header controls off a phone", () => {
+test("a long live status ellipsizes inside its row, and the controls keep their room at phone width", () => {
   phone();
   const status = "Running tools: bash, bash, bash, read, edit, grep, grep, grep and then some more tools with long names";
   const view = renderPanels({ todoPhases: plan(3, 13), liveStatus: status, onMinimize() {}, onShowGoal() {} });
   const grid = view.container.firstElementChild;
-  // The track may shrink to nothing: an automatic one grows to the nowrap status and widens the card past the
+  // The track may shrink to nothing: an automatic one grows to the nowrap status and widens the row past the
   // phone, where the transcript box would scroll sideways.
   assert.equal(grid.style.gridTemplateColumns, "minmax(0, 1fr)");
   const live = screen.getByRole("status");
   assert.equal(live.textContent, status);
-  assert.equal(live.style.textOverflow, "ellipsis");
-  assert.equal(live.style.whiteSpace, "nowrap");
-  const card = screen.getByRole("region", { name: "Tasks" });
-  const wrapper = card.parentElement;
-  assert.equal(wrapper.parentElement, grid);
-  assert.equal(wrapper.style.position, "relative");
+  const rowElement = row(view);
+  assert.equal(rowElement.parentElement, grid);
   const minimize = screen.getByRole("button", { name: "Minimize input" });
-  assert.equal(minimize.parentElement, wrapper, "the minimize button is a sibling of the card, not nested in its header");
-  assert.equal(minimize.style.position, "absolute");
   const goal = screen.getByRole("button", { name: "Show goal" });
-  assert.equal(goal.style.position, "absolute");
-  const taken = parseFloat(minimize.style.width) + parseFloat(goal.style.width);
-  assert.equal(wrapper.style.getPropertyValue("--card-header-room"), `${taken}px`, "the header keeps the buttons' room free");
-  const header = card.querySelector("button");
-  assert.equal(header.style.height, minimize.style.height, "the buttons are as tall as the header");
-  assert.equal(header.style.paddingRight, "calc(12px + var(--card-header-room, 0px))");
-  assert.ok(wrapper.contains(screen.getByText("3/13 complete")), "and the count inside it");
-});
-
-test("an expanded card's body spans the full card, with the controls out of flow over the header", () => {
-  phone();
-  renderPanels({
-    todoPhases: plan(3, 13),
-    subagents: roster(1, "started"),
-    defaultExpanded: true,
-    onMinimize() {},
-    onShowGoal() {},
-  });
-  const todoCard = tasksCard();
-  const todoWrapper = todoCard.parentElement;
-  assert.equal(todoWrapper.style.getPropertyValue("--card-header-room"), "0px", "not the lowest card: no room reserved");
-  assert.equal(todoWrapper.contains(screen.queryByRole("button", { name: "Minimize input" })), false);
-  assert.equal(todoCard.querySelector("button").style.paddingRight, "calc(12px + var(--card-header-room, 0px))");
-  assert.equal(todoCard.parentElement, todoWrapper, "the todo card is the full-width child");
-
-  const agentsCard = subagentsCard();
-  const agentsWrapper = agentsCard.parentElement;
-  assert.equal(agentsWrapper.style.position, "relative");
-  const minimize = screen.getByRole("button", { name: "Minimize input" });
-  assert.equal(minimize.parentElement, agentsWrapper);
-  assert.equal(agentsCard.contains(minimize), false, "not inside the card or its header button");
+  assert.equal(minimize.parentElement, rowElement, "the minimize button is a sibling of the row's button, not nested in it");
   assert.equal(minimize.style.position, "absolute");
-  assert.equal(agentsWrapper.contains(screen.getByRole("button", { name: "Show goal" })), true);
-  const body = agentsCard.querySelector(".animate-slide-down");
-  assert.ok(body, "expanded body renders");
-  assert.equal(body.parentElement, agentsCard, "the body is not inside a narrowed column beside the controls");
-  assert.equal(agentsCard.parentElement, agentsWrapper);
+  assert.equal(goal.style.position, "absolute");
+  assert.equal(minimize.style.width, "40px", "a phone's control is 40 px wide");
+  assert.equal(parseFloat(minimize.style.width) + parseFloat(goal.style.width), 80);
+  assert.equal(rowElement.style.getPropertyValue("--card-header-room"), "80px", "the row keeps the buttons' room free");
 });
 
 // ---- the transcript floor ------------------------------------------------------

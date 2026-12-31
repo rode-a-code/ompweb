@@ -1,377 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import {
-  Activity, Bot, Check, ChevronDown, ChevronsDown, Copy,
-  CircleDollarSign, Clock3, Cpu, Gauge, GitBranch, Loader2, Network, RefreshCw,
-  UserRound, Wrench, type LucideIcon,
-} from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Check, Copy, Loader2 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import type { SubagentInfo } from "@/hooks/useAgentSession";
 import type { GenerationSpeedInfo, SessionStatsInfo, TodoPhase } from "@/lib/pi-types";
-import { useIsMobile } from "@/hooks/useIsMobile";
-import { useSoftKeyboardOpen } from "@/hooks/useSoftKeyboardOpen";
-import { countNestedSubagents, formatCost, formatDuration, formatTokens, shortModel } from "@/lib/subagent-format";
 import { formatCompactNumber, formatPercent, getCacheHitRate } from "@/lib/format";
 import { isRecord } from "@/lib/type-guards";
 import type { SessionUsage, SessionUsageSums } from "@/lib/session-usage";
 import { copyText } from "@/lib/clipboard";
-import { CARD_HEADER_HEIGHT, TodoList } from "./TodoList";
-import { SubagentStatusIcon } from "./SubagentStatusIcon";
+import { formatCost } from "@/lib/subagent-format";
+import { workSummary } from "@/lib/work-summary";
 import { BtwPanel, type BtwPanelProps } from "./BtwPanel";
-import { GoalIconButton } from "./ChatInput-banners";
-
-// Panels unmount when their inputs are empty and remount when they fill
-const TODO_COLLAPSED_STORAGE_KEY = "omp-web:composer-todo-collapsed";
-const SUBAGENTS_COLLAPSED_STORAGE_KEY = "omp-web:composer-subagents-collapsed";
-
-function loadCollapsed(key: string, defaultExpanded: boolean): boolean {
-  if (typeof window === "undefined") return !defaultExpanded;
-  try {
-    const raw = window.localStorage.getItem(key);
-    if (raw === null) return !defaultExpanded;
-    return raw === "true";
-  } catch {
-    return !defaultExpanded;
-  }
-}
-
-function saveCollapsed(key: string, collapsed: boolean): void {
-  try {
-    window.localStorage.setItem(key, String(collapsed));
-  } catch {
-    // Storage is optional UI state; the in-memory value still applies.
-  }
-}
-
-const SUBAGENT_STATE_KEYS: Record<SubagentInfo["status"], string> = {
-  started: "chatWindow.subagentState.started",
-  completed: "chatWindow.subagentState.completed",
-  failed: "chatWindow.subagentState.failed",
-  aborted: "chatWindow.subagentState.aborted",
-};
-
-/** A roster entry that is still working: live (not replayed from history) and not yet finished. */
-function isRunningSubagent(subagent: SubagentInfo): boolean {
-  return subagent.source !== "history" && subagent.status === "started";
-}
-
-// Expanded card bodies are capped lower at phone width, where the composer
-// shares a short screen with the transcript (desktop keeps min(30vh, 240px)).
-const MOBILE_CARD_BODY_MAX_HEIGHT = "min(120px, 30dvh)";
-
-// Overlaid header controls (minimize / show goal): the header reserves their room through --card-header-room.
-const CARD_CONTROL_WIDTH = 36;
-const CARD_CONTROL_WIDTH_MOBILE = 40;
-
-function SubagentStatusBadge({ subagent }: { subagent: SubagentInfo }) {
-  return <SubagentStatusIcon status={subagent.status} live={subagent.source !== "history" && !subagent.saved} />;
-}
-
-/** Icon-first telemetry keeps the compact roster scannable without label noise. */
-function SubagentMetric({ icon: Icon, label, children }: {
-  icon: LucideIcon;
-  label: string;
-  children: ReactNode;
-}) {
-  return (
-    <span
-      aria-label={label}
-      title={label}
-      data-subagent-metric={label}
-      style={{ display: "inline-flex", alignItems: "center", gap: 3 }}
-    >
-      <Icon size={11} strokeWidth={1.8} aria-hidden />
-      <span>{children}</span>
-    </span>
-  );
-}
-
-/** Compact live/secondary line under a chip label (tool, retry, telemetry). */
-function SubagentActivityLine({ subagent }: { subagent: SubagentInfo }) {
-  const { t } = useI18n();
-  const progress = subagent.progress;
-  const retryActive = Boolean(progress?.retryState ?? progress?.retryFailure);
-  const parts: ReactNode[] = [];
-
-  if (retryActive) {
-    const attempt = progress?.retryState?.attempt ?? progress?.retryFailure?.attempt ?? 0;
-    const maxAttempts = progress?.retryState?.maxAttempts ?? 0;
-    const label = maxAttempts > 0
-      ? t("chatWindow.subagentRetrying", { attempt, max: maxAttempts })
-      : t("chatWindow.subagentRetryAttempt", { attempt });
-    parts.push(
-      <SubagentMetric key="retry" icon={RefreshCw} label={label}>
-        {maxAttempts > 0 ? `${attempt}/${maxAttempts}` : attempt}
-      </SubagentMetric>,
-    );
-  } else if (subagent.status === "started") {
-    const activity = progress?.currentTool
-      ? `${progress.currentTool}${progress.lastIntent ? ` — ${progress.lastIntent}` : ""}`
-      : progress?.lastIntent;
-    if (activity) {
-      parts.push(
-        <SubagentMetric key="activity" icon={progress?.currentTool ? Wrench : Activity} label={activity}>
-          {activity}
-        </SubagentMetric>,
-      );
-    }
-  }
-
-  const nested = countNestedSubagents(progress);
-  const source = subagent.agentSource && subagent.agentSource !== "bundled" ? subagent.agentSource : null;
-  const tokens = formatTokens(progress?.tokens);
-  const cost = formatCost(progress?.cost);
-  const ctxTokens = formatTokens(progress?.contextTokens);
-  const context = ctxTokens
-    ? `${ctxTokens}/${formatTokens(progress?.contextWindow) ?? "?"}`
-    : null;
-  const model = shortModel(progress?.resolvedModel);
-  const duration = subagent.source === "history" ? formatDuration(progress?.durationMs) : null;
-  const meta: ReactNode[] = [
-    source ? <SubagentMetric key="source" icon={UserRound} label={source}>{source === "user" ? null : source}</SubagentMetric> : null,
-    nested > 0 ? <SubagentMetric key="nested" icon={GitBranch} label={t("chatWindow.subagentNestedCount", { count: nested })}>{nested}</SubagentMetric> : null,
-    tokens ? <SubagentMetric key="tokens" icon={Cpu} label={t("chatWindow.tokensUnit", { count: tokens })}>{tokens}</SubagentMetric> : null,
-    cost ? <SubagentMetric key="cost" icon={CircleDollarSign} label={cost}>{cost}</SubagentMetric> : null,
-    context ? <SubagentMetric key="context" icon={Gauge} label={t("chatWindow.contextGauge", { used: ctxTokens ?? "?", total: formatTokens(progress?.contextWindow) ?? "?" })}>{context}</SubagentMetric> : null,
-    model ? <SubagentMetric key="model" icon={Bot} label={model}>{model}</SubagentMetric> : null,
-    duration ? <SubagentMetric key="duration" icon={Clock3} label={duration}>{duration}</SubagentMetric> : null,
-  ].filter(Boolean);
-  if (meta.length > 0) {
-    parts.push(
-      <span key="meta" style={{ display: "inline-flex", flexWrap: "wrap", gap: "2px 7px" }}>
-        {meta}
-      </span>,
-    );
-  }
-
-  if (parts.length === 0) return null;
-  return (
-    <span
-      style={{
-        display: "flex",
-        minWidth: 0,
-        overflow: "hidden",
-        fontSize: 10.5,
-        fontFamily: "var(--font-mono)",
-        color: retryActive ? "var(--accent)" : "var(--text-dim)",
-        lineHeight: 1.4,
-        gap: 7,
-        flexWrap: "wrap",
-      }}
-    >
-      {parts}
-    </span>
-  );
-}
-
-function SubagentsPanel({ subagents, onSelectSubagent, defaultExpanded = false, liveStatus = null, bodyMaxHeight = "min(30vh, 240px)" }: {
-  subagents: SubagentInfo[];
-  onSelectSubagent: (subagent: SubagentInfo) => void;
-  /** Initial expansion (default: collapsed — the header still shows the live summary). */
-  defaultExpanded?: boolean;
-  /** Transient live-agent status merged into this header row when no todo
-   * row exists to host it (#245). See TodoList's liveStatus. */
-  liveStatus?: string | null;
-  /** Height cap of the expanded roster, which scrolls inside it. */
-  bodyMaxHeight?: string;
-}) {
-  const { t } = useI18n();
-  const [collapsed, setCollapsed] = useState(() => loadCollapsed(SUBAGENTS_COLLAPSED_STORAGE_KEY, defaultExpanded));
-  // Not persisted: finished runs pile up, so the group re-collapses on remount.
-  const [completedExpanded, setCompletedExpanded] = useState(defaultExpanded);
-  const running: SubagentInfo[] = [];
-  const completed: SubagentInfo[] = [];
-  for (const subagent of subagents) {
-    (isRunningSubagent(subagent) ? running : completed).push(subagent);
-  }
-  const runningCount = running.length;
-  // Once nothing runs, the header counts finished subagents instead of
-  // showing 0/N (#352): "0/6" reads as if nothing finished. Only
-  // status === "completed" counts: the `completed` bucket above also holds
-  // failed/aborted runs, and "6/6 complete" must not claim those.
-  const completedCount = subagents.filter((subagent) => subagent.status === "completed").length;
-  const headerCount = runningCount === 0 ? completedCount : runningCount;
-  const headerSummary = runningCount === 0
-    ? t("chatWindow.subagentCompletedSummary", { completed: completedCount, total: subagents.length })
-    : t("chatWindow.subagentSummary", { running: runningCount, total: subagents.length });
-
-  function renderChip(subagent: SubagentInfo) {
-    const stateLabel = t(SUBAGENT_STATE_KEYS[subagent.status]);
-    const label = `${subagent.id} (${subagent.agent}) · ${stateLabel} · ${subagent.task ?? subagent.description ?? ""}`.replace(/\s+$/, "");
-    const live = subagent.source !== "history" && !subagent.saved;
-    return (
-      <button
-        key={subagent.id}
-        type="button"
-        className="ui-focus-ring"
-        onClick={() => onSelectSubagent(subagent)}
-        aria-label={label}
-        title={`${label}${subagent.detached ? " (async)" : ""}`}
-        style={{
-          display: "inline-flex", flexDirection: "column", alignItems: "flex-start", gap: 1,
-          maxWidth: "min(320px, 100%)", padding: "5px 9px",
-          border: "1px solid color-mix(in srgb, var(--border) 86%, transparent)",
-          borderRadius: "var(--radius-control)",
-          background: "var(--bg)",
-          fontSize: 11.5,
-          fontFamily: "inherit",
-          cursor: "pointer",
-          color: live && subagent.status === "started" ? "var(--text)" : "var(--text-dim)",
-          opacity: live && subagent.status === "started" ? 1 : 0.72,
-          transition: "border-color var(--dur-fast) var(--ease-out-warm), background var(--dur-fast) var(--ease-out-warm), opacity var(--dur-fast) var(--ease-out-warm)",
-        }}
-        onMouseEnter={(e) => {
-          e.currentTarget.style.borderColor = "color-mix(in srgb, var(--accent) 40%, var(--border))";
-          e.currentTarget.style.background = "var(--bg-hover)";
-        }}
-        onMouseLeave={(e) => {
-          e.currentTarget.style.borderColor = "color-mix(in srgb, var(--border) 86%, transparent)";
-          e.currentTarget.style.background = "var(--bg)";
-        }}
-      >
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0, maxWidth: "100%" }}>
-          <SubagentStatusBadge subagent={subagent} />
-          <span style={{ fontFamily: "var(--font-mono)", fontWeight: 600, fontSize: 10.5, color: "var(--accent)", minWidth: 0, maxWidth: 160, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-            {subagent.id}
-          </span>
-          <span style={{ fontFamily: "var(--font-mono)", fontSize: 10, color: "var(--text-dim)", flexShrink: 0 }}>
-            {subagent.agent}
-          </span>
-          <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 220 }}>
-            {subagent.task ?? subagent.description ?? stateLabel}
-          </span>
-          {subagent.detached && (
-            <span
-              aria-hidden
-              style={{ fontSize: 10, color: "var(--text-dim)", flexShrink: 0, fontFamily: "var(--font-mono)" }}
-            >
-              ⤴
-            </span>
-          )}
-        </span>
-        <SubagentActivityLine subagent={subagent} />
-      </button>
-    );
-  }
-  if (subagents.length === 0) return null;
-
-  return (
-    <section
-      aria-label={t("chatWindow.subagentsPanel")}
-      className="overflow-hidden border border-border bg-bg-subtle"
-      style={{ borderRadius: "var(--radius-card)" }}
-    >
-      <button
-        type="button"
-        onClick={() => setCollapsed((value) => { saveCollapsed(SUBAGENTS_COLLAPSED_STORAGE_KEY, !value); return !value; })}
-        title={collapsed ? t("chatWindow.expandPanel") : t("chatWindow.collapsePanel")}
-        className={`ui-focus-ring flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-xs text-text-muted ${collapsed ? "" : "border-b border-border"}`}
-        style={{ background: "none", height: CARD_HEADER_HEIGHT, paddingRight: "calc(12px + var(--card-header-room, 0px))" }}
-      >
-        <Network size={14} strokeWidth={1.8} aria-hidden />
-        <strong className="font-medium text-text">{t("chatWindow.subagentsPanel")}</strong>
-        {liveStatus ? (
-          <span
-            role="status"
-            aria-live="polite"
-            title={liveStatus}
-            style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: 6, color: "var(--text-muted)" }}
-          >
-            <span aria-hidden className="live-status-dot live-pulse inline-block h-2 w-2 shrink-0 rounded-full bg-accent" />
-            <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{liveStatus}</span>
-          </span>
-        ) : null}
-        <span
-          className={`${liveStatus ? "" : "ml-auto "}inline-flex items-center gap-1.5`}
-          aria-label={headerSummary}
-          title={headerSummary}
-        >
-          <span>{runningCount === 0 ? headerSummary : `${headerCount}/${subagents.length}`}</span>
-        </span>
-        <ChevronDown
-          size={14}
-          strokeWidth={1.8}
-          aria-hidden
-          style={{
-            color: "var(--text-dim)",
-            transform: collapsed ? "rotate(-90deg)" : "rotate(0deg)",
-            transition: "transform var(--dur-med) var(--ease-out-warm)",
-          }}
-        />
-      </button>
-      {!collapsed && (
-        <div
-          className="grid grid-cols-1 gap-2 px-3 py-2.5 animate-slide-down"
-          style={{ maxHeight: bodyMaxHeight, overflowY: "auto" }}
-        >
-          {running.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">{running.map(renderChip)}</div>
-          )}
-          {completed.length > 0 && (
-            <div className="grid grid-cols-1 gap-1.5">
-              <button
-                type="button"
-                onClick={() => setCompletedExpanded((value) => !value)}
-                aria-expanded={completedExpanded}
-                className="ui-focus-ring flex cursor-pointer items-center gap-1.5 justify-self-start text-left text-xs text-text-muted"
-                style={{ background: "none", border: "none", padding: "2px 4px", margin: "0 -4px", fontFamily: "inherit" }}
-              >
-                <ChevronDown
-                  size={12}
-                  strokeWidth={1.8}
-                  aria-hidden
-                  style={{
-                    color: "var(--text-dim)",
-                    transform: completedExpanded ? "rotate(0deg)" : "rotate(-90deg)",
-                    transition: "transform var(--dur-med) var(--ease-out-warm)",
-                  }}
-                />
-                {t("chatWindow.completedSubagents", { count: completed.length })}
-              </button>
-              {completedExpanded && (
-                <div className="flex flex-wrap gap-1.5">{completed.map(renderChip)}</div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-    </section>
-  );
-}
-
-export interface ComposerCardVisibility {
-  todo: boolean;
-  subagents: boolean;
-}
-
-/**
- * Which of the Tasks / Subagents cards the composer shows. Desktop shows
- * every card that has content. At phone width a card that has nothing left to
- * say (every task done, no subagent running) is dropped, and while the soft
- * keyboard is up both go so the transcript keeps the room. A live status the
- * cards would have hosted then falls back to the composer's own status bar.
- */
-export function composerCardVisibility(
-  todoPhases: TodoPhase[],
-  subagents: SubagentInfo[],
-  { isMobile, keyboardOpen }: { isMobile: boolean; keyboardOpen: boolean },
-): ComposerCardVisibility {
-  if (isMobile && keyboardOpen) return { todo: false, subagents: false };
-  const tasks = todoPhases.flatMap((phase) => phase.tasks);
-  const planDone = tasks.length > 0 && tasks.every((task) => task.status === "completed");
-  return {
-    todo: todoPhases.length > 0 && !(isMobile && planDone),
-    subagents: subagents.length > 0 && !(isMobile && !subagents.some(isRunningSubagent)),
-  };
-}
-
-/** `composerCardVisibility` for the current viewport width and keyboard state. */
-export function useComposerCardVisibility(todoPhases: TodoPhase[], subagents: SubagentInfo[]): ComposerCardVisibility & { isMobile: boolean } {
-  const isMobile = useIsMobile();
-  const { open: keyboardOpen } = useSoftKeyboardOpen();
-  return { ...composerCardVisibility(todoPhases, subagents, { isMobile, keyboardOpen }), isMobile };
-}
+import { WorkRow, useWorkRowVisible } from "./WorkPanel";
 
 // What the transcript keeps on a phone: 160 px, but never more than 30% of the
 // visible height (120 px at the 400 px a keyboard leaves), so the floor can
@@ -398,99 +39,56 @@ export function transcriptMinHeight(isMobile: boolean, requestAttached: boolean,
   return `max(${MOBILE_TRANSCRIPT_FLOOR}, ${chips})`;
 }
 
-/** Session panels attached to the composer: the active side question (`/btw`),
- * live todo plan + running subagent roster. Each is independently collapsible
- * via its header row (`chevron`); todo/subagents start collapsed (headers
- * always show live progress / running-summary), a new side question starts
- * expanded. Rendered pinned above the chat input. At phone width finished
- * cards are dropped, both are dropped while the keyboard is up, and expanded
- * bodies are capped lower (see `composerCardVisibility`). */
-export function ComposerPanels({ todoPhases, subagents, onSelectSubagent, btw = null, defaultExpanded = false, liveStatus = null, onMinimize, onShowGoal }: {
+/** Session panels attached to the composer, pinned above the chat input: the active side question (`/btw`) and below it the
+ * one work row (`WorkRow`: the tasks and subagents, opening the phone's sheet or the desktop's Activity tab). The row is 34 px
+ * in every state and never comes or goes at a run's start or end: only without a task and a subagent, and on a phone while the
+ * keyboard is up (`useWorkRowVisible`), which is when ChatWindow shows the lone chevron and keeps its own status bar. */
+export function ComposerPanels({ todoPhases, subagents, btw = null, runActive = false, still = false, liveStatus = null, onMinimize, onShowGoal, onToggleActivity, onOpenSheet, sheetOpen = false, activityOpen = false }: {
   todoPhases: TodoPhase[];
   subagents: SubagentInfo[];
-  onSelectSubagent: (subagent: SubagentInfo) => void;
   btw?: BtwPanelProps | null;
-  /** Initial expansion of both panels (default: collapsed). */
-  defaultExpanded?: boolean;
-  /** Transient live-agent status (the ChatInput status bar's text) to merge
-   * into an existing panel header row instead of mounting as its own line
-   * (#245). Hosted by the todo row when one exists, else by the subagent
-   * row; when neither exists the caller keeps the standalone bar so the
-   * status is never hidden. */
+  /** A run of this session is on: with a task in progress and no subagent, the row shows the run on that task. */
+  runActive?: boolean;
+  /** The saved copy is on screen: what it says runs may have ended, so nothing in the row moves. */
+  still?: boolean;
+  /** A live status that is not a run (compacting, a shell command): it sits in the row instead of its text (#245). When the
+   * row is not shown (none to show, or the phone's keyboard is up) the caller keeps the composer's own status bar. */
   liveStatus?: string | null;
-  /** Hides the composer. The button sits in the lowest card's header row, so
-   * it needs no row of its own; with no card the caller places it. */
+  /** Hides the composer: the chevron sits at the row's right end; the caller places it when there is no row. */
   onMinimize?: () => void;
   /** Set while the goal bar is collapsed: its icon sits left of the minimize button. */
   onShowGoal?: () => void;
+  /** Desktop: show the Activity tab, or close the panel when it is already on it. Absent on a phone (the sheet opens instead). */
+  onToggleActivity?: () => void;
+  /** A phone: opens the bottom sheet. */
+  onOpenSheet?: () => void;
+  /** The phone sheet is open. */
+  sheetOpen?: boolean;
+  /** The Activity tab is on screen. */
+  activityOpen?: boolean;
 }) {
-  const { t } = useI18n();
-  const [todoCollapsed, setTodoCollapsed] = useState(() => loadCollapsed(TODO_COLLAPSED_STORAGE_KEY, defaultExpanded));
-  const cards = useComposerCardVisibility(todoPhases, subagents);
-  if (!cards.todo && !cards.subagents && !btw) return null;
-  const bodyMaxHeight = cards.isMobile ? MOBILE_CARD_BODY_MAX_HEIGHT : undefined;
-  // The wrapper is there for every card, so a card keeps its state when the controls move to the other one.
-  const controlWidth = cards.isMobile ? CARD_CONTROL_WIDTH_MOBILE : CARD_CONTROL_WIDTH;
-  const withControls = (lowest: boolean, card: ReactNode) => {
-    const minimize = lowest ? onMinimize : undefined;
-    const goal = minimize && onShowGoal;
-    const room = minimize ? controlWidth * (goal ? 2 : 1) : 0;
-    return (
-      <div style={{ position: "relative", minWidth: 0, "--card-header-room": `${room}px` } as CSSProperties}>
-        {card}
-        {goal && (
-          <GoalIconButton
-            onClick={goal}
-            style={{
-              position: "absolute", top: 1, right: 1 + controlWidth, width: controlWidth, height: CARD_HEADER_HEIGHT,
-              padding: 0, borderRadius: 0, borderLeft: "1px solid var(--border)",
-            }}
-          />
-        )}
-        {minimize && (
-          <button
-            type="button"
-            onClick={minimize}
-            title={t("chatWindow.minimizeComposer")}
-            aria-label={t("chatWindow.minimizeComposer")}
-            className="ui-focus-ring composer-minimize flex shrink-0 cursor-pointer items-center justify-center text-text-dim hover:bg-bg-hover hover:text-text-muted"
-            style={{
-              position: "absolute", top: 1, right: 1, width: controlWidth, height: CARD_HEADER_HEIGHT,
-              padding: 0, border: "none", borderLeft: goal ? "none" : "1px solid var(--border)",
-              borderRadius: "0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px) 0",
-            }}
-          >
-            <ChevronsDown size={14} strokeWidth={1.8} aria-hidden="true" />
-          </button>
-        )}
-      </div>
-    );
-  };
+  const row = useWorkRowVisible(todoPhases, subagents, sheetOpen);
+  const summary = useMemo(() => workSummary(todoPhases, subagents, runActive), [todoPhases, subagents, runActive]);
+  if (!row.visible && !btw) return null;
   return (
-    // The track may shrink to nothing: with an automatic one a card's nowrap live status would widen the track past
-    // the phone, pushing the count, chevron and overlaid header controls off-screen (the card ellipsizes its status instead).
+    // The track may shrink to nothing: with an automatic one the row's nowrap live status would widen the track past the
+    // phone, pushing the overlaid header controls off-screen (the row ellipsizes its status instead).
     <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 6, marginBottom: 8 }}>
       {btw && <BtwPanel key={btw.record.id} {...btw} />}
-      {cards.todo && withControls(!cards.subagents, (
-        <TodoList
-          phases={todoPhases}
+      {row.visible && (
+        <WorkRow
+          summary={summary}
+          still={still}
+          isMobile={row.isMobile}
           liveStatus={liveStatus}
-          collapsible
-          defaultExpanded={defaultExpanded}
-          collapsed={todoCollapsed}
-          onCollapsedChange={(collapsed) => { saveCollapsed(TODO_COLLAPSED_STORAGE_KEY, collapsed); setTodoCollapsed(collapsed); }}
-          bodyMaxHeight={bodyMaxHeight}
+          onMinimize={onMinimize}
+          onShowGoal={onShowGoal}
+          onToggleActivity={onToggleActivity}
+          onOpenSheet={onOpenSheet}
+          sheetOpen={sheetOpen}
+          activityOpen={activityOpen}
         />
-      ))}
-      {cards.subagents && withControls(true, (
-        <SubagentsPanel
-          subagents={subagents}
-          onSelectSubagent={onSelectSubagent}
-          defaultExpanded={defaultExpanded}
-          liveStatus={cards.todo ? null : liveStatus}
-          bodyMaxHeight={bodyMaxHeight}
-        />
-      ))}
+      )}
     </div>
   );
 }

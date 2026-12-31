@@ -665,10 +665,11 @@ function UserMessageView({ message, cwd, onOpenFile, sessionId, entryId, onFork,
     if (!element) return;
     const observedElement = element;
     observedElement.addEventListener("scroll", updateOverflow, { passive: true });
-    // Observing reports once before the next paint, after layout. Measuring here would force a layout per message.
+    // Measured before the first paint: React renders what an observer's report sets only after it, and the toggles of every
+    // long message would then come in a frame late and push the chat up.
+    updateOverflow();
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateOverflow) : null;
-    if (observer) observer.observe(observedElement);
-    else updateOverflow();
+    observer?.observe(observedElement);
     return () => {
       observedElement.removeEventListener("scroll", updateOverflow);
       observer?.disconnect();

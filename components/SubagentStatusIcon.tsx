@@ -1,6 +1,6 @@
 import { Ban, CheckCircle2, Circle, CircleAlert } from "lucide-react";
 
-/** Terminal/live status icon shared by the composer roster (ComposerPanels)
+/** Terminal/live status icon shared by the work panel (WorkPanel)
  * and the in-message task summary (MessageView), which previously each
  * rendered their own copy.
  *

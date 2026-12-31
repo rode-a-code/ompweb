@@ -98,7 +98,7 @@ export const COMMAND_DEDUPE_MS = 600_000;
  * answered by the web app itself when no omp child is alive (lib/agent-command.ts NO_SPAWN_REPLIES), or forwarded to
  * omp without awaiting its reply (lib/rpc-manager.ts dispatchCommand). */
 export const NO_OMP_REPLY_COMMANDS: ReadonlySet<string> = new Set([
-  "predict_word", "predict_word_feedback", "get_btw_history", "btw_cancel",
+  "predict_word", "predict_word_feedback", "get_btw_history", "btw_cancel", "cancel_subagent",
   "host_tool_result", "host_uri_result", "ui_response", "ui_input",
   "outbox_add", "outbox_remove", "outbox_scope",
 ]);

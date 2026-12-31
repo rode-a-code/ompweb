@@ -3653,6 +3653,82 @@ test("the end of a run keeps its subagents on their card until the session file 
   assert.deepEqual(w.latest.subagents.map(({ id, saved }) => [id, saved]), [["done", undefined]]);
 });
 
+const lifecycleFrame = (id, status) => ({ type: "subagent_lifecycle", payload: { id, agent: "explore", status, index: 0, parentToolCallId: "call" } });
+const isRosterRead = (method, _url, body) => method === "POST" && body?.type === "get_subagents";
+const rosterReads = () => world.calls.filter((c) => c.body?.type === "get_subagents").length;
+const backToForeground = () => act(async () => {
+  visibilityState = "visible";
+  document.dispatchEvent(new Event("visibilitychange"));
+  await sleep(30);
+});
+
+test("a child whose end was missed does not run on after an ordinary run end", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const { w, es } = await startStreamingRun("s1");
+  await act(async () => { es.emit(lifecycleFrame("lost", "started")); });
+  assert.equal(w.latest.activeSubagentCount, 1);
+  world.agents.set("s1", { running: true, state: {} }); // idle, and omp no longer lists the child
+  await act(async () => { es.emit({ type: "agent_end", isTerminal: true }); });
+  await until(() => !w.latest.agentRunning && w.latest.activeSubagentCount === 0, "omp's answer settles the lost child");
+});
+
+test("a roster answer from before the run's end does not end a child that works on in the background", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const { w, es } = await startStreamingRun("s1");
+  const snapshot = [{ id: "bg", agent: "explore", status: "running", index: 0 }];
+  world.agents.set("s1", { running: true, state: { isStreaming: true } });
+  world.subagentSnapshots.set("s1", snapshot);
+  await act(async () => { es.emit(lifecycleFrame("bg", "started")); });
+  let release;
+  world.holds.push({ match: isRosterRead, produce: () => new Promise((resolve) => { release = () => resolve({ value: { success: true, data: { subagents: snapshot } } }); }) });
+  await backToForeground();
+  await until(() => !!release, "a poll is in flight");
+  world.agents.set("s1", { running: true, state: {} });
+  await act(async () => { es.emit({ type: "agent_end", isTerminal: true }); });
+  await until(() => !w.latest.agentRunning, "the main run ends");
+  await act(async () => { release(); });
+  for (let i = 0; i < 10; i++) {
+    await settle(20);
+    assert.equal(w.latest.activeSubagentCount, 1, "the child stays a running one");
+  }
+  assert.deepEqual(w.latest.subagents.map(({ id, saved }) => [id, saved]), [["bg", undefined]], "and omp has confirmed it");
+});
+
+test("a run found over because omp stopped ends its children without starting omp again", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const { w, es } = await startStreamingRun("s1");
+  await act(async () => { es.emit(lifecycleFrame("lost", "started")); });
+  world.agents.set("s1", { running: false, state: {} });
+  const before = rosterReads();
+  await backToForeground();
+  await until(() => !w.latest.agentRunning && w.latest.activeSubagentCount === 0, "the poll ends the run and its child");
+  await settle();
+  assert.equal(rosterReads(), before, "get_subagents would start a stopped omp");
+});
+
+test("a poll in the middle of a run keeps an ended child on screen until the session file answers", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const { w, es } = await startStreamingRun("s1");
+  world.agents.set("s1", { running: true, state: { isStreaming: true } });
+  await act(async () => { es.emit(lifecycleFrame("done", "started")); es.emit(lifecycleFrame("done", "completed")); });
+  await settle(20);
+  let release;
+  world.holds.push({
+    match: (method, url) => method === "GET" && /\/api\/sessions\/s1\/subagents/.test(url),
+    produce: () => new Promise((resolve) => { release = () => resolve({ value: { subagents: [{ id: "done", agent: "explore", status: "completed", index: 0, parentToolCallId: "call", batchSeq: 0 }] } }); }),
+  });
+  await backToForeground();
+  await until(() => !!release, "the poll asks the session file");
+  assert.deepEqual(w.latest.subagents.map(({ id, status }) => [id, status]), [["done", "completed"]], "the work row does not go in between");
+  await act(async () => { release(); });
+  await settle(20);
+  assert.deepEqual(w.latest.subagents.map(({ id, saved }) => [id, saved]), [["done", undefined]]);
+});
+
 test("every recoverable stream reconnect restores quiet subagents across prompt runs", async () => {
   resetWorld();
   primeSession("s1", [userMsg("u0", "q")]);

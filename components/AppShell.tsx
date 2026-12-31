@@ -45,7 +45,7 @@ import { normalizeLocalPath } from "@/lib/file-links";
 import type { WorkspaceFileSource } from "@/lib/workspace-types";
 import { buildAtMentionText, buildFileAtMentionsText, buildFileLineMentionText } from "@/lib/file-fuzzy";
 import { findSessionTarget, forgetLastOpenedSession, getInitialNavigation, initialSessionMatches, rememberLastOpenedSession, restoreLastOpenedSession, sameSessionTarget, sessionNavigationUrl } from "@/lib/initial-navigation";
-import type { SubagentInfo } from "@/lib/subagent-types";
+import { isRunningSubagent, type SubagentInfo } from "@/lib/subagent-types";
 import { agentLinkTarget } from "@/lib/agent-links";
 import { comparableProjectPath } from "@/lib/comparable-path";
 import { foldedHostProjectKey, hostProjectKey, LOCAL_HOST_ID, remoteHostId, projectIdentity, projectTargetId } from "@/lib/project-ordering";
@@ -180,6 +180,12 @@ export function AppShell({ appName }: { appName: string }) {
   const openChild = useMemo(() => childId
     ? agentLinkTarget([childId], roster && selectedSession && sameSessionTarget(roster.parent, selectedSession) ? roster.agents : [])
     : undefined, [childId, roster, selectedSession]);
+  const activityBadge = useMemo(
+    () => (roster && selectedSession && sameSessionTarget(roster.parent, selectedSession)
+      ? roster.agents.filter(isRunningSubagent).length
+      : 0),
+    [roster, selectedSession],
+  );
   // Sessions opened in tabs above the chat: every visited session joins, in
   // visit order; closing a tab only forgets it here, never deletes it.
   const [openSessionTabs, setOpenSessionTabs] = useState<SessionTab[]>(() => loadSessionTabs());
@@ -1192,6 +1198,24 @@ export function AppShell({ appName }: { appName: string }) {
   }, [isCompactOverlay]);
   const [rightPanelHasOpened, setRightPanelHasOpened] = useState(false);
   const [rightView, setRightView] = useState<RightPanelView>("explorer");
+  const [activityHost, setActivityHost] = useState<HTMLDivElement | null>(null);
+  // Stable ref callback: RightPanel memoizes on its props, and the host must not detach per render.
+  const activityHostRef = useCallback((element: HTMLDivElement | null) => setActivityHost(element), []);
+  const activityPanelOpen = !isMobile && rightPanelOpen && rightView === "activity" && !settingsTab;
+  // Closes an open message box or an armed Stop in the Activity tab; says whether there was one.
+  const activityEscapeRef = useRef<(() => boolean) | null>(null);
+  const handleToggleActivity = useCallback(() => {
+    if (rightPanelOpen && rightView === "activity") {
+      // Not closeRightPanel: clicking the row must keep focus in the chat on a wide desktop.
+      setRightPanelOpen(false);
+      return;
+    }
+    setRightView("activity");
+    setRightPanelOpen(true);
+  }, [rightPanelOpen, rightView]);
+  // The phone sheet reports its close function so the browser's Back closes it first.
+  const [sheetClose, setSheetClose] = useState<(() => void) | null>(null);
+  const handleSheetChange = useCallback((close: (() => void) | null) => setSheetClose(() => close), []);
   const connectionDiagnosticsOn = useConnectionDiagnosticsEnabled();
   // The Connection tab exists only while its setting is on; a selected one falls back to Explorer.
   useEffect(() => {
@@ -1202,6 +1226,7 @@ export function AppShell({ appName }: { appName: string }) {
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   useEffect(() => {
     if (!isMobile) setRightView((view) => view === "notifications" ? "explorer" : view);
+    else setRightView((view) => view === "activity" ? "explorer" : view);
   }, [isMobile]);
   // Settings covers the top bar: its popover and dropdowns must not linger over it or take its Escape.
   useEffect(() => {
@@ -1232,7 +1257,7 @@ export function AppShell({ appName }: { appName: string }) {
   const [rightPanelMounted, setRightPanelMounted] = useState(false);
   const rightPanelIsModal = isCompactOverlay && rightPanelMounted && rightPanelOpen && !settingsTab;
   const rightPanelRef = useModalDialog<HTMLDivElement>({
-    onClose: closeRightPanel,
+    onClose: () => { if (!activityEscapeRef.current?.()) closeRightPanel(); },
     active: rightPanelIsModal,
   });
   const attachRightPanel = useCallback((element: HTMLDivElement | null) => {
@@ -1473,7 +1498,11 @@ export function AppShell({ appName }: { appName: string }) {
     if (!selectedSession) return;
     setActiveTopPanel(null);
     setSettingsTab(null);
-    if (isCompactOverlay) setSidebarOpen(false);
+    if (isCompactOverlay) {
+      setSidebarOpen(false);
+      // The overlay would cover the transcript the subagent opens in.
+      setRightPanelOpen(false);
+    }
     router.replace(sessionNavigationUrl(selectedSession, subagent?.id));
   }, [selectedSession, isCompactOverlay, router]);
 
@@ -2161,8 +2190,8 @@ export function AppShell({ appName }: { appName: string }) {
     ready: mobileSidebarReady,
     sidebarOpen,
     setSidebarOpen,
-    panelOpen: rightPanelIsModal,
-    closePanel: closeRightPanel,
+    panelOpen: rightPanelIsModal || sheetClose !== null,
+    closePanel: sheetClose ?? closeRightPanel,
     settingsOpen,
     closeSettings,
     url: searchParams.toString(),
@@ -2928,6 +2957,11 @@ export function AppShell({ appName }: { appName: string }) {
               covered={settingsOpen}
               onSelectSubagent={selectChild}
               onSubagentsChange={onSubagentsChange}
+              activityHost={activityPanelOpen ? activityHost : null}
+              activityOpen={activityPanelOpen}
+              activityEscapeRef={activityEscapeRef}
+              onToggleActivity={isMobile ? undefined : handleToggleActivity}
+              onSheetChange={handleSheetChange}
               newSessionCwd={effectiveNewSessionCwd}
               newSessionHostId={newSessionHost}
               newSessionCreationId={effectivePoolProject ? newSessionCreationId : undefined}
@@ -3138,6 +3172,8 @@ export function AppShell({ appName }: { appName: string }) {
         rightPanelWidth={rightPanelWidth}
         rightPanelResizing={rightPanelResizing}
         rightPanelRef={attachRightPanel}
+        activityHostRef={activityHostRef}
+        activityBadge={activityBadge}
         fileExplorerRef={fileExplorerRef}
         revealPath={revealTarget?.hostId === workspaceHostId ? revealTarget.path : null}
         onRevealDone={handleRevealDone}

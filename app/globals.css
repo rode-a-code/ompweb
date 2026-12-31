@@ -6331,3 +6331,340 @@ html[data-touch-targets="accessible"] :is(.extension-choice, .extension-field) {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+
+/* Tasks and subagents (components/WorkPanel.tsx): one 34 px row above the composer (WorkRow, its height set inline, in
+   every state), and the body it opens (WorkPanelBody) in the phone's bottom sheet (WorkSheet) or the right panel's
+   Activity tab. Theme tokens only, so every theme works. */
+.work-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 0;
+}
+.work-row-button {
+  height: 100%;
+  min-width: 0;
+  margin: 0;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+/* Nothing under way: a full-width quiet card with the summary and a chevron. Its right padding keeps the overlaid
+   composer controls (minimize, goal) clear. */
+.work-quiet {
+  flex: 1 1 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 calc(12px + var(--card-header-room, 0px)) 0 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--bg-subtle);
+  text-align: left;
+  transition: background var(--dur-fast) var(--ease-out-warm);
+}
+.work-quiet:hover { background: var(--bg-hover); }
+.work-quiet > .work-icon { flex: none; color: var(--status-success); }
+.work-quiet.is-unfinished > .work-icon { color: var(--text-dim); }
+.work-quiet > .work-chevron { flex: none; color: var(--text-dim); }
+.work-ellipsis { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A live status that is not a run (a shell command, compaction) takes the summary's place: the composer bar's own dot. */
+.work-status { flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); }
+/* Something under way: a pill centred on the full row (not on what the controls leave), never wider than they keep free on
+   either side. It pulses in border and background only: the block around the row clips, so nothing may paint outside it. */
+.work-pill {
+  flex: 0 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - var(--card-header-room, 0px) * 2);
+  padding: 0 16px;
+  border: 1px solid color-mix(in srgb, var(--accent) 70%, var(--border));
+  border-radius: calc(var(--radius-card) * 2);
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  animation: work-pill-pulse 2s ease-in-out infinite;
+}
+.work-pill.is-still { animation: none; }
+.work-pill > b { flex: none; font-weight: 600; }
+.work-pill-task, .work-pill > .work-ellipsis { color: var(--text-muted); }
+@keyframes work-pill-pulse {
+  0%, 100% { border-color: color-mix(in srgb, var(--accent) 70%, var(--border)); background-color: color-mix(in srgb, var(--accent) 12%, var(--bg)); }
+  50% { border-color: var(--accent); background-color: color-mix(in srgb, var(--accent) 22%, var(--bg)); }
+}
+.work-spinner {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--accent) 25%, transparent);
+  border-top-color: var(--accent);
+  animation: work-turn 0.9s linear infinite;
+}
+/* A saved copy's entries are shown but not live: their spinner stands still. */
+.work-spinner.is-still { animation: none; border-color: color-mix(in srgb, var(--text) 20%, transparent); border-top-color: var(--text-muted); }
+@keyframes work-turn { to { transform: rotate(360deg); } }
+
+/* The Activity tab's host in the right panel, and the panel's own hint, shown only while the host is empty (no task, no subagent). */
+.activity-host { display: block; min-height: 0; }
+.activity-empty { display: none; padding: 16px 14px; color: var(--text-dim); font-size: 12px; }
+.activity-host:empty + .activity-empty { display: block; }
+
+/* The body, the same in the sheet and the tab: header line, segment bar, tasks, a card per running subagent, the finished fold. */
+.work-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 12px 16px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.work-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 18px;
+  font-size: 13px;
+}
+.work-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.work-head-left > .work-icon { flex: none; color: var(--status-success); }
+.work-head-task { color: var(--text); font-weight: 600; }
+.work-count { flex: none; color: var(--accent); font-weight: 600; }
+.work-seg { display: flex; gap: 3px; height: 3px; }
+.work-seg > i { flex: 1; min-width: 0; height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--text) 14%, transparent); }
+.work-seg > i.done { background: color-mix(in srgb, var(--accent) 65%, var(--bg-subtle)); }
+.work-seg > i.now { background: var(--accent); animation: work-seg-pulse 1.4s ease-in-out infinite; }
+@keyframes work-seg-pulse { 50% { opacity: 0.35; } }
+/* Past 24 tasks: one continuous bar, filled by the settled share. */
+.work-seg.is-single { background: color-mix(in srgb, var(--text) 14%, transparent); border-radius: 2px; }
+.work-seg-fill { display: block; height: 100%; border-radius: 2px; background: color-mix(in srgb, var(--accent) 65%, var(--bg-subtle)); }
+
+.work-tasks { display: grid; gap: 4px; padding: 0 2px; color: var(--text); font-size: 12.5px; }
+.work-task-phase { display: grid; gap: 4px; }
+.work-task-phase-name { color: var(--text-muted); font-size: 11px; font-weight: 500; }
+.work-task { display: flex; align-items: flex-start; gap: 8px; min-width: 0; line-height: 1.4; }
+.work-task-icon { display: inline-flex; flex: none; margin-top: 1px; }
+.work-task-text { min-width: 0; overflow-wrap: anywhere; }
+.work-task-done { color: var(--text-dim); text-decoration: line-through; }
+.work-task-blocker { display: block; margin-top: 2px; color: var(--text-muted); font-size: 11px; }
+
+.work-fold-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  margin-left: -4px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.work-fold-head:hover { background: var(--bg-hover); color: var(--text); }
+.work-fold-chevron { flex: none; transition: transform var(--dur-med) var(--ease-out-warm); }
+.work-fold-chevron.is-open { transform: rotate(90deg); }
+
+.work-cards { display: flex; flex-direction: column; gap: 8px; }
+.work-card {
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border));
+  border-radius: var(--radius-card);
+  background: var(--bg-subtle);
+}
+.work-card-head { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12.5px; }
+.work-card-id { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 600; }
+.work-card-meta {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-dim);
+  font: 10.5px/1.4 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.work-card-nested { flex: none; color: var(--text-dim); font: 10.5px/1.4 var(--font-mono); }
+.work-card-actions { display: flex; flex: none; gap: 4px; }
+.work-card-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.work-card-action:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
+.work-card-action:disabled { opacity: 0.4; cursor: default; }
+.work-card-action.is-on { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.work-card-stop:not(:disabled) { color: var(--status-error); }
+/* Armed by a first tap: a red "Stop?" until the second tap or 3 s. */
+.work-card-action.is-armed, .work-card-action.is-armed:hover:not(:disabled) {
+  width: auto;
+  padding: 0 8px;
+  color: var(--status-error);
+  border-color: color-mix(in srgb, var(--status-error) 60%, var(--border));
+  background: color-mix(in srgb, var(--status-error) 12%, var(--bg));
+  font-size: 11px;
+  font-weight: 600;
+}
+.work-card-does {
+  margin: 3px 0 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+/* A fixed height, 3 lines (2 on a phone): the card does not grow while lines arrive. */
+.work-card-log {
+  --work-log-lines: 3;
+  height: calc(var(--work-log-lines) * 16px + 12px);
+  margin: 0;
+  padding: 6px 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  color: var(--text-muted);
+  font: 11px/16px var(--font-mono);
+  white-space: pre;
+  text-overflow: ellipsis;
+}
+.work-message { display: flex; align-items: center; gap: 4px; margin-top: 6px; }
+.work-message-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+}
+.work-message-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 32px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--accent-strong);
+  color: var(--on-accent);
+  cursor: pointer;
+}
+.work-message-send:disabled { opacity: 0.4; cursor: default; }
+.work-sent { display: block; margin-top: 3px; color: var(--accent); font-size: 11.5px; }
+.work-card-error { margin-top: 4px; color: var(--status-error); font-size: 11.5px; overflow-wrap: anywhere; }
+
+.work-finished { display: grid; gap: 2px; margin: 0; padding: 0 2px; list-style: none; }
+.work-finished-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.work-finished-row:hover { background: var(--bg-hover); color: var(--text); }
+.work-finished-id { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 600; }
+.work-finished-agent { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.work-finished-meta { flex: none; white-space: nowrap; color: var(--text-dim); font: 10.5px/1.4 var(--font-mono); font-variant-numeric: tabular-nums; }
+/* Failed ones come first and are marked. */
+.work-finished > .is-failed .work-finished-id { color: var(--status-error); }
+
+/* The phone's sheet: a veil over the chat, the body sliding up, at most 60dvh and as high as its content. */
+.work-sheet-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 600;
+  display: flex;
+  align-items: flex-end;
+  background: var(--overlay-backdrop);
+  animation: work-veil-in 200ms var(--ease-out-warm);
+}
+.work-sheet {
+  width: 100%;
+  max-height: 60dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-bottom: env(safe-area-inset-bottom);
+  border-top: 1px solid var(--border);
+  border-radius: var(--radius-modal) var(--radius-modal) 0 0;
+  background: var(--bg-panel);
+  box-shadow: var(--shadow-pop);
+  outline: none;
+  animation: work-sheet-up 200ms var(--ease-out-warm);
+}
+/* The body's own header line, kept in view with the close button at its end. */
+.work-head.is-sheet {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: -12px -12px -4px;
+  padding: 2px 4px 2px 14px;
+  background: var(--bg-panel);
+}
+.work-head.is-sheet > .work-head-left { flex: 1; }
+.work-sheet-close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.work-sheet-close:hover { background: var(--bg-hover); color: var(--text); }
+@keyframes work-veil-in { from { opacity: 0; } }
+@keyframes work-sheet-up { from { transform: translateY(30px); opacity: 0.4; } }
+
+/* Phone (the row itself stays 34 px): a 2-line log, touch-size controls. */
+@media (max-width: 640px) {
+  .work-card-log { --work-log-lines: 2; }
+  .work-message-input, .work-message-send { height: 36px; }
+  .work-message-input { font-size: 16px; }
+  .work-message-send { width: 44px; }
+  .work-fold-head { min-height: 36px; }
+  .work-sheet-close { width: 44px; height: 44px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .work-pill, .work-spinner, .work-seg > i.now, .work-sheet-veil, .work-sheet, .work-fold-chevron { animation: none; transition: none; }
+}

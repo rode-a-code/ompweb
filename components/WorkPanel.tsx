@@ -1,0 +1,509 @@
+"use client";
+
+import { createPortal } from "react-dom";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { Check, ChevronRight, ChevronsDown, ExternalLink, ListChecks, MessageSquare, Send, Square, X } from "lucide-react";
+import { useI18n } from "@/lib/i18n";
+import { HostOfflineError, TransportLostError, sendAgentCommand } from "@/lib/agent-client";
+import type { SubagentActivityEvent, SubagentInfo } from "@/lib/subagent-types";
+import { countNestedSubagents, formatCost, formatTokens, shortModel } from "@/lib/subagent-format";
+import type { TodoItem, TodoPhase } from "@/lib/pi-types";
+import { hasWork, type WorkSummary } from "@/lib/work-summary";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { useSoftKeyboardOpen } from "@/hooks/useSoftKeyboardOpen";
+import { useModalDialog } from "@/hooks/useModalDialog";
+import { GoalIconButton } from "./ChatInput-banners";
+import { SubagentStatusIcon } from "./SubagentStatusIcon";
+import { CARD_HEADER_HEIGHT, TodoRows } from "./TodoList";
+
+// Overlaid row controls (minimize / show goal): the row reserves their room through --card-header-room.
+const CONTROL_WIDTH = 36;
+const CONTROL_WIDTH_MOBILE = 40;
+// How long a first tap on Stop stays armed as "Stop?", and how long a sent message says so.
+const STOP_ARM_MS = 3_000;
+const SENT_MS = 2_000;
+// Past this many tasks the segment bar becomes one continuous bar.
+const SEGMENT_TASKS_MAX = 24;
+
+/** Whether the composer's work row is on screen: gone without a task or a subagent, and on a phone while the soft keyboard is up
+ * (the transcript keeps the room). Under an open sheet it stays: the sheet's own message box raises the keyboard, and closing
+ * the sheet gives focus back to the row. The status host row and the lone chevron in ChatWindow follow it. */
+export function useWorkRowVisible(todoPhases: TodoPhase[], subagents: SubagentInfo[], sheetOpen = false): { visible: boolean; isMobile: boolean } {
+  const isMobile = useIsMobile();
+  const { open: keyboardOpen } = useSoftKeyboardOpen();
+  return { visible: hasWork(todoPhases, subagents) && !(isMobile && keyboardOpen && !sheetOpen), isMobile };
+}
+
+export interface WorkRowProps {
+  summary: WorkSummary;
+  /** The saved copy is on screen: what it says runs may have ended, so nothing in the row moves. */
+  still?: boolean;
+  isMobile: boolean;
+  /** Desktop: show the Activity tab, or close the panel when it is already on it. Absent on a phone (the sheet opens instead). */
+  onToggleActivity?: () => void;
+  /** A phone: opens the bottom sheet. */
+  onOpenSheet?: () => void;
+  /** The phone sheet is open. */
+  sheetOpen?: boolean;
+  /** The Activity tab is on screen. */
+  activityOpen?: boolean;
+  /** A live status that is not a run (compacting, a shell command): it sits in the row instead of the summary (#245). */
+  liveStatus?: string | null;
+  /** Hides the composer; the chevron sits at the row's right end. */
+  onMinimize?: () => void;
+  /** Set while the goal bar is collapsed: its icon sits left of the minimize button. */
+  onShowGoal?: () => void;
+}
+
+/** The one row above the composer, 34 px in every state: a centred pill while something is under way, else a quiet full-width
+ * summary, with the composer's chevron and goal icon overlaid at its right end like the old cards' headers. A tap opens the
+ * phone's sheet or the desktop's Activity tab. */
+export function WorkRow({ summary, still = false, isMobile, onToggleActivity, onOpenSheet, sheetOpen = false, activityOpen = false, liveStatus = null, onMinimize, onShowGoal }: WorkRowProps) {
+  const { t, tn } = useI18n();
+  const sheet = !onToggleActivity;
+  const toggle = onToggleActivity ?? onOpenSheet;
+  const controlWidth = isMobile ? CONTROL_WIDTH_MOBILE : CONTROL_WIDTH;
+  const room = onMinimize ? controlWidth * (onShowGoal ? 2 : 1) : 0;
+  const parts: string[] = [];
+  if (summary.total > 0) parts.push(tn("work.tasksDone", summary.total, { done: summary.done, total: summary.total }));
+  if (summary.finished.length > 0) parts.push(tn("work.finished", summary.finished.length));
+  if (summary.failed.length > 0) parts.push(tn("work.failed", summary.failed.length));
+  const summaryText = parts.join(" · ");
+  const allDone = summary.total > 0 && summary.done === summary.total;
+  // No subagent, the run itself on a task: the pill names the task instead of counting workers.
+  const shown = summary.current ?? summary.tasks[summary.position - 1] ?? null;
+  const taskText = summary.total > 0 ? t("work.taskOf", { position: summary.position, total: summary.total }) : null;
+  const pillText = summary.running.length > 0
+    ? `${tn("work.working", summary.running.length)}${taskText ? ` · ${taskText}` : ""}`
+    : summary.total > 0 ? `${t("work.taskNow", { position: summary.position, total: summary.total })} ${shown?.content ?? ""}` : "";
+  const buttonProps = {
+    type: "button" as const,
+    className: "ui-focus-ring work-row-button",
+    onClick: toggle,
+    "aria-expanded": sheet ? sheetOpen : activityOpen,
+    ...(sheet ? { "aria-haspopup": "dialog" as const } : { "aria-controls": "workspace-file-panel" }),
+  };
+  // The divider belongs to the full-width card: beside the pill it would stand alone.
+  const pill = !liveStatus && summary.working;
+  const controlStyle = { position: "absolute", top: 1, width: controlWidth, height: CARD_HEADER_HEIGHT, padding: 0, border: "none", borderLeft: pill ? "none" : "1px solid var(--border)", borderRadius: 0 } as const;
+  return (
+    // Fixed height in every state (pill, summary, live status), so the chat never moves at a run's start or end.
+    <div data-work-row className="work-row" style={{ height: CARD_HEADER_HEIGHT + 2, "--card-header-room": `${room}px` } as CSSProperties}>
+      {liveStatus ? (
+        <button {...buttonProps} className={`${buttonProps.className} work-quiet`} title={liveStatus}>
+          <span role="status" aria-live="polite" className="work-status">
+            <span aria-hidden className="live-status-dot live-pulse inline-block h-2 w-2 shrink-0 rounded-full bg-accent" />
+            <span className="work-ellipsis">{liveStatus}</span>
+          </span>
+          <ChevronRight size={13} strokeWidth={1.8} className="work-chevron" aria-hidden />
+        </button>
+      ) : summary.working ? (
+        <button {...buttonProps} className={`${buttonProps.className} work-pill${still ? " is-still" : ""}`} title={pillText}>
+          <span aria-hidden className={`work-spinner${still ? " is-still" : ""}`} />
+          {summary.running.length > 0 ? (
+            <>
+              <b>{tn("work.working", summary.running.length)}</b>
+              {taskText ? <span className="work-pill-task"> · {taskText}</span> : null}
+            </>
+          ) : (
+            <>
+              <b>{t("work.taskNow", { position: summary.position, total: summary.total })}</b>
+              <span className="work-ellipsis"> {shown?.content}</span>
+            </>
+          )}
+        </button>
+      ) : (
+        <button {...buttonProps} className={`${buttonProps.className} work-quiet${allDone ? "" : " is-unfinished"}`} title={summaryText}>
+          {allDone ? <Check size={14} strokeWidth={1.9} className="work-icon" aria-hidden /> : <ListChecks size={14} strokeWidth={1.8} className="work-icon" aria-hidden />}
+          <span className="work-ellipsis">{summaryText}</span>
+          <ChevronRight size={13} strokeWidth={1.8} className="work-chevron" aria-hidden />
+        </button>
+      )}
+      {onMinimize && onShowGoal && (
+        <GoalIconButton
+          onClick={onShowGoal}
+          style={{ ...controlStyle, right: 1 + controlWidth }}
+        />
+      )}
+      {onMinimize && (
+        <button
+          type="button"
+          onClick={onMinimize}
+          title={t("chatWindow.minimizeComposer")}
+          aria-label={t("chatWindow.minimizeComposer")}
+          className="ui-focus-ring composer-minimize flex shrink-0 cursor-pointer items-center justify-center text-text-dim hover:bg-bg-hover hover:text-text-muted"
+          style={{ ...controlStyle, right: 1, borderRadius: pill ? "var(--radius-control)" : "0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px) 0" }}
+        >
+          <ChevronsDown size={14} strokeWidth={1.8} aria-hidden="true" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+export interface WorkPanelBodyProps {
+  phases: TodoPhase[];
+  summary: WorkSummary;
+  /** The latest activity lines per running subagent id. */
+  events: Record<string, SubagentActivityEvent[]>;
+  onSelectSubagent: (subagent: SubagentInfo) => void;
+  /** The session Message and Stop go to; undefined until a new chat has one. */
+  sessionId: string | undefined;
+  /** Message and Stop may go out: the server's transcript is on screen (`cacheState === "live"`) and the run is not an external one. */
+  canCommand: boolean;
+  /** The saved copy is on screen: what it says runs may have ended, so the spinners stand still. */
+  still?: boolean;
+  /** The sheet's: while a card's Stop? is armed or its message box is open, the card takes the Escape key before the sheet closes. */
+  escapeRef?: RefObject<(() => boolean) | null>;
+  /** The sheet's: its close button sits in the header line, which stays in view while the rest scrolls. */
+  onClose?: () => void;
+}
+
+/** `now`, moved on every second while `active`, and the same value otherwise (no timer). */
+function useTicker(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(timer);
+  }, [active]);
+  return now;
+}
+
+/** `2:15`, `1:02:03`; null under a second. */
+function formatElapsed(ms: number | undefined): string | null {
+  if (ms == null || !Number.isFinite(ms) || ms < 1_000) return null;
+  const seconds = Math.floor(ms / 1000);
+  const minutes = Math.floor(seconds / 60);
+  const two = (value: number) => String(value).padStart(2, "0");
+  return minutes < 60 ? `${minutes}:${two(seconds % 60)}` : `${Math.floor(minutes / 60)}:${two(minutes % 60)}:${two(seconds % 60)}`;
+}
+
+const isSettled = (task: TodoItem) => task.status === "completed" || task.status === "abandoned";
+
+/** One segment per task up to 24 (done, the one now, to do); past that one continuous bar, filled by the settled share. */
+function SegmentBar({ summary }: { summary: WorkSummary }) {
+  if (summary.total === 0) return null;
+  if (summary.total > SEGMENT_TASKS_MAX) {
+    return (
+      <span className="work-seg is-single" aria-hidden="true">
+        <span className="work-seg-fill" style={{ width: `${(summary.settled / summary.total) * 100}%` }} />
+      </span>
+    );
+  }
+  return (
+    <span className="work-seg" aria-hidden="true">
+      {summary.tasks.map((task, index) => (
+        <i key={index} className={isSettled(task) ? "done" : task.status === "in_progress" ? "now" : undefined} />
+      ))}
+    </span>
+  );
+}
+
+/** A fold's one-line toggle: closed at first, open for the mount. */
+function Fold({ label, open, onToggle, children }: { label: string; open: boolean; onToggle: () => void; children?: ReactNode }) {
+  return (
+    <div className="work-fold">
+      <button type="button" className="ui-focus-ring work-fold-head" aria-expanded={open} onClick={onToggle}>
+        <ChevronRight size={13} strokeWidth={1.8} aria-hidden className={`work-fold-chevron${open ? " is-open" : ""}`} />
+        {label}
+      </button>
+      {open ? children : null}
+    </div>
+  );
+}
+
+/** What a message's failure leaves: the text kept or cleared, and what is said under the input. */
+function messageFailure(error: unknown, t: (key: string, vars?: Record<string, string | number>) => string): { keepText: boolean; text: string } {
+  const message = error instanceof Error ? error.message : String(error);
+  // The runner's own answer for a subagent that ended carries only a generic code: the same friendly text as ompweb's own.
+  if ((error as { code?: unknown } | null)?.code === "subagent_not_running" || /subagent not running/i.test(message)) {
+    return { keepText: false, text: t("errors.subagent_not_running") };
+  }
+  // The link dropped after the message went out: it may have arrived, so it is not offered again.
+  if (error instanceof TransportLostError) return { keepText: false, text: t("agentSession.transportLostMaybeSent") };
+  if (error instanceof HostOfflineError && error.mayHaveRun) return { keepText: false, text: t("agentSession.hostOfflineMaybeSent", { detail: message }) };
+  return { keepText: true, text: message };
+}
+
+interface RunningCardProps {
+  subagent: SubagentInfo;
+  events: SubagentActivityEvent[] | undefined;
+  now: number;
+  isMobile: boolean;
+  sessionId: string | undefined;
+  canCommand: boolean;
+  still: boolean;
+  onSelectSubagent: (subagent: SubagentInfo) => void;
+  escapeRef?: RefObject<(() => boolean) | null>;
+}
+
+/** A running subagent: spinner, id, `model · time · tokens · cost`, Open / Message / Stop, one line on what it does and a log box
+ * of a fixed height, so the card does not grow while lines arrive. */
+function RunningCard({ subagent, events, now, isMobile, sessionId, canCommand, still, onSelectSubagent, escapeRef }: RunningCardProps) {
+  const { t } = useI18n();
+  const progress = subagent.progress;
+  const commandable = canCommand && sessionId !== undefined;
+  const [armed, setArmed] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [stopError, setStopError] = useState<string | null>(null);
+  const [messageOpen, setMessageOpen] = useState(false);
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const [sent, setSent] = useState(false);
+  const [messageError, setMessageError] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const armTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const sentTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => { clearTimeout(armTimer.current); clearTimeout(sentTimer.current); }, []);
+  useEffect(() => { if (messageOpen) inputRef.current?.focus(); }, [messageOpen]);
+
+  // Escape while Stop? is armed or the message box is open only undoes that. The sheet's dialog handler (document capture)
+  // asks `takeEscape` before it closes the sheet; on the wide desktop the card's own onKeyDown does, and stops the key there,
+  // where the abort shortcut would otherwise end the main run.
+  const stateRef = useRef({ armed, messageOpen });
+  stateRef.current = { armed, messageOpen };
+  const takeEscape = useCallback(() => {
+    const state = stateRef.current;
+    if (state.armed) { clearTimeout(armTimer.current); setArmed(false); return true; }
+    if (state.messageOpen) { setMessageOpen(false); return true; }
+    return false;
+  }, []);
+  useEffect(() => {
+    if (!escapeRef || (!armed && !messageOpen)) return;
+    escapeRef.current = takeEscape;
+    return () => { if (escapeRef.current === takeEscape) escapeRef.current = null; };
+  }, [escapeRef, armed, messageOpen, takeEscape]);
+
+  const stop = async () => {
+    if (!commandable || !sessionId) return;
+    if (!armed) {
+      setArmed(true);
+      clearTimeout(armTimer.current);
+      armTimer.current = setTimeout(() => setArmed(false), STOP_ARM_MS);
+      return;
+    }
+    clearTimeout(armTimer.current);
+    setArmed(false);
+    setStopping(true);
+    setStopError(null);
+    try {
+      // `cancelled: false` only means it had already ended: nothing to say.
+      await sendAgentCommand(sessionId, { type: "cancel_subagent", subagentId: subagent.id });
+    } catch (error) {
+      setStopError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setStopping(false);
+    }
+  };
+  const send = async () => {
+    const message = text.trim();
+    if (!message || !commandable || !sessionId || sending) return;
+    setSending(true);
+    setMessageError(null);
+    try {
+      await sendAgentCommand(sessionId, { type: "steer_subagent", subagentId: subagent.id, message });
+      setText("");
+      setMessageOpen(false);
+      setSent(true);
+      clearTimeout(sentTimer.current);
+      sentTimer.current = setTimeout(() => setSent(false), SENT_MS);
+    } catch (error) {
+      const failure = messageFailure(error, t);
+      if (!failure.keepText) setText("");
+      setMessageError(failure.text);
+    } finally {
+      setSending(false);
+    }
+  };
+  const openLabel = t("work.open", { name: subagent.id });
+  const messageLabel = t("work.message", { name: subagent.id });
+
+  // Ticks from the last progress omp sent; an entry of the saved copy (it keeps no `lastUpdate`) shows the plain duration.
+  const elapsed = progress?.durationMs === undefined ? undefined
+    : !subagent.lastUpdate ? progress.durationMs
+    : progress.durationMs + Math.max(0, now - subagent.lastUpdate);
+  // The time first: on a phone the buttons leave room for little more.
+  const meta = [formatElapsed(elapsed), shortModel(progress?.resolvedModel), formatTokens(progress?.tokens), formatCost(progress?.cost)].filter(Boolean).join(" · ");
+  const nested = countNestedSubagents(progress);
+  // What it is on: a retry first, then its own words for the step, else what it was asked (`task` carries omp's preamble).
+  const attempt = progress?.retryState?.attempt ?? progress?.retryFailure?.attempt ?? 0;
+  const maxAttempts = progress?.retryState?.maxAttempts ?? 0;
+  const doing = progress?.retryState || progress?.retryFailure
+    ? maxAttempts > 0 ? t("chatWindow.subagentRetrying", { attempt, max: maxAttempts }) : t("chatWindow.subagentRetryAttempt", { attempt })
+    : progress?.lastIntent ?? subagent.assignment ?? subagent.description ?? subagent.task ?? null;
+  // Its last tool calls with what they were given, the one running now last (omp lists the finished ones newest first);
+  // the text it wrote until it has called a tool.
+  const calls = [...progress?.recentTools ?? []].reverse().map((tool) => `${tool.tool} ${tool.args}`);
+  if (progress?.currentTool) calls.push(`${progress.currentTool} ${progress.currentToolArgs ?? ""}`);
+  const lines = (calls.length > 0 ? calls : (events ?? []).map((event) => event.label))
+    .slice(-(isMobile ? 2 : 3))
+    .map((line) => line.replace(/\s+/g, " ").trim());
+  const actionSize = isMobile ? 36 : 26;
+  const actionStyle = { width: actionSize, height: actionSize } as const;
+  const onCardKey = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key !== "Escape" || !takeEscape()) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  return (
+    <article className="work-card" data-subagent-id={subagent.id} onKeyDown={onCardKey}>
+      <header className="work-card-head">
+        <span aria-hidden className={`work-spinner${still ? " is-still" : ""}`} />
+        <b className="work-card-id">{subagent.id}</b>
+        <span className="work-card-meta" title={meta}>{meta}</span>
+        {nested > 0 ? <span className="work-card-nested" title={t("chatWindow.subagentNestedCount", { count: nested })}>+{nested}</span> : null}
+        <span className="work-card-actions">
+          <button type="button" className="ui-focus-ring work-card-action" style={actionStyle} onClick={() => onSelectSubagent(subagent)} title={openLabel} aria-label={openLabel}>
+            <ExternalLink size={13} strokeWidth={1.8} aria-hidden />
+          </button>
+          {commandable ? (
+            <>
+              <button type="button" className={`ui-focus-ring work-card-action${messageOpen ? " is-on" : ""}`} style={actionStyle} onClick={() => { setMessageOpen((value) => !value); setMessageError(null); }} title={messageLabel} aria-label={messageLabel} aria-expanded={messageOpen}>
+                <MessageSquare size={13} strokeWidth={1.8} aria-hidden />
+              </button>
+              <button type="button" className={`ui-focus-ring work-card-action work-card-stop${armed ? " is-armed" : ""}`} style={armed ? { height: actionSize } : actionStyle} onClick={() => { void stop(); }} disabled={stopping} title={armed ? t("work.stopConfirm") : t("work.stop", { name: subagent.id })} aria-label={armed ? t("work.stopConfirm") : t("work.stop", { name: subagent.id })}>
+                {armed ? t("work.stopConfirm") : <Square size={11} strokeWidth={0} fill="currentColor" aria-hidden />}
+              </button>
+            </>
+          ) : null}
+        </span>
+      </header>
+      {doing ? <div className="work-card-does">{doing}</div> : null}
+      <pre className="work-card-log">{lines.join("\n")}</pre>
+      {messageOpen ? (
+        <form className="work-message" onSubmit={(event) => { event.preventDefault(); void send(); }}>
+          <input
+            ref={inputRef}
+            className="work-message-input"
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            placeholder={messageLabel}
+            aria-label={messageLabel}
+            autoComplete="off"
+            onKeyDown={(event) => {
+              if (event.key !== "Enter") return;
+              // Enter sends, except the Enter that confirms an IME composition; the form's own submit never does.
+              event.preventDefault();
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+              event.stopPropagation();
+              void send();
+            }}
+          />
+          <button type="submit" className="ui-focus-ring work-message-send" aria-label={t("work.send")} title={t("work.send")} disabled={sending || text.trim() === ""}>
+            <Send size={13} strokeWidth={1.9} aria-hidden />
+          </button>
+        </form>
+      ) : null}
+      {sent ? <span className="work-sent" role="status">{t("work.sent")}</span> : null}
+      {messageError ? <div className="work-card-error" role="alert">{messageError}</div> : null}
+      {stopError ? <div className="work-card-error" role="alert">{stopError}</div> : null}
+    </article>
+  );
+}
+
+/** The finished subagents, failed ones first and marked: a tap opens the transcript. */
+function FinishedRows({ finished, isMobile, onSelectSubagent }: { finished: SubagentInfo[]; isMobile: boolean; onSelectSubagent: (subagent: SubagentInfo) => void }) {
+  const { t } = useI18n();
+  return (
+    <ul className="work-finished">
+      {finished.map((subagent) => {
+        const failed = subagent.status === "failed";
+        const meta = [shortModel(subagent.progress?.resolvedModel), formatElapsed(subagent.progress?.durationMs), formatCost(subagent.progress?.cost)].filter(Boolean).join(" · ");
+        return (
+          <li key={subagent.id} className={failed ? "is-failed" : undefined}>
+            <button type="button" className="ui-focus-ring work-finished-row" style={{ height: isMobile ? 36 : 28 }} onClick={() => onSelectSubagent(subagent)} title={t("work.open", { name: subagent.id })}>
+              <SubagentStatusIcon status={subagent.status} live={false} />
+              <span className="work-finished-id">{subagent.id}</span>
+              <span className="work-finished-agent">{subagent.agent}</span>
+              <span className="work-finished-meta">{meta}</span>
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** What the sheet and the Activity tab show, the same in both: a header line with the plan's position and how many work, the
+ * segment bar, a card per running subagent, the tasks (settled ones folded into "N done") and the finished subagents folded away. */
+export function WorkPanelBody({ phases, summary, events, onSelectSubagent, sessionId, canCommand, still = false, escapeRef, onClose }: WorkPanelBodyProps) {
+  const { t, tn } = useI18n();
+  const isMobile = useIsMobile();
+  // One timer for every card's elapsed time, and only while something runs.
+  const now = useTicker(summary.running.length > 0);
+  const [doneOpen, setDoneOpen] = useState(false);
+  const [finishedOpen, setFinishedOpen] = useState(false);
+  const withTasks = (keep: (task: TodoItem) => boolean) => phases.map((phase) => ({ ...phase, tasks: phase.tasks.filter(keep) })).filter((phase) => phase.tasks.length > 0);
+  const settledCount = summary.settled;
+  // Failed first, the rest in the roster's order.
+  const finished = [...summary.failed, ...summary.finished.filter((subagent) => subagent.status !== "failed")];
+  const shown = summary.current ?? summary.tasks[summary.position - 1] ?? null;
+  const tasksDone = tn("work.tasksDone", summary.total, { done: summary.done, total: summary.total });
+  const head = summary.total === 0
+    ? summary.running.length === 0 ? tn("work.finished", summary.finished.length) : t("work.title")
+    : summary.working
+      ? <>{t("work.taskNow", { position: summary.position, total: summary.total })} <span className="work-head-task">{shown?.content}</span></>
+      : summary.done === summary.total
+        ? <><Check size={14} strokeWidth={1.9} className="work-icon" aria-hidden />{tasksDone}</>
+        : <><ListChecks size={14} strokeWidth={1.8} className="work-icon" aria-hidden />{tasksDone}</>;
+  return (
+    <div className="work-body">
+      <div className={`work-head${onClose ? " is-sheet" : ""}`}>
+        <span className="work-head-left">{head}</span>
+        {summary.running.length > 0 ? <span className="work-count">{tn("work.working", summary.running.length)}</span> : null}
+        {onClose ? (
+          <button type="button" className="ui-focus-ring work-sheet-close" aria-label={t("work.close")} title={t("work.close")} onClick={onClose}>
+            <X size={16} strokeWidth={1.9} aria-hidden />
+          </button>
+        ) : null}
+      </div>
+      <SegmentBar summary={summary} />
+      {summary.running.length > 0 ? (
+        <div className="work-cards">
+          {summary.running.map((subagent) => (
+            <RunningCard key={subagent.id} subagent={subagent} events={events[subagent.id]} now={now} isMobile={isMobile} sessionId={sessionId} canCommand={canCommand} still={still} onSelectSubagent={onSelectSubagent} escapeRef={escapeRef} />
+          ))}
+        </div>
+      ) : null}
+      {settledCount > 0 ? (
+        <Fold label={tn("work.doneGroup", settledCount)} open={doneOpen} onToggle={() => setDoneOpen((value) => !value)}>
+          <TodoRows phases={withTasks(isSettled)} />
+        </Fold>
+      ) : null}
+      <TodoRows phases={withTasks((task) => !isSettled(task))} />
+      {finished.length > 0 ? (
+        <Fold label={tn("work.finished", finished.length)} open={finishedOpen} onToggle={() => setFinishedOpen((value) => !value)}>
+          <FinishedRows finished={finished} isMobile={isMobile} onSelectSubagent={onSelectSubagent} />
+        </Fold>
+      ) : null}
+    </div>
+  );
+}
+
+export interface WorkSheetProps extends WorkPanelBodyProps {
+  onClose: () => void;
+  /** Reports the sheet's close function on open, null on close and unmount (the browser's Back closes it). */
+  onSheetChange?: (close: (() => void) | null) => void;
+}
+
+/** The phone's bottom sheet over the chat: the work body, at most 60dvh and as high as its content. A dialog: Escape, the close
+ * button or a tap on the veil close it. */
+export function WorkSheet({ onClose, onSheetChange, ...body }: WorkSheetProps) {
+  const { t } = useI18n();
+  const escapeRef = useRef<(() => boolean) | null>(null);
+  const panelRef = useModalDialog<HTMLDivElement>({ onClose: () => { if (escapeRef.current?.()) return; onClose(); } });
+  useEffect(() => {
+    onSheetChange?.(onClose);
+    return () => onSheetChange?.(null);
+  }, [onClose, onSheetChange]);
+  return createPortal(
+    <div className="work-sheet-veil" onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <div ref={panelRef} role="dialog" aria-modal="true" aria-label={t("work.title")} tabIndex={-1} className="work-sheet">
+        <WorkPanelBody {...body} escapeRef={escapeRef} onClose={onClose} />
+      </div>
+    </div>,
+    document.body,
+  );
+}

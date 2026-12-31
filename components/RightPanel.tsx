@@ -29,7 +29,7 @@ import { useI18n } from "@/lib/i18n";
 import { getFileName } from "@/lib/file-paths";
 import type { WorkspaceFileSource } from "@/lib/workspace-types";
 
-export type RightPanelView = "explorer" | "git" | "notifications" | "worktrees" | "connection" | "file";
+export type RightPanelView = "activity" | "explorer" | "git" | "notifications" | "worktrees" | "connection" | "file";
 
 interface Props {
   fileTabs: Tab[];
@@ -41,6 +41,10 @@ interface Props {
   rightPanelWidth: number | null;
   rightPanelResizing: boolean;
   rightPanelRef: Ref<HTMLDivElement>;
+  /** Host element the chat portals the Activity tab's content into; stable ref callback. */
+  activityHostRef: Ref<HTMLDivElement>;
+  /** Running-subagent count badge on the Activity tab. */
+  activityBadge: number;
   fileExplorerRef: RefObject<FileExplorerHandle | null>;
   revealPath: string | null;
   onRevealDone: () => void;
@@ -97,6 +101,8 @@ export const RightPanel = memo(function RightPanel({
   rightPanelWidth,
   rightPanelResizing,
   rightPanelRef,
+  activityHostRef,
+  activityBadge,
   fileExplorerRef,
   revealPath,
   onRevealDone,
@@ -211,6 +217,9 @@ export const RightPanel = memo(function RightPanel({
               activeTabId={rightView === "file" ? activeFileTabId ?? "" : ""}
               onSelectTab={onSelectFileTab}
               onCloseTab={onCloseFileTab}
+              activitySelected={rightView === "activity"}
+              onSelectActivity={isMobile ? undefined : () => onSelectView("activity")}
+              activityBadge={activityBadge}
               explorerSelected={rightView === "explorer"}
               onSelectExplorer={() => onSelectView("explorer")}
               explorerBadge={gitBadge}
@@ -370,6 +379,17 @@ export const RightPanel = memo(function RightPanel({
           </button>
         </div>
 
+        {/* Activity tab view — the chat portals its body into the host; :empty reveals the hint. */}
+        <div
+          id="workspace-file-panel-activity"
+          role="tabpanel"
+          aria-label={t("tabBar.activity")}
+          style={{ display: rightView === "activity" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0, overflowY: "auto", overscrollBehavior: "contain" }}
+        >
+          <div ref={activityHostRef} className="activity-host" />
+          {/* Not while the panel slides shut: the chat has already taken its body out then. */}
+          {rightPanelOpen ? <div className="activity-empty">{t("work.none")}</div> : null}
+        </div>
         {/* Explorer tab view — kept mounted so expansion survives tab switches. */}
         <div id="workspace-file-panel-explorer" role="tabpanel" aria-label={t("sessionSidebar.explorer")} style={{ display: rightView === "explorer" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0, overflow: "hidden" }}>
           {visitedViews.has("explorer") && (explorerCwd ? (

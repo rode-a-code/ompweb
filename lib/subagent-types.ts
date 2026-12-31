@@ -359,8 +359,13 @@ export interface SubagentInfo {
    * call's result is on disk — `extractSubagentHistory` supplies it. */
   batchSeq?: number;
   /** Shown from before (this browser's saved copy of the session, or the run that just ended): the server has not
-   * confirmed it yet, so it is neither counted nor updated as a running one. */
+   * confirmed it yet, so frames do not update it. Whether it runs is `awaitsOmp`'s question. */
   saved?: true;
+}
+
+/** A roster entry that is still working: live (not replayed from history) and not yet finished. */
+export function isRunningSubagent(subagent: SubagentInfo): boolean {
+  return subagent.source !== "history" && subagent.status === "started";
 }
 
 /** Ordinal for sorting: a batch the file has not recorded yet sorts last. */
@@ -423,9 +428,10 @@ export function mergeSubagentRoster(
   return [...byId.values()].sort(compareSubagents);
 }
 
-/** The run ended: nothing is live any more. Its entries stay on screen until the session file's answer replaces them. */
+/** The run ended. A child that still works may go on in the background, so omp says whether it does (`awaitsOmp`); the ended
+ * ones stay on screen until the session file's answer replaces them. */
 export function endSubagents(roster: SubagentInfo[]): SubagentInfo[] {
-  return roster.map((subagent) => ({ ...subagent, source: "history", saved: true }));
+  return roster.map((subagent) => isRunningSubagent(subagent) ? { ...subagent, saved: true } : { ...subagent, source: "history", saved: true });
 }
 
 /** omp has answered, or cannot: a saved entry it did not confirm no longer runs, and the session file decides the rest. */

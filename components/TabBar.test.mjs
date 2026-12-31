@@ -2,9 +2,10 @@ import "../tests/setup-dom.mjs";
 import assert from "node:assert/strict";
 import test, { afterEach, beforeEach } from "node:test";
 import React from "react";
-const { cleanup, fireEvent, render, screen } = await import("@testing-library/react/pure.js");
+const { cleanup, fireEvent, render, screen, within } = await import("@testing-library/react/pure.js");
 
 const { TabBar } = await import("./TabBar.tsx");
+const { translate } = await import("../lib/i18n/index.tsx");
 
 beforeEach(() => {
   globalThis.CSS ??= { escape: (value) => value };
@@ -73,4 +74,60 @@ test("right-panel tabs support roving arrows, Home/End, and keyboard close", asy
   await nextFrame();
   assert.equal(document.activeElement, screen.getByRole("tab", { name: "Worktrees" }));
   assert.deepEqual(selected, ["beta", "notifications", "explorer", "beta", "worktrees"]);
+});
+
+test("Activity is the first pinned tab on desktop, carries its badge, and joins the keyboard order", async () => {
+  const selected = [];
+  const tabs = [{ id: "alpha", label: "alpha.ts", filePath: "/workspace/alpha.ts" }];
+  render(React.createElement(TabBar, {
+    tabs,
+    activeTabId: "alpha",
+    onSelectTab: (id) => selected.push(id),
+    onCloseTab: () => {},
+    activitySelected: false,
+    onSelectActivity: () => selected.push("activity"),
+    activityBadge: 3,
+    explorerSelected: true,
+    onSelectExplorer: () => selected.push("explorer"),
+  }));
+
+  const activity = screen.getByRole("tab", { name: translate("tabBar.activity") });
+  const explorer = screen.getByRole("tab", { name: "Explorer" });
+  const alpha = screen.getByRole("tab", { name: "/workspace/alpha.ts" });
+  assert.equal(screen.getAllByRole("tab")[0], activity);
+  assert.equal(activity.getAttribute("aria-controls"), "workspace-file-panel-activity");
+  assert.equal(within(activity).getByText("3").textContent, "3");
+
+  activity.focus();
+  fireEvent.keyDown(activity, { key: "ArrowRight" });
+  await nextFrame();
+  assert.equal(document.activeElement, explorer);
+  assert.deepEqual(selected, ["explorer"]);
+
+  fireEvent.keyDown(explorer, { key: "ArrowLeft" });
+  await nextFrame();
+  assert.equal(document.activeElement, activity);
+  assert.deepEqual(selected, ["explorer", "activity"]);
+
+  fireEvent.keyDown(alpha, { key: "Home" });
+  await nextFrame();
+  assert.equal(document.activeElement, activity);
+
+  fireEvent.keyDown(activity, { key: "Enter" });
+  assert.deepEqual(selected, ["explorer", "activity", "activity", "activity"]);
+});
+
+test("a phone has no Activity tab", () => {
+  render(React.createElement(TabBar, {
+    tabs: [],
+    activeTabId: "",
+    onSelectTab: () => {},
+    onCloseTab: () => {},
+    notificationsSelected: false,
+    onSelectNotifications: () => {},
+    explorerSelected: true,
+    onSelectExplorer: () => {},
+  }));
+  assert.equal(screen.queryByRole("tab", { name: translate("tabBar.activity") }), null);
+  assert.equal(document.querySelector('[data-tab-id="activity"]'), null);
 });

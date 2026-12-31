@@ -1,230 +1,43 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import "../tests/setup-dom.mjs";
+import test, { afterEach } from "node:test";
 import React from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+const { cleanup, fireEvent, render, screen } = await import("@testing-library/react/pure.js");
 
 const { ComposerPanels } = await import("./ComposerPanels.tsx");
+const { translate } = await import("../lib/i18n/index.tsx");
 
-const noop = () => {};
+afterEach(cleanup);
+
+/** One phase of `total` tasks: the first `done` completed, the next in progress, the rest pending. */
+function plan(done, total, { current = true } = {}) {
+  return [{
+    name: "Build",
+    tasks: Array.from({ length: total }, (_, index) => ({
+      content: `task ${index + 1}`,
+      status: index < done ? "completed" : index === done && current ? "in_progress" : "pending",
+    })),
+  }];
+}
+/** `count` finished subagents (one failed per `failed`), plus `running` live ones. */
+function roster(running, finished, failed = 0) {
+  return [
+    ...Array.from({ length: running }, (_, index) => ({ id: `Runner${index}`, agent: "explore", index, status: "started", source: "live" })),
+    ...Array.from({ length: finished }, (_, index) => ({ id: `Done${index}`, agent: "explore", index: running + index, status: index < failed ? "failed" : "completed", source: "live" })),
+  ];
+}
+const rowOf = (view) => view.container.querySelector("[data-work-row]");
+const rowButton = (view) => rowOf(view)?.querySelector("button.work-row-button");
+function renderPanels(props = {}) {
+  return render(React.createElement(ComposerPanels, { todoPhases: [], subagents: [], ...props }));
+}
 
 test("renders nothing when there are no tasks or subagents", () => {
-  assert.equal(renderToStaticMarkup(React.createElement(ComposerPanels, {
-    todoPhases: [],
-    subagents: [],
-    onSelectSubagent: noop,
-  })), "");
-});
-
-test("attaches todo plan and subagent roster with live states", () => {
-  const html = renderToStaticMarkup(React.createElement(ComposerPanels, {
-    todoPhases: [{ name: "Implementation", tasks: [{ content: "Wire panels", status: "in_progress" }] }],
-    subagents: [
-      { id: "SurfaceMap", agent: "scout", status: "started", task: "Map the surface", index: 0 },
-      { id: "s2", agent: "worker", status: "completed", task: "Write the code", index: 1 },
-    ],
-    onSelectSubagent: noop,
-    defaultExpanded: true,
-  }));
-
-  assert.match(html, /Tasks/);
-  assert.match(html, /Wire panels/);
-  assert.match(html, /Subagents/);
-  assert.match(html, /scout/);
-  assert.match(html, />SurfaceMap</);
-  assert.match(html, /Map the surface/);
-  assert.match(html, /worker/);
-  assert.match(html, /aria-label="1 running · 2 total"/);
-  assert.doesNotMatch(html, />1 running · 2 total</);
-});
-
-test("panels start collapsed with live summary in their headers", () => {
-  const html = renderToStaticMarkup(React.createElement(ComposerPanels, {
-    todoPhases: [{ name: "Implementation", tasks: [{ content: "Wire panels", status: "in_progress" }] }],
-    subagents: [{ id: "s1", agent: "scout", status: "started", task: "Map the surface", index: 0 }],
-    onSelectSubagent: noop,
-  }));
-  // Headers (with live counts) are visible...
-  assert.match(html, /Tasks/);
-  assert.match(html, /0\/1 complete/);
-  assert.match(html, /Subagents/);
-  assert.match(html, /aria-label="1 running · 1 total"/);
-  assert.doesNotMatch(html, />1 running · 1 total</);
-  // ...but both panels start collapsed: toggle headers only, no content.
-  assert.match(html, /aria-expanded="false"/);
-  assert.doesNotMatch(html, /Wire panels/);
-  assert.doesNotMatch(html, /Map the surface/);
-});
-
-test("live chips show current tool, telemetry, and async marker", () => {
-  const html = renderToStaticMarkup(React.createElement(ComposerPanels, {
-    todoPhases: [],
-    subagents: [{
-      id: "s1",
-      agent: "scout",
-      status: "started",
-      task: "Map the surface",
-      index: 0,
-      detached: true,
-      progress: {
-        currentTool: "read",
-        lastIntent: "Inspect foo.ts",
-        tokens: 2200,
-        cost: 0.0041,
-        contextTokens: 8000,
-        contextWindow: 32000,
-        resolvedModel: "provider/gpt-x:high",
-      },
-    }],
-    onSelectSubagent: noop,
-    defaultExpanded: true,
-  }));
-
-  assert.match(html, /Map the surface/);
-  assert.match(html, /read — Inspect foo\.ts/);
-  assert.match(html, /data-subagent-metric="2\.2k tok"/);
-  assert.match(html, /data-subagent-metric="8k\/32k ctx"/);
-  assert.match(html, /data-subagent-metric="gpt-x"/);
-  assert.doesNotMatch(html, />2\.2k tok</);
-  assert.doesNotMatch(html, />8k\/32k ctx</);
-  assert.match(html, /⤴/);
-});
-
-test("retrying chips surface retry state instead of the activity line", () => {
-  const html = renderToStaticMarkup(React.createElement(ComposerPanels, {
-    todoPhases: [],
-    subagents: [{
-      id: "s1",
-      agent: "worker",
-      status: "started",
-      task: "Write the code",
-      index: 0,
-      progress: { retryState: { attempt: 2, maxAttempts: 5, delayMs: 1000, errorMessage: "429", startedAtMs: 1 } },
-    }],
-    onSelectSubagent: noop,
-    defaultExpanded: true,
-  }));
-  assert.match(html, /data-subagent-metric="retrying 2\/5"/);
-  assert.doesNotMatch(html, />retrying 2\/5</);
-});
-
-test("coexists with composer layout and keeps todo progress summary accessible", () => {
-  const html = renderToStaticMarkup(React.createElement(ComposerPanels, {
-    todoPhases: [{ name: "Implementation", tasks: [{ content: "Checklist item 1", status: "pending" }, { content: "Checklist item 2", status: "completed" }] }],
-    subagents: [],
-    onSelectSubagent: noop,
-  }));
-  assert.match(html, /Tasks/);
-  assert.match(html, /1\/2 complete/);
-});
-
-test("history chips render terminal telemetry without pulsing state", () => {
-  const html = renderToStaticMarkup(React.createElement(ComposerPanels, {
-    todoPhases: [],
-    subagents: [{
-      id: "s1",
-      agent: "scout",
-      status: "completed",
-      task: "Map the surface",
-      index: 0,
-      source: "history",
-      progress: { status: "completed", tokens: 999000, cost: 1.23, durationMs: 360000, resolvedModel: "provider/gpt-5.6:medium" },
-    }],
-    onSelectSubagent: noop,
-    defaultExpanded: true,
-  }));
-  assert.match(html, /Map the surface/);
-  assert.match(html, /data-subagent-metric="999k tok"/);
-  assert.match(html, /data-subagent-metric="6m"/);
-  // History chips must not show the pulsing live dot.
-  assert.doesNotMatch(html, /live-pulse/);
-});
-
-test("chips show agent source, nested count, and async marker", () => {
-  const html = renderToStaticMarkup(React.createElement(ComposerPanels, {
-    todoPhases: [],
-    subagents: [{
-      id: "s1",
-      agent: "scout",
-      status: "started",
-      task: "Map the surface",
-      index: 0,
-      agentSource: "user",
-      detached: true,
-      progress: {
-        lastIntent: "Inspect foo.ts",
-        inflightTaskDetails: { progress: [{ id: "g1", agent: "task" }, { id: "g2", agent: "task" }] },
-      },
-    }],
-    onSelectSubagent: noop,
-    defaultExpanded: true,
-  }));
-  assert.match(html, /Inspect foo\.ts/);
-  assert.match(html, /data-subagent-metric="user"/);
-  assert.match(html, /data-subagent-metric="2 nested"/);
-  assert.match(html, /⤴/);
-});
-
-test("history chips mark detached async spawns", () => {
-  const html = renderToStaticMarkup(React.createElement(ComposerPanels, {
-    todoPhases: [],
-    subagents: [{
-      id: "s1",
-      agent: "scout",
-      status: "started",
-      task: "Async audit",
-      index: 0,
-      source: "history",
-      detached: true,
-    }],
-    onSelectSubagent: noop,
-    defaultExpanded: true,
-  }));
-  assert.match(html, /⤴/);
-});
-
-
-test("zero context tokens never print a null gauge", () => {
-  const html = renderToStaticMarkup(React.createElement(ComposerPanels, {
-    todoPhases: [],
-    subagents: [{
-      id: "s1",
-      agent: "scout",
-      status: "started",
-      task: "Map the surface",
-      index: 0,
-      progress: { currentTool: "read", contextTokens: 0, contextWindow: 32000 },
-    }],
-    onSelectSubagent: noop,
-    defaultExpanded: true,
-  }));
-  assert.doesNotMatch(html, /null/);
-  assert.match(html, /read/);
-});
-
-test("completed subagents nest under a collapsed Completed group", () => {
-  // Roster expanded from storage, as after a user opened it; the completed
-  // group itself must still start collapsed.
-  globalThis.window = { localStorage: { getItem: () => "false", setItem: () => {} } };
-  try {
-    const html = renderToStaticMarkup(React.createElement(ComposerPanels, {
-      todoPhases: [],
-      subagents: [
-        { id: "s1", agent: "scout", status: "started", task: "Map the surface", index: 0 },
-        { id: "s2", agent: "worker", status: "completed", task: "Write the code", index: 1 },
-        { id: "s3", agent: "worker", status: "failed", task: "Break the build", index: 2 },
-        { id: "s4", agent: "scout", status: "started", task: "Old snapshot", index: 3, source: "history" },
-      ],
-      onSelectSubagent: noop,
-    }));
-    assert.match(html, /Map the surface/);
-    assert.match(html, /Completed \(3\)/);
-    assert.match(html, /aria-expanded="false"/);
-    assert.doesNotMatch(html, /Write the code/);
-    assert.doesNotMatch(html, /Break the build/);
-    assert.doesNotMatch(html, /Old snapshot/);
-  } finally {
-    delete globalThis.window;
-  }
+  const view = renderPanels({ runActive: true });
+  assert.equal(view.container.innerHTML, "");
+  // An empty phase is not a task.
+  view.rerender(React.createElement(ComposerPanels, { todoPhases: [{ name: "Empty", tasks: [] }], subagents: [], runActive: true }));
+  assert.equal(view.container.innerHTML, "");
 });
 
 test("a side question keeps Copy for the earlier answer when its follow-up ended without text", () => {
@@ -232,48 +45,112 @@ test("a side question keeps Copy for the earlier answer when its follow-up ended
     id: "b1", leafId: null, question: "what is 2+2", answer: "It is 4.", status: "complete", createdAt: 1, updatedAt: 2,
     followUps: [{ question: "and 3+3?", answer: "", status: "cancelled", createdAt: 3, updatedAt: 4 }],
   };
-  const html = renderToStaticMarkup(React.createElement(ComposerPanels, {
-    todoPhases: [],
-    subagents: [],
-    onSelectSubagent: noop,
-    btw: { record, onCancel: noop, onFollowUp: async () => true, onClose: noop },
-  }));
-  assert.match(html, /It is 4\./);
-  assert.match(html, /Cancelled/);
-  assert.match(html, />Copy answer</);
+  const view = renderPanels({ btw: { record, onCancel() {}, onFollowUp: async () => true, onClose() {} } });
+  assert.ok(screen.getByText("It is 4."));
+  assert.ok(screen.getAllByText("Cancelled").length > 0);
+  assert.ok(screen.getByRole("button", { name: "Copy answer" }));
+  assert.equal(rowOf(view), null, "no row beside it without tasks or subagents");
 });
 
-test("merges live status into the todo header row when tasks exist (#245)", () => {
-  const html = renderToStaticMarkup(React.createElement(ComposerPanels, {
-    todoPhases: [{ name: "Implementation", tasks: [{ content: "Wire panels", status: "in_progress" }] }],
-    subagents: [{ id: "s1", agent: "scout", status: "started", task: "Map the surface", index: 0 }],
-    onSelectSubagent: noop,
-    liveStatus: "Waiting for model...",
-  }));
-  // Hosted exactly once: by the todo row, not duplicated in the subagent row.
-  // (The string itself appears twice in markup — text plus title — so count
-  // the role="status" host elements instead.)
-  assert.equal((html.match(/role="status"/g) || []).length, 1);
-  assert.match(html, /Tasks/);
+test("under way with subagents: a pill with the working count and the plan's position", () => {
+  renderPanels({ todoPhases: plan(4, 9), subagents: roster(3, 46), runActive: true });
+  const button = rowButton({ container: document.body });
+  assert.ok(button.classList.contains("work-pill"));
+  assert.equal(button.textContent, "3 working · task 5 of 9");
+  assert.equal(button.title, "3 working · task 5 of 9");
+  const spinner = button.querySelector(".work-spinner");
+  assert.ok(spinner, "a spinner");
+  assert.equal(spinner.classList.contains("is-still"), false, "moving");
 });
 
-test("merges live status into the subagent header row when no tasks exist (#245)", () => {
-  const html = renderToStaticMarkup(React.createElement(ComposerPanels, {
-    todoPhases: [],
-    subagents: [{ id: "s1", agent: "scout", status: "started", task: "Map the surface", index: 0 }],
-    onSelectSubagent: noop,
-    liveStatus: "Waiting for model...",
-  }));
-  assert.match(html, /Waiting for model\.\.\./);
-  assert.match(html, /Subagents/);
+test("under way with no subagent: the pill names the task instead of counting workers", () => {
+  renderPanels({ todoPhases: plan(4, 9), runActive: true });
+  const button = rowButton({ container: document.body });
+  assert.equal(button.textContent, "Task 5 of 9: task 5");
 });
 
-test("keeps panels unchanged when no live status is present (#245)", () => {
-  const html = renderToStaticMarkup(React.createElement(ComposerPanels, {
-    todoPhases: [{ name: "Implementation", tasks: [{ content: "Wire panels", status: "in_progress" }] }],
-    subagents: [],
-    onSelectSubagent: noop,
-  }));
-  assert.match(html, /Tasks/);
-  assert.doesNotMatch(html, /Waiting for model/);
+test("nothing under way, all done: a quiet row with the check, the tasks and the finished subagents, failures included", () => {
+  renderPanels({ todoPhases: plan(9, 9), subagents: roster(0, 47, 2) });
+  const button = rowButton({ container: document.body });
+  assert.ok(button.classList.contains("work-quiet"));
+  assert.equal(button.classList.contains("is-unfinished"), false);
+  assert.equal(button.textContent, "9 of 9 tasks done · 47 subagents finished · 2 failed");
+  assert.equal(button.querySelector(".work-spinner"), null);
+});
+
+test("an unfinished plan without a run keeps its place with the list icon", () => {
+  renderPanels({ todoPhases: plan(4, 13) });
+  const button = rowButton({ container: document.body });
+  assert.ok(button.classList.contains("is-unfinished"));
+  assert.equal(button.textContent, "4 of 13 tasks done");
+});
+
+test("subagents alone: the count, working or finished, in the right plural form", () => {
+  const view = renderPanels({ subagents: roster(3, 10), runActive: true });
+  assert.equal(rowButton(view).textContent, "3 working");
+  view.rerender(React.createElement(ComposerPanels, { todoPhases: [], subagents: roster(0, 1, 1) }));
+  assert.equal(rowButton(view).textContent, "1 subagent finished · 1 failed");
+  view.rerender(React.createElement(ComposerPanels, { todoPhases: [], subagents: roster(0, 3, 1) }));
+  assert.equal(rowButton(view).textContent, "3 subagents finished · 1 failed");
+});
+
+test("a live status that is not a run sits in the row instead of its text", () => {
+  renderPanels({ todoPhases: plan(13, 13), subagents: roster(0, 3), liveStatus: "Running command..." });
+  const status = screen.getByRole("status");
+  assert.equal(status.textContent, "Running command...");
+  assert.ok(rowOf({ container: document.body }).contains(status), "hosted by the row");
+  assert.doesNotMatch(rowButton({ container: document.body }).textContent, /tasks done|finished/);
+});
+
+test("the row keeps one fixed height and stays the same element through every state", () => {
+  const view = renderPanels({ todoPhases: plan(4, 9), subagents: roster(3, 46), runActive: true });
+  const first = rowOf(view);
+  assert.equal(first.style.height, "34px", "the header height plus the border above and below");
+  const states = [
+    { todoPhases: plan(4, 9), subagents: [], runActive: true },
+    { todoPhases: plan(9, 9), subagents: roster(0, 46, 2) },
+    { todoPhases: plan(4, 13), subagents: [], liveStatus: "Running command..." },
+    { todoPhases: plan(4, 9), subagents: roster(1, 0), runActive: false },
+  ];
+  for (const state of states) {
+    view.rerender(React.createElement(ComposerPanels, { subagents: [], ...state }));
+    assert.equal(rowOf(view), first, `the row is not remounted for ${JSON.stringify(Object.keys(state))}`);
+    assert.equal(first.style.height, "34px");
+  }
+});
+
+test("a phone's row opens the sheet; a desktop's row toggles the Activity tab", () => {
+  const opened = [];
+  const toggled = [];
+  const view = renderPanels({ todoPhases: plan(3, 9), onOpenSheet: () => opened.push(1), sheetOpen: false });
+  const phoneRow = rowButton(view);
+  assert.equal(phoneRow.getAttribute("aria-haspopup"), "dialog");
+  assert.equal(phoneRow.getAttribute("aria-expanded"), "false");
+  fireEvent.click(phoneRow);
+  assert.deepEqual(opened, [1]);
+
+  view.rerender(React.createElement(ComposerPanels, { todoPhases: plan(3, 9), subagents: [], onToggleActivity: () => toggled.push(1), activityOpen: true }));
+  const desktopRow = rowButton(view);
+  assert.equal(desktopRow.getAttribute("aria-haspopup"), null);
+  assert.equal(desktopRow.getAttribute("aria-controls"), "workspace-file-panel");
+  assert.equal(desktopRow.getAttribute("aria-expanded"), "true");
+  fireEvent.click(desktopRow);
+  assert.deepEqual(toggled, [1]);
+});
+
+test("the composer's chevron and goal icon sit at the row's right end, over it, with their room reserved", () => {
+  const view = renderPanels({ todoPhases: plan(3, 9), onMinimize() {}, onShowGoal() {} });
+  const row = rowOf(view);
+  assert.equal(row.style.getPropertyValue("--card-header-room"), "72px", "two controls' worth");
+  const minimize = screen.getByRole("button", { name: translate("chatWindow.minimizeComposer") });
+  const goal = screen.getByRole("button", { name: translate("chatInput.showGoal") });
+  assert.ok(minimize.classList.contains("composer-minimize"));
+  assert.equal(row.contains(minimize) && row.contains(goal), true, "siblings of the row's own button");
+  assert.equal(rowButton(view).contains(minimize), false, "not nested in the button that opens the sheet");
+  assert.equal(minimize.style.position, "absolute");
+  assert.equal(goal.style.position, "absolute");
+  assert.equal(minimize.style.right, "1px");
+  assert.equal(goal.style.right, "37px", "left of the chevron");
+  assert.equal(minimize.style.height, "32px", "inside the 34 px row");
+  assert.equal(parseFloat(minimize.style.width) + parseFloat(goal.style.width), 72);
 });

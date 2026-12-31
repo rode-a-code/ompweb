@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Activity, Bell, Folder, GitBranch, GitFork, X } from "lucide-react";
+import { Activity, Bell, Folder, GitBranch, GitFork, ListChecks, X } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { getFileIcon } from "./FileIcons";
 
@@ -20,6 +20,11 @@ interface Props {
   activeTabId: string;
   onSelectTab: (id: string) => void;
   onCloseTab: (id: string) => void;
+  /** Pinned Activity tab rendered before Explorer on desktop; absent on a phone (sheet instead). */
+  activitySelected?: boolean;
+  onSelectActivity?: () => void;
+  /** Running-subagent count badge on the Activity tab. */
+  activityBadge?: number;
   /** Pinned Explorer tab rendered after Notifications, before the file tabs (right-panel tab redesign). */
   explorerSelected?: boolean;
   onSelectExplorer?: () => void;
@@ -129,12 +134,13 @@ function PinnedTab({ id, panelId, label, title, icon, selected, badge, badgeColo
   );
 }
 
-export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, explorerSelected = false, onSelectExplorer, explorerBadge = 0, gitSelected = false, onSelectGit, gitBadge = 0, notificationsSelected = false, onSelectNotifications, notificationsBadge = 0, worktreesSelected = false, onSelectWorktrees, connectionSelected = false, onSelectConnection }: Props) {
+export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, activitySelected = false, onSelectActivity, activityBadge = 0, explorerSelected = false, onSelectExplorer, explorerBadge = 0, gitSelected = false, onSelectGit, gitBadge = 0, notificationsSelected = false, onSelectNotifications, notificationsBadge = 0, worktreesSelected = false, onSelectWorktrees, connectionSelected = false, onSelectConnection }: Props) {
   const { t } = useI18n();
   const [hoveredClose, setHoveredClose] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const orderedTabIds = [
     ...(onSelectNotifications ? ["notifications"] : []),
+    ...(onSelectActivity ? ["activity"] : []),
     ...(onSelectExplorer ? ["explorer"] : []),
     ...(onSelectGit ? ["git"] : []),
     ...(onSelectWorktrees ? ["worktrees"] : []),
@@ -143,7 +149,8 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, explorerSel
   ];
 
   const selectTabById = (id: string) => {
-    if (id === "explorer") onSelectExplorer?.();
+    if (id === "activity") onSelectActivity?.();
+    else if (id === "explorer") onSelectExplorer?.();
     else if (id === "git") onSelectGit?.();
     else if (id === "notifications") onSelectNotifications?.();
     else if (id === "worktrees") onSelectWorktrees?.();
@@ -229,6 +236,20 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, explorerSel
           badge={notificationsBadge}
           badgeColor="var(--accent)"
           onSelect={onSelectNotifications}
+          onKeyDown={handleTabKeyDown}
+        />
+      )}
+      {onSelectActivity && (
+        <PinnedTab
+          id="activity"
+          panelId="workspace-file-panel-activity"
+          label={t("tabBar.activity")}
+          title={t("tabBar.activity")}
+          icon={<ListChecks size={13} strokeWidth={2} aria-hidden="true" />}
+          selected={activitySelected}
+          badge={activityBadge}
+          badgeColor="var(--accent)"
+          onSelect={onSelectActivity}
           onKeyDown={handleTabKeyDown}
         />
       )}

@@ -52,6 +52,8 @@ function rightPanelProps(overrides) {
     rightPanelWidth: null,
     rightPanelResizing: false,
     rightPanelRef: createRef(),
+    activityHostRef: createRef(),
+    activityBadge: 0,
     fileExplorerRef: createRef(),
     revealPath: null,
     onRevealDone: () => {},

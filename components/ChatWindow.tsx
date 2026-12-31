@@ -2,6 +2,7 @@
 import { sendAgentCommand } from "@/lib/agent-client";
 import { FOCUS_COMPOSER_EVENT, OPEN_MODEL_PICKER_EVENT, registerAbortHandler } from "@/hooks/useKeyboardShortcuts";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { createPortal } from "react-dom";
 import { ArrowDown, ChevronsDown, ChevronUp, Loader2, Paperclip, Square } from "lucide-react";
 import type { AgentMessage, SessionInfo, SessionTreeNode, ToolResultMessage, UiCustomFrame } from "@/lib/types";
 import { translate, useI18n } from "@/lib/i18n";
@@ -19,7 +20,9 @@ import { SelectionMenu, buildQuotedDraft } from "./SelectionMenu";
 import { ExtensionDialog } from "./ExtensionDialog";
 import { SubagentTranscript } from "./SubagentTranscript";
 import { ChatMinimap, useMessageRefs } from "./ChatMinimap";
-import { ComposerPanels, transcriptMinHeight, useComposerCardVisibility } from "./ComposerPanels";
+import { ComposerPanels, transcriptMinHeight } from "./ComposerPanels";
+import { WorkPanelBody, WorkSheet, useWorkRowVisible, type WorkPanelBodyProps } from "./WorkPanel";
+import { hasWork, workSummary } from "@/lib/work-summary";
 import { CacheStatusBanner } from "./CacheStatusBanner";
 import { SessionLoadProgressText } from "./SessionLoadProgressText";
 import { formatBytes } from "./HostResources";
@@ -125,6 +128,16 @@ interface Props {
   searchTarget?: SearchMatchTarget | null;
   /** The target was used; the owner drops it so a later remount does not jump again. */
   onSearchTargetHandled?: () => void;
+  /** Where the right panel shows the Activity tab's content; null while that tab is not on screen. */
+  activityHost?: HTMLElement | null;
+  /** The Activity tab is on screen. */
+  activityOpen?: boolean;
+  /** Escape in the Activity tab goes here first, where the panel is a dialog that would close on it. */
+  activityEscapeRef?: React.RefObject<(() => boolean) | null>;
+  /** Desktop: show the Activity tab, or close the panel when it is already on it. Absent on a phone (sheet instead). */
+  onToggleActivity?: () => void;
+  /** Reports the open phone sheet's close function, null when it closed or the chat unmounted (the browser's Back closes it). */
+  onSheetChange?: (close: (() => void) | null) => void;
 }
 
 function phaseLabel(phase: AgentPhase): string {
@@ -462,7 +475,7 @@ const Transcript = memo(function Transcript({
   );
 });
 
-export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSubagentsChange, newSessionCwd, newSessionHostId, newSessionCreationId, newSessionPoolId, newSessionProjectId, newSessionInitialization, onNewSessionInitialization, hostStatus: channelHostStatus, hostLabel, newSessionWorkspace, toolCallsDefaultCollapsed = true, hideToolActivity = true, neverFoldActivity = false, showToolCallsUnfolded = false, processDetails = "auto", expandThinkingByDefault = false, hideThinkingBlock = false, advisorDefault = false, onAgentEnd, onSessionCreated, onSessionForked, onSessionMoved, onSessionGone, modelsRefreshKey, chatInputRef, sessionInfoContainer, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsChange, onShownImagesChange, onSessionStatsPanelOpen, onProviderUsageContextChange, onGenerationSpeedChange, onOpenFile: onOpenWorkspaceFile, onOpenUrl, onOpenProviders, searchQuery = "", searchTarget = null, onSearchTargetHandled, covered = false }: Props) {
+export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSubagentsChange, newSessionCwd, newSessionHostId, newSessionCreationId, newSessionPoolId, newSessionProjectId, newSessionInitialization, onNewSessionInitialization, hostStatus: channelHostStatus, hostLabel, newSessionWorkspace, toolCallsDefaultCollapsed = true, hideToolActivity = true, neverFoldActivity = false, showToolCallsUnfolded = false, processDetails = "auto", expandThinkingByDefault = false, hideThinkingBlock = false, advisorDefault = false, onAgentEnd, onSessionCreated, onSessionForked, onSessionMoved, onSessionGone, modelsRefreshKey, chatInputRef, sessionInfoContainer, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsChange, onShownImagesChange, onSessionStatsPanelOpen, onProviderUsageContextChange, onGenerationSpeedChange, onOpenFile: onOpenWorkspaceFile, onOpenUrl, onOpenProviders, searchQuery = "", searchTarget = null, onSearchTargetHandled, covered = false, activityHost = null, activityOpen = false, activityEscapeRef, onToggleActivity, onSheetChange }: Props) {
   const { t, tn } = useI18n();
   const fileSource = useMemo<WorkspaceFileSource>(() => ({
     hostId: session?.hostId ?? newSessionHostId ?? "local",
@@ -474,7 +487,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
   const { playDoneSound, unlockAudio } = useAudio();
   const isMobile = useIsMobile();
   // Phone keyboard up: the transcript keeps the room, so the composer sheds its
-  // minimize chevron and the Tasks / Subagents cards (see ComposerPanels).
+  // minimize chevron and the work row (see ComposerPanels).
   const softKeyboardOpen = useSoftKeyboardOpen().open && isMobile;
   const internalChatInputRef = useRef<ChatInputHandle | null>(null);
   const composerRef = chatInputRef ?? internalChatInputRef;
@@ -1029,6 +1042,22 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
 
   // Reset minimized state on session switch (session-scoped)
   useEffect(() => { setComposerMinimized(false); }, [sessionKeyForPaging]);
+  // The phone's bottom sheet over the work row (the desktop's Activity tab is AppShell's). It closes with the session and
+  // when nothing is left to show; the row itself stays where it is while it is open.
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const openSheet = useCallback(() => setSheetOpen(true), []);
+  // The keyboard goes with the sheet: still up when the sheet closes, it would take the row away, and the focus with it.
+  const closeSheet = useCallback(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    setSheetOpen(false);
+  }, []);
+  const workToShow = hasWork(todoPhases, subagents);
+  useEffect(() => { if (!workToShow) setSheetOpen(false); }, [workToShow]);
+  useEffect(() => { setSheetOpen(false); }, [sessionKeyForPaging]);
+  // Turned to the wide layout, the sheet is gone: it must not come back by itself with the narrow one.
+  const wideLayout = !!onToggleActivity;
+  useEffect(() => { if (wideLayout) setSheetOpen(false); }, [wideLayout]);
+  const openSubagentFromSheet = useCallback((child: SubagentInfo) => { closeSheet(); openSubagent(child); }, [closeSheet, openSubagent]);
   // The extension dialog renders inside the collapsible composer wrapper;
   // never let a pending approval prompt sit hidden behind the minimized pill.
   useEffect(() => { if (extensionDialog) setComposerMinimized(false); }, [extensionDialog]);
@@ -1206,14 +1235,11 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
     if (askOpen) setComposerRevealedFor(dialogId ?? null);
     composerRef.current?.setText((draft) => buildQuotedDraft(draft, selection));
   }, [askOpen, composerRef, dialogId]);
-  // The live status is merged into a ComposerPanels header row (#245)
-  // whenever one is shown (todo or subagent row); only then is the
-  // standalone ChatInput status bar suppressed. With no host row (none
-  // exist, or a phone dropped them: finished, or keyboard up), or in
-  // the minimized pill bar (which keeps composerStatusText below), the
-  // bar stays so the status is never hidden.
-  const composerCards = useComposerCardVisibility(todoPhases, subagents);
-  const hasStatusHostRow = composerCards.todo || composerCards.subagents;
+  // The live status sits in the work row whenever the row is shown (ComposerPanels); only then is the standalone ChatInput
+  // status bar suppressed. With no row (nothing to show, or a phone's keyboard up), or in the minimized pill bar (which keeps
+  // composerStatusText below), the bar stays so the status is never hidden (#245).
+  const workRow = useWorkRowVisible(todoPhases, subagents, sheetOpen);
+  const hasStatusHostRow = workRow.visible;
   // A goal bar collapsed with its × comes back from the icon beside the composer chevron.
   const showGoal = goalControls.goal && goalControls.collapsed ? () => goalControls.setCollapsed(false) : undefined;
   // An open ask is answered in its own panel; its composer (and the chips that belong to it) stays hidden.
@@ -1327,12 +1353,25 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
       hideThinking={hideThinkingBlock}
     />
   ) : null;
+  // What the sheet and the Activity tab show. Message and Stop need omp's own transcript on screen, and a run this browser started.
+  const work = useMemo(() => workSummary(todoPhases, subagents, runActive), [todoPhases, subagents, runActive]);
+  const workBody: WorkPanelBodyProps = {
+    phases: todoPhases, summary: work, events: subagentEvents, onSelectSubagent: openSubagent,
+    sessionId: session?.id ?? sessionIdRef.current ?? undefined,
+    canCommand: cacheState === "live" && !externalRunActive,
+    still: cacheState !== "live",
+  };
   const shell = (body: ReactNode) => (
     <SpeechSynthesisProvider value={tts}>
     <GithubRepoContext.Provider value={githubRepo}>
     <AgentLinkContext.Provider value={openAgentLink}>
     <WorkspaceFileContext.Provider value={fileSource}>
     {childView}
+    {/* Beside the chat body, not in it: a file dragged over the sheet must not hit the chat's drop zone, and they are there
+        for the loading, error and new-chat returns too. The Activity tab's body goes into the right panel's host; with no task
+        and no subagent nothing does, so the panel's hint (shown while the host is :empty) takes over. */}
+    {activityHost && workToShow ? createPortal(<WorkPanelBody {...workBody} escapeRef={activityEscapeRef} />, activityHost) : null}
+    {sheetOpen && workToShow && !onToggleActivity ? <WorkSheet {...workBody} onSelectSubagent={openSubagentFromSheet} onClose={closeSheet} onSheetChange={onSheetChange} /> : null}
     {body}
     </WorkspaceFileContext.Provider>
     </AgentLinkContext.Provider>
@@ -1456,7 +1495,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
             {newSessionWorkspace}
             {hostBanner}
             <NoticeShelf notices={notices} onDismiss={dismissNotice} align="right" />
-            <ComposerPanels todoPhases={[]} subagents={[]} onSelectSubagent={openSubagent} btw={btwPanel} />
+            <ComposerPanels todoPhases={[]} subagents={[]} btw={btwPanel} />
             {/* ChatInput insets itself by CHAT_COLUMN_PADDING; cancel this column's
                 padding so the composer matches its in-session width. */}
             <div style={{ margin: `0 -${CHAT_COLUMN_PADDING}px` }}>{chatInputElement}</div>
@@ -1630,7 +1669,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
         {/* The composer's attachment chips (ChatInput portals them into the inner column) lie over the transcript's
             bottom edge instead of cutting it with a band of their own. The strip takes no pointer, so the transcript
             between the chips stays readable, clickable and scrollable; each chip takes its own. Whatever sits between
-            the transcript and the input (Tasks / Subagents cards, an attached question, the goal bar) stays clear. */}
+            the transcript and the input (the work row, an attached question, the goal bar) stays clear. */}
         <div style={{ position: "absolute", left: 0, right: 0, bottom: 0, zIndex: 36, padding: `0 ${CHAT_COLUMN_PADDING}px`, pointerEvents: "none" }}>
           <div ref={attachmentOverlay.setLayer} data-attachment-layer style={{ maxWidth: isMobile ? CHAT_COLUMN_MAX_WIDTH : CHAT_COLUMN_MAX_WIDTH_DESKTOP, margin: "0 auto", display: "flow-root" }} />
         </div>
@@ -1659,7 +1698,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
           being clipped off the bottom. */}
       <div className="relative" style={{ display: composerMinimized ? "none" : "flex", flexDirection: "column", minHeight: 0 }}>
         {/* Minimize chevron above the composer area (not while the phone keyboard is up). */}
-        {/* With a Tasks or Subagents card it sits in that card's header instead (ComposerPanels). */}
+        {/* With the work row it sits at that row's right end instead (ComposerPanels). */}
         {!softKeyboardOpen && !hasStatusHostRow && (
           <div style={{ padding: `0 ${CHAT_COLUMN_PADDING}px`, flexShrink: 0 }}>
             <div style={{ maxWidth: CHAT_COLUMN_MAX_WIDTH, margin: "0 auto", display: "flex", justifyContent: "center" }}>
@@ -1708,11 +1747,16 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
             <ComposerPanels
               todoPhases={todoPhases}
               subagents={subagents}
-              onSelectSubagent={openSubagent}
               btw={btwPanel}
+              runActive={runActive}
+              still={cacheState !== "live"}
               liveStatus={runActive ? null : composerStatusText}
               onMinimize={softKeyboardOpen ? undefined : handleMinimize}
               onShowGoal={showGoal}
+              onToggleActivity={onToggleActivity}
+              onOpenSheet={openSheet}
+              sheetOpen={sheetOpen}
+              activityOpen={activityOpen}
             />
             <ExtensionWidgets widgets={belowEditorWidgets} />
           </div>
