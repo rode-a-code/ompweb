@@ -58,6 +58,23 @@ test("no-key composer text survives minimization and warns on document exit unti
   assert.equal(warnsOnExit(), false);
 });
 
+test("Escape in the message box closes an open view over the chat first, and stops the run only after that", async () => {
+  const user = userEvent.setup();
+  const calls = [];
+  const element = (open) => React.createElement(ChatInput, {
+    onSend: async () => ({ status: "accepted" }), onAbort: () => calls.push("stop"), isStreaming: true,
+    onCloseOverlay: open ? () => calls.push("close") : undefined,
+  });
+  const { rerender } = render(element(true));
+  await user.type(screen.getByRole("textbox"), "half a thought");
+  await user.keyboard("{Escape}");
+  assert.deepEqual(calls, ["close"]);
+  assert.equal(screen.getByRole("textbox").value, "half a thought");
+  rerender(element(false));
+  await user.keyboard("{Escape}");
+  assert.deepEqual(calls, ["close", "stop"]);
+});
+
 test("attachment-only drafts stay protected across live draft-key changes and restore without warning on internal picks", async () => {
   const user = userEvent.setup();
   const ref = React.createRef();

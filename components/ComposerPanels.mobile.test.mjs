@@ -5,7 +5,8 @@ import React from "react";
 const { act, cleanup, render, renderHook, screen } = await import("@testing-library/react/pure.js");
 
 const { ComposerPanels, transcriptMinHeight } = await import("./ComposerPanels.tsx");
-const { useWorkRowVisible } = await import("./WorkPanel.tsx");
+const { WorkPanelBody, WorkPopover, useWorkRowVisible } = await import("./WorkPanel.tsx");
+const { workSummary } = await import("../lib/work-summary.ts");
 const { stubDesktop, stubPhone } = await import("../tests/mobile-viewport.mjs");
 
 const cleanups = [];
@@ -128,7 +129,7 @@ test("useWorkRowVisible follows the viewport and the keyboard", () => {
   act(() => field.focus());
   viewport.resize(400);
   assert.deepEqual(hook.result.current, { visible: false, isMobile: true });
-  // Typing to a subagent in the open sheet raises the keyboard too: the row it returns to stays.
+  // Typing to a subagent in the open popover raises the keyboard too: the row it returns to stays.
   assert.equal(renderHook(() => useWorkRowVisible(plan(3, 13), roster(1, "started"), true)).result.current.visible, true);
   act(() => field.blur());
   assert.equal(hook.result.current.visible, true);
@@ -160,6 +161,59 @@ test("a long live status ellipsizes inside its row, and the controls keep their 
   assert.equal(minimize.style.width, "40px", "a phone's control is 40 px wide");
   assert.equal(parseFloat(minimize.style.width) + parseFloat(goal.style.width), 80);
   assert.equal(rowElement.style.getPropertyValue("--card-header-room"), "80px", "the row keeps the buttons' room free");
+});
+
+// ---- the popover's phone controls ----------------------------------------------
+
+test("on a phone the card's Open, Message and Stop controls are at least 40 px", () => {
+  phone();
+  const subagents = [{ id: "s1", agent: "explore", index: 0, status: "started", source: "live", progress: { durationMs: 60_000, resolvedModel: "m" } }];
+  const view = render(React.createElement(WorkPanelBody, { phases: [], summary: workSummary([], subagents, true), events: {}, onSelectSubagent() {}, sessionId: "s", canCommand: true }));
+  const buttons = [...view.container.querySelectorAll(".work-card-action")];
+  assert.deepEqual(buttons.map((button) => button.getAttribute("aria-label") ?? button.getAttribute("title")), ["Open s1", "Message s1", "Stop s1"]);
+  for (const button of buttons) {
+    assert.ok(parseFloat(button.style.width) >= 40, `${button.getAttribute("aria-label") ?? button.getAttribute("title")} is at least 40 px wide`);
+    assert.ok(parseFloat(button.style.height) >= 40, `${button.getAttribute("aria-label") ?? button.getAttribute("title")} is at least 40 px tall`);
+  }
+});
+
+test("the popover fits between the chat header and the row when the keyboard opens and in a short landscape window", async () => {
+  const viewport = phone({ height: 800, width: 360 });
+  const subagents = [{ id: "s1", agent: "explore", index: 0, status: "started", source: "live", progress: { durationMs: 60_000, resolvedModel: "m" } }];
+  const view = render(React.createElement("div", { className: "chat-area" },
+    React.createElement("div", { className: "composer", style: { position: "relative" } },
+      React.createElement("div", { "data-work-row": true }),
+      React.createElement("div", { className: "work-popover-anchor" },
+        React.createElement("div", null, React.createElement(WorkPopover, {
+          phases: [], summary: workSummary([], subagents, true), events: {}, onSelectSubagent() {}, sessionId: "s", canCommand: true, onClose() {},
+        }))))));
+  const chatArea = view.container.querySelector(".chat-area");
+  const composer = view.container.querySelector(".composer");
+  const row = view.container.querySelector("[data-work-row]");
+  const anchor = view.container.querySelector(".work-popover-anchor");
+  const panel = view.container.querySelector(".work-popover");
+  chatArea.style.overflowY = "hidden";
+  const rect = (top, height, width = 360) => ({ top, left: 0, bottom: top + height, right: width, width, height, x: 0, y: top, toJSON() {} });
+  chatArea.getBoundingClientRect = () => rect(44, 756);
+  composer.getBoundingClientRect = () => rect(600, 200);
+  row.getBoundingClientRect = () => rect(600, 34);
+  const settle = async () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+  await act(async () => { window.dispatchEvent(new Event("resize")); await new Promise((resolve) => setTimeout(resolve, 30)); });
+  assert.equal(anchor.style.bottom, "206px", "the bottom edge sits 6 px above the row");
+  assert.equal(panel.style.maxHeight, "480px", "60% of the 800 px visible app height");
+  assert.equal(panel.className, "work-popover", "the scrolling surface class");
+
+  // The on-screen keyboard shrinks the visible height to 400: the 60% cap follows the visual viewport.
+  viewport.resize(400);
+  await settle();
+  assert.equal(panel.style.maxHeight, "240px");
+
+  // A short landscape window: the room between the chat header and the row caps it further (200 - 44 - 6 - 8).
+  row.getBoundingClientRect = () => rect(200, 34);
+  composer.getBoundingClientRect = () => rect(200, 200);
+  viewport.resize(300);
+  await settle();
+  assert.equal(panel.style.maxHeight, "142px");
 });
 
 // ---- the transcript floor ------------------------------------------------------

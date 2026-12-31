@@ -32,7 +32,7 @@ const call = (id) => ({ type: "toolCall", toolCallId: id, toolName: "bash", inpu
 const toolResult = (id) => ({ role: "toolResult", toolCallId: id, toolName: "bash", content: [text("ok")], isError: false });
 const assistant = (content, timestamp, stopReason) => ({ role: "assistant", provider: "p", model: "one", content, timestamp, stopReason });
 /** A transcript of `messages`, as both session routes answer with it. */
-const viewOf = (messages) => ({ messages, entryIds: messages.map((_, i) => `e${i + 1}`), leafId: `e${messages.length}`, todoPhases: [], thinkingLevel: "off", model: null });
+const viewOf = (messages, todoPhases = []) => ({ messages, entryIds: messages.map((_, i) => `e${i + 1}`), leafId: `e${messages.length}`, todoPhases, thinkingLevel: "off", model: null });
 const question = { role: "user", content: "question for s1", timestamp: Date.now() - 60_000 };
 /** One finished turn: a comment and a step behind its header, then the answer. */
 const finishedTurn = () => [
@@ -345,4 +345,62 @@ test("under auto a running turn shows its comment and its step; closed from its 
     assert.equal(turnHeader(run).getAttribute("aria-expanded"), expected, stored ?? "auto");
     await act(async () => { cleanup(); });
   }
+});
+
+// ---- The work row's in-chat popover ----------------------------------------------------------------
+
+test("the work row opens and closes the in-chat popover on a desktop and never opens the right panel", async () => {
+  transcript = viewOf([question], [{ name: "Build", tasks: [{ content: "task one", status: "in_progress" }] }]);
+  const view = await mount();
+  const row = () => view.container.querySelector("button.work-row-button");
+  const popover = () => view.container.querySelector(".work-popover");
+  assert.ok(row(), "the work row sits above the composer");
+  assert.equal(row().getAttribute("aria-controls"), "work-popover");
+  assert.equal(row().getAttribute("aria-expanded"), "false");
+  assert.equal(row().getAttribute("aria-haspopup"), null, "not a dialog");
+
+  await click(view, "button.work-row-button");
+  assert.ok(popover(), "the in-chat popover opens");
+  assert.equal(popover().id, "work-popover");
+  assert.equal(row().getAttribute("aria-expanded"), "true");
+  assert.equal(view.container.querySelector(".shell-panel-opener").getAttribute("aria-expanded"), "false", "the right panel stays closed");
+  assert.equal(view.container.querySelector(".right-panel-container"), null, "no right panel was opened");
+  const anchor = popover().closest(".work-popover-anchor");
+  assert.equal(anchor.parentElement, row().closest(".relative"), "mounted next to the row in the composer wrapper");
+  assert.ok(row().closest('[style*="overflow-y: auto"]'), "the row sits in the composer's scrolling panels box");
+  assert.equal(popover().closest('[style*="overflow-y: auto"]'), null, "the popover is outside that clipping box");
+
+  await click(view, "button.work-row-button");
+  assert.equal(popover(), null, "a second click closes it");
+  assert.equal(row().getAttribute("aria-expanded"), "false");
+
+  await click(view, "button.work-row-button");
+  await click(view, ".work-popover-close");
+  assert.equal(popover(), null);
+  assert.equal(document.activeElement, row(), "closing with the close button puts focus back on the row");
+
+  await click(view, "button.work-row-button");
+  row().focus();
+  const reached = [];
+  const listener = (event) => reached.push(event.key);
+  window.addEventListener("keydown", listener);
+  try {
+    await act(async () => { fireEvent.keyDown(row(), { key: "Escape" }); });
+  } finally {
+    window.removeEventListener("keydown", listener);
+  }
+  assert.equal(popover(), null, "Escape on the row closes it");
+  assert.equal(document.activeElement, row());
+  assert.deepEqual(reached, [], "that Escape never reaches a window key listener");
+});
+
+test("on a phone the work popover closes with the browser's Back", async () => {
+  phone = true;
+  transcript = viewOf([question], [{ name: "Build", tasks: [{ content: "task one", status: "in_progress" }] }]);
+  const view = await mount();
+  await click(view, "button.work-row-button");
+  assert.ok(view.container.querySelector(".work-popover"), "the popover opens on a phone too");
+  await act(async () => { await sleep(100); });
+  await act(async () => { window.history.back(); await sleep(250); });
+  assert.equal(view.container.querySelector(".work-popover"), null, "Back closes it");
 });

@@ -119,23 +119,59 @@ test("the row keeps one fixed height and stays the same element through every st
   }
 });
 
-test("a phone's row opens the sheet; a desktop's row toggles the Activity tab", () => {
-  const opened = [];
+test("the row toggles the in-chat work popover and points at it", () => {
   const toggled = [];
-  const view = renderPanels({ todoPhases: plan(3, 9), onOpenSheet: () => opened.push(1), sheetOpen: false });
-  const phoneRow = rowButton(view);
-  assert.equal(phoneRow.getAttribute("aria-haspopup"), "dialog");
-  assert.equal(phoneRow.getAttribute("aria-expanded"), "false");
-  fireEvent.click(phoneRow);
-  assert.deepEqual(opened, [1]);
-
-  view.rerender(React.createElement(ComposerPanels, { todoPhases: plan(3, 9), subagents: [], onToggleActivity: () => toggled.push(1), activityOpen: true }));
-  const desktopRow = rowButton(view);
-  assert.equal(desktopRow.getAttribute("aria-haspopup"), null);
-  assert.equal(desktopRow.getAttribute("aria-controls"), "workspace-file-panel");
-  assert.equal(desktopRow.getAttribute("aria-expanded"), "true");
-  fireEvent.click(desktopRow);
+  const view = renderPanels({ todoPhases: plan(3, 9), onTogglePanel: () => toggled.push(1), panelOpen: false });
+  const button = rowButton(view);
+  assert.equal(button.getAttribute("aria-haspopup"), null, "the popover is not a dialog");
+  assert.equal(button.getAttribute("aria-controls"), "work-popover");
+  assert.equal(button.getAttribute("aria-expanded"), "false");
+  fireEvent.click(button);
   assert.deepEqual(toggled, [1]);
+
+  view.rerender(React.createElement(ComposerPanels, { todoPhases: plan(3, 9), subagents: [], onTogglePanel: () => toggled.push(2), panelOpen: true }));
+  assert.equal(rowButton(view).getAttribute("aria-expanded"), "true");
+  fireEvent.click(rowButton(view));
+  assert.deepEqual(toggled, [1, 2]);
+});
+
+test("the pill's time during a run is the run status line's clock, last and out of the title", () => {
+  const view = renderPanels({ todoPhases: plan(4, 9), subagents: roster(3, 46), runActive: true, runStartedAt: Date.now() - 72_000 });
+  const button = rowButton(view);
+  assert.equal(button.textContent, "3 working · task 5 of 9 · 1m 12s");
+  assert.equal(button.title, "3 working · task 5 of 9", "the time is not in the tooltip");
+  assert.equal(button.querySelector("[aria-live]"), null, "no live region");
+  assert.equal(button.querySelector(".work-pill-time").textContent, " · 1m 12s");
+
+  view.rerender(React.createElement(ComposerPanels, { todoPhases: plan(0, 8), subagents: [], runActive: true, runStartedAt: Date.now() - 52_000 }));
+  const taskButton = rowButton(view);
+  assert.equal(taskButton.textContent, "Task 1 of 8: task 1 · 52s");
+  assert.equal(taskButton.title, "Task 1 of 8: task 1");
+  const ellipsis = taskButton.querySelector(".work-ellipsis");
+  const time = taskButton.querySelector(".work-pill-time");
+  assert.equal(ellipsis.textContent, " task 1", "long task text ellipsizes before the time");
+  assert.equal(time.textContent, " · 52s");
+  assert.equal(ellipsis.contains(time), false, "the time is outside the part that can be cut off");
+});
+
+test("with no run status line the pill times the earliest running subagent; a saved copy has no time", () => {
+  const now = Date.now();
+  const running = [
+    { id: "newer", agent: "explore", index: 0, status: "started", source: "live", lastUpdate: now - 5_000, progress: { durationMs: 30_000 } },
+    { id: "older", agent: "explore", index: 1, status: "started", source: "live", lastUpdate: now - 5_000, progress: { durationMs: 60_000 } },
+  ];
+  const view = renderPanels({ subagents: running, runActive: false });
+  assert.equal(rowButton(view).textContent, "2 working · 1m 5s", "the earliest start, from the same duration and lastUpdate the cards tick with");
+  assert.equal(rowButton(view).title, "2 working");
+  // During a run the run status line's clock wins over the subagents.
+  view.rerender(React.createElement(ComposerPanels, { todoPhases: [], subagents: running, runActive: true, runStartedAt: Date.now() - 10_000 }));
+  assert.equal(rowButton(view).textContent, "2 working · 10s");
+  // The saved copy is still: no time and no trailing separator.
+  view.rerender(React.createElement(ComposerPanels, { todoPhases: [], subagents: running, runActive: true, runStartedAt: Date.now() - 10_000, still: true }));
+  assert.equal(rowButton(view).textContent, "2 working");
+  // Nothing known: no time and no trailing separator either.
+  view.rerender(React.createElement(ComposerPanels, { todoPhases: [], subagents: roster(2, 0), runActive: true }));
+  assert.equal(rowButton(view).textContent, "2 working");
 });
 
 test("the composer's chevron and goal icon sit at the row's right end, over it, with their room reserved", () => {
@@ -146,7 +182,7 @@ test("the composer's chevron and goal icon sit at the row's right end, over it, 
   const goal = screen.getByRole("button", { name: translate("chatInput.showGoal") });
   assert.ok(minimize.classList.contains("composer-minimize"));
   assert.equal(row.contains(minimize) && row.contains(goal), true, "siblings of the row's own button");
-  assert.equal(rowButton(view).contains(minimize), false, "not nested in the button that opens the sheet");
+  assert.equal(rowButton(view).contains(minimize), false, "not nested in the button that opens the popover");
   assert.equal(minimize.style.position, "absolute");
   assert.equal(goal.style.position, "absolute");
   assert.equal(minimize.style.right, "1px");

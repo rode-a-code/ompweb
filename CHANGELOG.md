@@ -4,6 +4,13 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ---
 
+## [v0.9.0-rode.28] - 2026-12-31
+
+### Changed
+- **The row opens in the chat, on phones and desktops alike.** What it opens lies directly above the row, and the message box stays visible and usable below it. On a desktop it no longer opens the side panel, on a phone it no longer covers the message box. The "Activity" tab of the side panel is still there for a wider look.
+- **The pill shows how long the run has been going**: "3 working · task 5 of 9 · 1m 12s", the same time as in the steps line.
+- **Escape in the message box closes the opened view first.** Only the next one stops the run.
+
 ## [v0.9.0-rode.27] - 2026-12-31
 
 ### Changed

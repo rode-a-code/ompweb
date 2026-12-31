@@ -1,7 +1,6 @@
 "use client";
 
-import { createPortal } from "react-dom";
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { Check, ChevronRight, ChevronsDown, ExternalLink, ListChecks, MessageSquare, Send, Square, X } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { HostOfflineError, TransportLostError, sendAgentCommand } from "@/lib/agent-client";
@@ -9,9 +8,10 @@ import type { SubagentActivityEvent, SubagentInfo } from "@/lib/subagent-types";
 import { countNestedSubagents, formatCost, formatTokens, shortModel } from "@/lib/subagent-format";
 import type { TodoItem, TodoPhase } from "@/lib/pi-types";
 import { hasWork, type WorkSummary } from "@/lib/work-summary";
+import { getMenuBoundary } from "@/lib/menu-boundary";
+import { formatTurnDuration } from "@/lib/turn-stats";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useSoftKeyboardOpen } from "@/hooks/useSoftKeyboardOpen";
-import { useModalDialog } from "@/hooks/useModalDialog";
 import { GoalIconButton } from "./ChatInput-banners";
 import { SubagentStatusIcon } from "./SubagentStatusIcon";
 import { CARD_HEADER_HEIGHT, TodoRows } from "./TodoList";
@@ -24,14 +24,19 @@ const STOP_ARM_MS = 3_000;
 const SENT_MS = 2_000;
 // Past this many tasks the segment bar becomes one continuous bar.
 const SEGMENT_TASKS_MAX = 24;
+// The in-chat work popover the row opens: id shared by its aria-controls.
+export const WORK_POPOVER_ID = "work-popover";
+const POPOVER_GAP = 6;
+const POPOVER_EDGE = 8;
+const POPOVER_DESKTOP_MAX = 560;
 
 /** Whether the composer's work row is on screen: gone without a task or a subagent, and on a phone while the soft keyboard is up
- * (the transcript keeps the room). Under an open sheet it stays: the sheet's own message box raises the keyboard, and closing
- * the sheet gives focus back to the row. The status host row and the lone chevron in ChatWindow follow it. */
-export function useWorkRowVisible(todoPhases: TodoPhase[], subagents: SubagentInfo[], sheetOpen = false): { visible: boolean; isMobile: boolean } {
+ * (the transcript keeps the room). Under an open popover it stays: the popover's own message box raises the keyboard, and
+ * closing the popover gives focus back to the row. The status host row and the lone chevron in ChatWindow follow it. */
+export function useWorkRowVisible(todoPhases: TodoPhase[], subagents: SubagentInfo[], panelOpen = false): { visible: boolean; isMobile: boolean } {
   const isMobile = useIsMobile();
   const { open: keyboardOpen } = useSoftKeyboardOpen();
-  return { visible: hasWork(todoPhases, subagents) && !(isMobile && keyboardOpen && !sheetOpen), isMobile };
+  return { visible: hasWork(todoPhases, subagents) && !(isMobile && keyboardOpen && !panelOpen), isMobile };
 }
 
 export interface WorkRowProps {
@@ -39,14 +44,16 @@ export interface WorkRowProps {
   /** The saved copy is on screen: what it says runs may have ended, so nothing in the row moves. */
   still?: boolean;
   isMobile: boolean;
-  /** Desktop: show the Activity tab, or close the panel when it is already on it. Absent on a phone (the sheet opens instead). */
-  onToggleActivity?: () => void;
-  /** A phone: opens the bottom sheet. */
-  onOpenSheet?: () => void;
-  /** The phone sheet is open. */
-  sheetOpen?: boolean;
-  /** The Activity tab is on screen. */
-  activityOpen?: boolean;
+  /** The in-chat work popover is open. */
+  panelOpen?: boolean;
+  /** Opens or closes the in-chat work popover. */
+  onTogglePanel?: () => void;
+  /** Escape on the row while the popover is open: a card's message box or armed Stop takes it first, else the panel closes. */
+  onRowKeyDown?: (event: KeyboardEvent<HTMLButtonElement>) => void;
+  /** The row button, for returning focus when the popover closes. */
+  rowRef?: RefObject<HTMLButtonElement | null>;
+  /** The run status line's clock: absent without a run status line, null while its start is unknown. */
+  runStartedAt?: number | null;
   /** A live status that is not a run (compacting, a shell command): it sits in the row instead of the summary (#245). */
   liveStatus?: string | null;
   /** Hides the composer; the chevron sits at the row's right end. */
@@ -55,13 +62,43 @@ export interface WorkRowProps {
   onShowGoal?: () => void;
 }
 
+interface PillClock {
+  since: number;
+  /** The elapsed time never reads below this (the run clock starts at a second; a subagent's keeps omp's duration). */
+  floorMs: number;
+}
+
+/** The earliest running subagent whose start is known, from the same `durationMs` and `lastUpdate` the cards tick with. */
+function subagentClock(running: SubagentInfo[]): PillClock | null {
+  let earliest: PillClock | null = null;
+  for (const subagent of running) {
+    const durationMs = subagent.progress?.durationMs;
+    if (durationMs === undefined || subagent.lastUpdate === undefined) continue;
+    const since = subagent.lastUpdate - durationMs;
+    if (!earliest || since < earliest.since) earliest = { since, floorMs: durationMs };
+  }
+  return earliest;
+}
+
+/** Ticks in its own leaf, so a second passing renders nothing else: the same interval and formatter as the run status
+ * line in the transcript (ChatWindow-live-tail's ElapsedTime), with the separator kept with the time. */
+function PillElapsed({ since, floorMs = 1_000 }: { since: number; floorMs?: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  // A new clock origin (another run or subagent) shows its own time at once, not the last tick's.
+  useEffect(() => { setNow(Date.now()); }, [since, floorMs]);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(timer);
+  }, []);
+  const text = formatTurnDuration(Math.max(floorMs, now - since));
+  return text === null ? null : <span className="work-pill-time"> · {text}</span>;
+}
+
 /** The one row above the composer, 34 px in every state: a centred pill while something is under way, else a quiet full-width
- * summary, with the composer's chevron and goal icon overlaid at its right end like the old cards' headers. A tap opens the
- * phone's sheet or the desktop's Activity tab. */
-export function WorkRow({ summary, still = false, isMobile, onToggleActivity, onOpenSheet, sheetOpen = false, activityOpen = false, liveStatus = null, onMinimize, onShowGoal }: WorkRowProps) {
+ * summary, with the composer's chevron and goal icon overlaid at its right end like the old cards' headers. A tap opens (or
+ * closes) the in-chat work popover; the Activity tab stays reachable through the right panel. */
+export function WorkRow({ summary, still = false, isMobile, panelOpen = false, onTogglePanel, onRowKeyDown, rowRef, runStartedAt, liveStatus = null, onMinimize, onShowGoal }: WorkRowProps) {
   const { t, tn } = useI18n();
-  const sheet = !onToggleActivity;
-  const toggle = onToggleActivity ?? onOpenSheet;
   const controlWidth = isMobile ? CONTROL_WIDTH_MOBILE : CONTROL_WIDTH;
   const room = onMinimize ? controlWidth * (onShowGoal ? 2 : 1) : 0;
   const parts: string[] = [];
@@ -76,12 +113,18 @@ export function WorkRow({ summary, still = false, isMobile, onToggleActivity, on
   const pillText = summary.running.length > 0
     ? `${tn("work.working", summary.running.length)}${taskText ? ` · ${taskText}` : ""}`
     : summary.total > 0 ? `${t("work.taskNow", { position: summary.position, total: summary.total })} ${shown?.content ?? ""}` : "";
+  // During a run the pill shares the run status line's clock; with no run status line it falls back to the earliest
+  // running subagent; a saved copy shows no time at all.
+  const clock: PillClock | null = still ? null
+    : runStartedAt === undefined ? subagentClock(summary.running)
+    : runStartedAt === null ? null : { since: runStartedAt, floorMs: 1_000 };
   const buttonProps = {
     type: "button" as const,
     className: "ui-focus-ring work-row-button",
-    onClick: toggle,
-    "aria-expanded": sheet ? sheetOpen : activityOpen,
-    ...(sheet ? { "aria-haspopup": "dialog" as const } : { "aria-controls": "workspace-file-panel" }),
+    onClick: onTogglePanel,
+    onKeyDown: onRowKeyDown,
+    "aria-expanded": panelOpen,
+    "aria-controls": WORK_POPOVER_ID,
   };
   // The divider belongs to the full-width card: beside the pill it would stand alone.
   const pill = !liveStatus && summary.working;
@@ -90,7 +133,7 @@ export function WorkRow({ summary, still = false, isMobile, onToggleActivity, on
     // Fixed height in every state (pill, summary, live status), so the chat never moves at a run's start or end.
     <div data-work-row className="work-row" style={{ height: CARD_HEADER_HEIGHT + 2, "--card-header-room": `${room}px` } as CSSProperties}>
       {liveStatus ? (
-        <button {...buttonProps} className={`${buttonProps.className} work-quiet`} title={liveStatus}>
+        <button {...buttonProps} ref={rowRef} className={`${buttonProps.className} work-quiet`} title={liveStatus}>
           <span role="status" aria-live="polite" className="work-status">
             <span aria-hidden className="live-status-dot live-pulse inline-block h-2 w-2 shrink-0 rounded-full bg-accent" />
             <span className="work-ellipsis">{liveStatus}</span>
@@ -98,7 +141,7 @@ export function WorkRow({ summary, still = false, isMobile, onToggleActivity, on
           <ChevronRight size={13} strokeWidth={1.8} className="work-chevron" aria-hidden />
         </button>
       ) : summary.working ? (
-        <button {...buttonProps} className={`${buttonProps.className} work-pill${still ? " is-still" : ""}`} title={pillText}>
+        <button {...buttonProps} ref={rowRef} className={`${buttonProps.className} work-pill${still ? " is-still" : ""}`} title={pillText}>
           <span aria-hidden className={`work-spinner${still ? " is-still" : ""}`} />
           {summary.running.length > 0 ? (
             <>
@@ -111,9 +154,10 @@ export function WorkRow({ summary, still = false, isMobile, onToggleActivity, on
               <span className="work-ellipsis"> {shown?.content}</span>
             </>
           )}
+          {clock ? <PillElapsed since={clock.since} floorMs={clock.floorMs} /> : null}
         </button>
       ) : (
-        <button {...buttonProps} className={`${buttonProps.className} work-quiet${allDone ? "" : " is-unfinished"}`} title={summaryText}>
+        <button {...buttonProps} ref={rowRef} className={`${buttonProps.className} work-quiet${allDone ? "" : " is-unfinished"}`} title={summaryText}>
           {allDone ? <Check size={14} strokeWidth={1.9} className="work-icon" aria-hidden /> : <ListChecks size={14} strokeWidth={1.8} className="work-icon" aria-hidden />}
           <span className="work-ellipsis">{summaryText}</span>
           <ChevronRight size={13} strokeWidth={1.8} className="work-chevron" aria-hidden />
@@ -153,9 +197,9 @@ export interface WorkPanelBodyProps {
   canCommand: boolean;
   /** The saved copy is on screen: what it says runs may have ended, so the spinners stand still. */
   still?: boolean;
-  /** The sheet's: while a card's Stop? is armed or its message box is open, the card takes the Escape key before the sheet closes. */
+  /** The popover's and the Activity tab's: while a card's Stop? is armed or its message box is open, the card takes Escape first. */
   escapeRef?: RefObject<(() => boolean) | null>;
-  /** The sheet's: its close button sits in the header line, which stays in view while the rest scrolls. */
+  /** The popover's: its close button sits in the header line, which stays in view while the rest scrolls. */
   onClose?: () => void;
 }
 
@@ -254,20 +298,34 @@ function RunningCard({ subagent, events, now, isMobile, sessionId, canCommand, s
   const [sent, setSent] = useState(false);
   const [messageError, setMessageError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const messageToggleRef = useRef<HTMLButtonElement>(null);
+  // Escape closed the box; the box is going away, so keep focus on its toggle inside the card (and the popover).
+  const restoreMessageFocusRef = useRef(false);
   const armTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const sentTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => { clearTimeout(armTimer.current); clearTimeout(sentTimer.current); }, []);
-  useEffect(() => { if (messageOpen) inputRef.current?.focus(); }, [messageOpen]);
+  useEffect(() => {
+    if (!messageOpen) return;
+    const input = inputRef.current;
+    input?.focus();
+    // The popover scrolls; the box and its Send stay in view when the field comes up (or the keyboard shrinks the panel).
+    if (input && typeof input.scrollIntoView === "function") input.scrollIntoView({ block: "nearest" });
+  }, [messageOpen]);
+  useEffect(() => {
+    if (messageOpen || !restoreMessageFocusRef.current) return;
+    restoreMessageFocusRef.current = false;
+    messageToggleRef.current?.focus();
+  }, [messageOpen]);
 
-  // Escape while Stop? is armed or the message box is open only undoes that. The sheet's dialog handler (document capture)
-  // asks `takeEscape` before it closes the sheet; on the wide desktop the card's own onKeyDown does, and stops the key there,
-  // where the abort shortcut would otherwise end the main run.
+  // Escape while Stop? is armed or the message box is open only undoes that. The popover and the Activity tab's dialog ask
+  // `takeEscape` first; the card's own onKeyDown handles the key when focus sits inside it, stopping it there so the abort
+  // shortcut does not end the main run.
   const stateRef = useRef({ armed, messageOpen });
   stateRef.current = { armed, messageOpen };
   const takeEscape = useCallback(() => {
     const state = stateRef.current;
     if (state.armed) { clearTimeout(armTimer.current); setArmed(false); return true; }
-    if (state.messageOpen) { setMessageOpen(false); return true; }
+    if (state.messageOpen) { restoreMessageFocusRef.current = true; setMessageOpen(false); return true; }
     return false;
   }, []);
   useEffect(() => {
@@ -340,7 +398,7 @@ function RunningCard({ subagent, events, now, isMobile, sessionId, canCommand, s
   const lines = (calls.length > 0 ? calls : (events ?? []).map((event) => event.label))
     .slice(-(isMobile ? 2 : 3))
     .map((line) => line.replace(/\s+/g, " ").trim());
-  const actionSize = isMobile ? 36 : 26;
+  const actionSize = isMobile ? 40 : 26;
   const actionStyle = { width: actionSize, height: actionSize } as const;
   const onCardKey = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== "Escape" || !takeEscape()) return;
@@ -360,7 +418,7 @@ function RunningCard({ subagent, events, now, isMobile, sessionId, canCommand, s
           </button>
           {commandable ? (
             <>
-              <button type="button" className={`ui-focus-ring work-card-action${messageOpen ? " is-on" : ""}`} style={actionStyle} onClick={() => { setMessageOpen((value) => !value); setMessageError(null); }} title={messageLabel} aria-label={messageLabel} aria-expanded={messageOpen}>
+              <button ref={messageToggleRef} type="button" className={`ui-focus-ring work-card-action${messageOpen ? " is-on" : ""}`} style={actionStyle} onClick={() => { setMessageOpen((value) => !value); setMessageError(null); }} title={messageLabel} aria-label={messageLabel} aria-expanded={messageOpen}>
                 <MessageSquare size={13} strokeWidth={1.8} aria-hidden />
               </button>
               <button type="button" className={`ui-focus-ring work-card-action work-card-stop${armed ? " is-armed" : ""}`} style={armed ? { height: actionSize } : actionStyle} onClick={() => { void stop(); }} disabled={stopping} title={armed ? t("work.stopConfirm") : t("work.stop", { name: subagent.id })} aria-label={armed ? t("work.stopConfirm") : t("work.stop", { name: subagent.id })}>
@@ -426,7 +484,7 @@ function FinishedRows({ finished, isMobile, onSelectSubagent }: { finished: Suba
   );
 }
 
-/** What the sheet and the Activity tab show, the same in both: a header line with the plan's position and how many work, the
+/** What the popover and the Activity tab show, the same in both: a header line with the plan's position and how many work, the
  * segment bar, a card per running subagent, the tasks (settled ones folded into "N done") and the finished subagents folded away. */
 export function WorkPanelBody({ phases, summary, events, onSelectSubagent, sessionId, canCommand, still = false, escapeRef, onClose }: WorkPanelBodyProps) {
   const { t, tn } = useI18n();
@@ -450,11 +508,11 @@ export function WorkPanelBody({ phases, summary, events, onSelectSubagent, sessi
         : <><ListChecks size={14} strokeWidth={1.8} className="work-icon" aria-hidden />{tasksDone}</>;
   return (
     <div className="work-body">
-      <div className={`work-head${onClose ? " is-sheet" : ""}`}>
+      <div className={`work-head${onClose ? " is-popover" : ""}`}>
         <span className="work-head-left">{head}</span>
         {summary.running.length > 0 ? <span className="work-count">{tn("work.working", summary.running.length)}</span> : null}
         {onClose ? (
-          <button type="button" className="ui-focus-ring work-sheet-close" aria-label={t("work.close")} title={t("work.close")} onClick={onClose}>
+          <button type="button" className="ui-focus-ring work-popover-close" aria-label={t("work.close")} title={t("work.close")} onClick={onClose}>
             <X size={16} strokeWidth={1.9} aria-hidden />
           </button>
         ) : null}
@@ -482,28 +540,91 @@ export function WorkPanelBody({ phases, summary, events, onSelectSubagent, sessi
   );
 }
 
-export interface WorkSheetProps extends WorkPanelBodyProps {
-  onClose: () => void;
-  /** Reports the sheet's close function on open, null on close and unmount (the browser's Back closes it). */
-  onSheetChange?: (close: (() => void) | null) => void;
+/** Keeps the popover just above the row and as high as the room between the chat header and the row allows (and 60% of the
+ * visible height, 560 px on a desktop). The visual viewport carries the soft keyboard's visible height. */
+function usePopoverLayout(panelRef: RefObject<HTMLDivElement | null>, isMobile: boolean) {
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    const anchor = panel?.closest<HTMLElement>(".work-popover-anchor");
+    const row = anchor?.parentElement?.querySelector<HTMLElement>("[data-work-row]");
+    if (!panel || !anchor || !row) return;
+    let frame: number | null = null;
+    const update = () => {
+      frame = null;
+      // --ui-scale zooms <html>: rects are painted pixels, style lengths are CSS pixels.
+      const scale = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ui-scale")) || 1;
+      const rowRect = row.getBoundingClientRect();
+      const hostRect = anchor.parentElement?.getBoundingClientRect();
+      const boundary = getMenuBoundary(panel);
+      const viewport = window.visualViewport;
+      const visible = typeof viewport?.height === "number" && viewport.height > 0 ? viewport.height : window.innerHeight;
+      if (rowRect.height > 0 && hostRect) {
+        anchor.style.bottom = `${Math.max(0, Math.round((hostRect.bottom - rowRect.top) / scale + POPOVER_GAP))}px`;
+      }
+      const free = (rowRect.top - boundary.top) / scale - POPOVER_GAP - POPOVER_EDGE;
+      const caps = [
+        visible > 0 ? (visible * 0.6) / scale : NaN,
+        free > 0 ? free : NaN,
+        isMobile ? NaN : POPOVER_DESKTOP_MAX,
+      ].filter((cap) => Number.isFinite(cap) && cap > 0);
+      if (caps.length > 0 && rowRect.height > 0) {
+        panel.style.maxHeight = `${Math.max(0, Math.round(Math.min(...caps)))}px`;
+      }
+      // The keyboard shrinking the panel must not hide a focused message box (or its Send).
+      const focused = panel.querySelector<HTMLElement>("input:focus, textarea:focus");
+      if (focused && typeof focused.scrollIntoView === "function") focused.scrollIntoView({ block: "nearest" });
+    };
+    const schedule = () => {
+      if (frame === null) frame = requestAnimationFrame(update);
+    };
+    update();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
+    observer?.observe(row);
+    if (anchor.parentElement) observer?.observe(anchor.parentElement);
+    window.addEventListener("resize", schedule);
+    window.visualViewport?.addEventListener("resize", schedule);
+    window.visualViewport?.addEventListener("scroll", schedule);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", schedule);
+      window.visualViewport?.removeEventListener("resize", schedule);
+      window.visualViewport?.removeEventListener("scroll", schedule);
+      if (frame !== null) cancelAnimationFrame(frame);
+    };
+  }, [panelRef, isMobile]);
 }
 
-/** The phone's bottom sheet over the chat: the work body, at most 60dvh and as high as its content. A dialog: Escape, the close
- * button or a tap on the veil close it. */
-export function WorkSheet({ onClose, onSheetChange, ...body }: WorkSheetProps) {
+export interface WorkPopoverProps extends WorkPanelBodyProps {
+  onClose: () => void;
+  /** Reports the popover's close function on open, null on close and unmount (the browser's Back closes it on phones). */
+  onPanelChange?: (close: (() => void) | null) => void;
+}
+
+/** The in-chat work panel over the end of the transcript, directly above the row: non-modal, no veil or focus trap, so the
+ * chat and the composer stay usable. The close button, a second click on the row or Escape (when focus is inside the
+ * panel or on the row) closes it; a card's message box or armed Stop takes the first Escape. */
+export function WorkPopover({ onClose, onPanelChange, escapeRef, ...body }: WorkPopoverProps) {
   const { t } = useI18n();
-  const escapeRef = useRef<(() => boolean) | null>(null);
-  const panelRef = useModalDialog<HTMLDivElement>({ onClose: () => { if (escapeRef.current?.()) return; onClose(); } });
+  const isMobile = useIsMobile();
+  const panelRef = useRef<HTMLDivElement>(null);
+  const localEscapeRef = useRef<(() => boolean) | null>(null);
+  const cardEscapeRef = escapeRef ?? localEscapeRef;
+  usePopoverLayout(panelRef, isMobile);
   useEffect(() => {
-    onSheetChange?.(onClose);
-    return () => onSheetChange?.(null);
-  }, [onClose, onSheetChange]);
-  return createPortal(
-    <div className="work-sheet-veil" onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <div ref={panelRef} role="dialog" aria-modal="true" aria-label={t("work.title")} tabIndex={-1} className="work-sheet">
-        <WorkPanelBody {...body} escapeRef={escapeRef} onClose={onClose} />
-      </div>
-    </div>,
-    document.body,
+    onPanelChange?.(onClose);
+    return () => onPanelChange?.(null);
+  }, [onClose, onPanelChange]);
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    // Never let this Escape reach the window-level shortcut (Esc = stop agent).
+    event.preventDefault();
+    event.stopPropagation();
+    if (cardEscapeRef.current?.()) return;
+    onClose();
+  };
+  return (
+    <div ref={panelRef} id={WORK_POPOVER_ID} role="region" aria-label={t("work.title")} className="work-popover" onKeyDown={onKeyDown}>
+      <WorkPanelBody {...body} escapeRef={cardEscapeRef} onClose={onClose} />
+    </div>
   );
 }

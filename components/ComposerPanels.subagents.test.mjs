@@ -18,7 +18,7 @@ mock.module("@/lib/agent-client", () => ({
 }));
 const { act, cleanup, fireEvent, render, screen, waitFor, within } = await import("@testing-library/react/pure.js");
 
-const { WorkPanelBody, WorkSheet } = await import("./WorkPanel.tsx");
+const { WorkPanelBody, WorkPopover } = await import("./WorkPanel.tsx");
 const { workSummary } = await import("../lib/work-summary.ts");
 const { translate } = await import("../lib/i18n/index.tsx");
 
@@ -271,24 +271,67 @@ test("all done, the header says so with a check; over 24 tasks the bar is one co
   assert.equal(view.container.querySelector(".work-seg-fill").style.width, "75%");
 });
 
-// ---- the sheet --------------------------------------------------------------------------
+// ---- the in-chat popover ----------------------------------------------------------------
 
-test("the sheet is a dialog over the page: the close button, a tap on the veil and Escape close it, and onSheetChange reports its close function", async () => {
+test("the popover is non-modal: the close button and Escape close it, and onPanelChange reports its close function", () => {
   const closed = [];
   const reported = [];
-  const view = render(React.createElement(WorkSheet, { ...bodyProps([], [running()], true), onClose: () => closed.push(1), onSheetChange: (close) => reported.push(close) }));
-  const dialog = within(document.body).getByRole("dialog", { name: "Tasks and subagents" });
-  assert.equal(dialog.getAttribute("aria-modal"), "true");
-  assert.ok(dialog.querySelector(".work-card"), "the body is inside");
+  const view = render(React.createElement(WorkPopover, { ...bodyProps([], [running()], true), onClose: () => closed.push(1), onPanelChange: (close) => reported.push(close) }));
+  const panel = screen.getByRole("region", { name: "Tasks and subagents" });
+  assert.equal(panel.id, "work-popover");
+  assert.equal(panel.getAttribute("aria-modal"), null);
+  assert.ok(panel.querySelector(".work-card"), "the body is inside");
+  assert.ok(panel.querySelector(".work-head.is-popover"));
+  assert.ok(panel.querySelector(".work-popover-close"));
+  assert.equal(panel.parentElement, view.container, "mounted in place, not as a body portal or modal");
+  assert.equal(document.querySelector('[role="dialog"]'), null, "no dialog or veil over the page");
+  assert.notEqual(document.activeElement, panel, "non-modal: opening leaves focus where it was");
   assert.equal(reported.length, 1);
   assert.equal(typeof reported[0], "function");
-  assert.equal(document.activeElement, dialog, "the sheet takes the focus");
 
-  fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
-  fireEvent.click(document.body.querySelector(".work-sheet-veil"));
-  fireEvent.keyDown(document, { key: "Escape" });
-  assert.deepEqual(closed, [1, 1, 1]);
+  fireEvent.click(within(panel).getByRole("button", { name: "Close" }));
+  fireEvent.keyDown(panel, { key: "Escape" });
+  assert.deepEqual(closed, [1, 1]);
 
   view.unmount();
   assert.deepEqual(reported, [reported[0], null], "null once it is gone");
+});
+
+test("opening a message box scrolls its field into view inside the popover", () => {
+  const scrolled = [];
+  const original = window.HTMLElement.prototype.scrollIntoView;
+  window.HTMLElement.prototype.scrollIntoView = function (...args) { scrolled.push({ element: this, args }); };
+  const view = render(React.createElement(WorkPopover, { ...bodyProps([], [running()], true), onClose() {} }));
+  try {
+    const card = view.container.querySelector(".work-card");
+    fireEvent.click(within(card).getByRole("button", { name: "Message scout-1" }));
+    const box = within(card).getByRole("textbox", { name: "Message scout-1" });
+    assert.ok(scrolled.some(({ element, args }) => element === box && args[0]?.block === "nearest"), "the message field is scrolled into view");
+    assert.ok(within(card).getByRole("button", { name: "Send" }), "Send stays reachable with the field");
+  } finally {
+    window.HTMLElement.prototype.scrollIntoView = original;
+  }
+});
+
+test("Escape closes a card's message box first and then the popover, and neither reaches a window listener", () => {
+  const closed = [];
+  const reached = [];
+  const listener = (event) => reached.push(event.key);
+  window.addEventListener("keydown", listener);
+  const view = render(React.createElement(WorkPopover, { ...bodyProps([], [running()], true), onClose: () => closed.push(1) }));
+  try {
+    const card = view.container.querySelector(".work-card");
+    fireEvent.click(within(card).getByRole("button", { name: "Message scout-1" }));
+    const box = within(card).getByRole("textbox", { name: "Message scout-1" });
+    fireEvent.keyDown(box, { key: "Escape" });
+    assert.equal(view.container.querySelector(".work-message"), null, "the message box took the first Escape");
+    assert.deepEqual(closed, [], "the popover stays open");
+    assert.equal(document.activeElement, within(card).getByRole("button", { name: "Message scout-1" }), "focus stays inside the card");
+    fireEvent.keyDown(document.activeElement, { key: "Escape" });
+    assert.deepEqual(closed, [1], "the second Escape closes the popover");
+    assert.deepEqual(reached, [], "the window listener (Esc = stop agent) never saw either Escape");
+  } finally {
+    view.unmount();
+    window.removeEventListener("keydown", listener);
+  }
 });

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { Check, Copy, Loader2 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import type { SubagentInfo } from "@/hooks/useAgentSession";
@@ -40,15 +40,17 @@ export function transcriptMinHeight(isMobile: boolean, requestAttached: boolean,
 }
 
 /** Session panels attached to the composer, pinned above the chat input: the active side question (`/btw`) and below it the
- * one work row (`WorkRow`: the tasks and subagents, opening the phone's sheet or the desktop's Activity tab). The row is 34 px
- * in every state and never comes or goes at a run's start or end: only without a task and a subagent, and on a phone while the
- * keyboard is up (`useWorkRowVisible`), which is when ChatWindow shows the lone chevron and keeps its own status bar. */
-export function ComposerPanels({ todoPhases, subagents, btw = null, runActive = false, still = false, liveStatus = null, onMinimize, onShowGoal, onToggleActivity, onOpenSheet, sheetOpen = false, activityOpen = false }: {
+ * one work row (`WorkRow`: the tasks and subagents, opening the in-chat work popover). The row is 34 px in every state and
+ * never comes or goes at a run's start or end: only without a task and a subagent, and on a phone while the keyboard is up
+ * (`useWorkRowVisible`), which is when ChatWindow shows the lone chevron and keeps its own status bar. */
+export function ComposerPanels({ todoPhases, subagents, btw = null, runActive = false, runStartedAt, still = false, liveStatus = null, onMinimize, onShowGoal, panelOpen = false, onTogglePanel, onRowKeyDown, rowRef }: {
   todoPhases: TodoPhase[];
   subagents: SubagentInfo[];
   btw?: BtwPanelProps | null;
   /** A run of this session is on: with a task in progress and no subagent, the row shows the run on that task. */
   runActive?: boolean;
+  /** The run status line's clock start; null while a run has no known start, absent without a run status line. */
+  runStartedAt?: number | null;
   /** The saved copy is on screen: what it says runs may have ended, so nothing in the row moves. */
   still?: boolean;
   /** A live status that is not a run (compacting, a shell command): it sits in the row instead of its text (#245). When the
@@ -58,16 +60,16 @@ export function ComposerPanels({ todoPhases, subagents, btw = null, runActive = 
   onMinimize?: () => void;
   /** Set while the goal bar is collapsed: its icon sits left of the minimize button. */
   onShowGoal?: () => void;
-  /** Desktop: show the Activity tab, or close the panel when it is already on it. Absent on a phone (the sheet opens instead). */
-  onToggleActivity?: () => void;
-  /** A phone: opens the bottom sheet. */
-  onOpenSheet?: () => void;
-  /** The phone sheet is open. */
-  sheetOpen?: boolean;
-  /** The Activity tab is on screen. */
-  activityOpen?: boolean;
+  /** The in-chat work popover is open. */
+  panelOpen?: boolean;
+  /** Opens or closes the in-chat work popover. */
+  onTogglePanel?: () => void;
+  /** Escape on the row while the popover is open (the row button's key handler). */
+  onRowKeyDown?: (event: KeyboardEvent<HTMLButtonElement>) => void;
+  /** The row button, for returning focus when the popover closes. */
+  rowRef?: RefObject<HTMLButtonElement | null>;
 }) {
-  const row = useWorkRowVisible(todoPhases, subagents, sheetOpen);
+  const row = useWorkRowVisible(todoPhases, subagents, panelOpen);
   const summary = useMemo(() => workSummary(todoPhases, subagents, runActive), [todoPhases, subagents, runActive]);
   if (!row.visible && !btw) return null;
   return (
@@ -83,10 +85,11 @@ export function ComposerPanels({ todoPhases, subagents, btw = null, runActive = 
           liveStatus={liveStatus}
           onMinimize={onMinimize}
           onShowGoal={onShowGoal}
-          onToggleActivity={onToggleActivity}
-          onOpenSheet={onOpenSheet}
-          sheetOpen={sheetOpen}
-          activityOpen={activityOpen}
+          panelOpen={panelOpen}
+          onTogglePanel={onTogglePanel}
+          onRowKeyDown={onRowKeyDown}
+          rowRef={rowRef}
+          runStartedAt={runStartedAt}
         />
       )}
     </div>

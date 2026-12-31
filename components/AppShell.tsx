@@ -1204,18 +1204,9 @@ export function AppShell({ appName }: { appName: string }) {
   const activityPanelOpen = !isMobile && rightPanelOpen && rightView === "activity" && !settingsTab;
   // Closes an open message box or an armed Stop in the Activity tab; says whether there was one.
   const activityEscapeRef = useRef<(() => boolean) | null>(null);
-  const handleToggleActivity = useCallback(() => {
-    if (rightPanelOpen && rightView === "activity") {
-      // Not closeRightPanel: clicking the row must keep focus in the chat on a wide desktop.
-      setRightPanelOpen(false);
-      return;
-    }
-    setRightView("activity");
-    setRightPanelOpen(true);
-  }, [rightPanelOpen, rightView]);
-  // The phone sheet reports its close function so the browser's Back closes it first.
-  const [sheetClose, setSheetClose] = useState<(() => void) | null>(null);
-  const handleSheetChange = useCallback((close: (() => void) | null) => setSheetClose(() => close), []);
+  // The chat's work popover reports its close function so the browser's Back closes it first on phones.
+  const [workPanelClose, setWorkPanelClose] = useState<(() => void) | null>(null);
+  const handleWorkPanelChange = useCallback((close: (() => void) | null) => setWorkPanelClose(() => close), []);
   const connectionDiagnosticsOn = useConnectionDiagnosticsEnabled();
   // The Connection tab exists only while its setting is on; a selected one falls back to Explorer.
   useEffect(() => {
@@ -2190,8 +2181,8 @@ export function AppShell({ appName }: { appName: string }) {
     ready: mobileSidebarReady,
     sidebarOpen,
     setSidebarOpen,
-    panelOpen: rightPanelIsModal || sheetClose !== null,
-    closePanel: sheetClose ?? closeRightPanel,
+    panelOpen: rightPanelIsModal || workPanelClose !== null,
+    closePanel: workPanelClose ?? closeRightPanel,
     settingsOpen,
     closeSettings,
     url: searchParams.toString(),
@@ -2958,10 +2949,8 @@ export function AppShell({ appName }: { appName: string }) {
               onSelectSubagent={selectChild}
               onSubagentsChange={onSubagentsChange}
               activityHost={activityPanelOpen ? activityHost : null}
-              activityOpen={activityPanelOpen}
               activityEscapeRef={activityEscapeRef}
-              onToggleActivity={isMobile ? undefined : handleToggleActivity}
-              onSheetChange={handleSheetChange}
+              onWorkPanelChange={handleWorkPanelChange}
               newSessionCwd={effectiveNewSessionCwd}
               newSessionHostId={newSessionHost}
               newSessionCreationId={effectivePoolProject ? newSessionCreationId : undefined}
