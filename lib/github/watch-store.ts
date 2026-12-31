@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync } from "fs";
+import { existsSync } from "fs";
 import { join } from "path";
 import { Database } from "bun:sqlite";
 import { getAgentDir } from "../omp/paths";
 import type { MessageOrigin } from "../message-origin";
-import { isRecord } from "../type-guards";
+import { openSharedSqlite } from "../shared-sqlite";
 import type { ItemKind } from "./api";
 import type { WatchCursor } from "./events";
 
@@ -113,22 +113,8 @@ export function closeWatchStore(): void {
 }
 
 function open(dir: string, path: string): Database {
-  mkdirSync(dir, { recursive: true });
-  const database = new Database(path);
+  const database = openSharedSqlite(dir, path);
   try {
-    database.exec("PRAGMA busy_timeout = 5000");
-    // Switching a new database to WAL takes an exclusive lock that ignores busy_timeout; another omp-web may hold it.
-    for (let attempt = 0; ; attempt++) {
-      try {
-        database.exec("PRAGMA journal_mode = WAL");
-        break;
-      } catch (error) {
-        if (!isRecord(error) || error.errno !== 5 || attempt >= 250) throw error;
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-      }
-    }
-    // NORMAL is the documented safe pairing with WAL: no corruption, only the last commits can be lost on power failure.
-    database.exec("PRAGMA synchronous = NORMAL");
     transaction(database, () => {
       database.exec(SCHEMA);
       const columns = database.prepare<{ name: string }, []>("PRAGMA table_info(watches)").all();

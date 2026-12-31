@@ -28,12 +28,24 @@ export interface GithubMessageOrigin extends MessageOrigin {
   };
 }
 
+/** A wake-up the session's agent set for itself (lib/wakeups/), sent by omp-web as a new turn. `dueAt` is the planned time, kept when the user triggered it early. */
+export interface WakeupMessageOrigin extends MessageOrigin {
+  kind: "wakeup";
+  wakeup: {
+    id: string;
+    dueAt: string;
+    setAt: string;
+    early?: true;
+  };
+}
+
 export interface MessageOrigin {
   v: 1;
   kind: string;
   sentAt: string;
   session?: SessionMessageOrigin["session"];
   github?: GithubMessageOrigin["github"];
+  wakeup?: WakeupMessageOrigin["wakeup"];
 }
 
 const encoder = new TextEncoder();
@@ -55,6 +67,10 @@ function nonempty(value: unknown): value is string {
 
 function optionalString(value: unknown): value is string | undefined {
   return value === undefined || typeof value === "string";
+}
+
+function isoString(value: unknown): value is string {
+  return typeof value === "string" && Number.isFinite(Date.parse(value));
 }
 
 function validHttpUrl(value: unknown): value is string {
@@ -125,6 +141,20 @@ function githubOrigin(value: Record<string, unknown>): GithubMessageOrigin | nul
   };
 }
 
+/** Without its payload the wake-up still stands on its kind: a daemon from before it strips what it does not know. A malformed payload is dropped like the others. */
+function wakeupOrigin(value: Record<string, unknown>): MessageOrigin | null {
+  const wakeup = value.wakeup;
+  if (wakeup === undefined) return { v: 1, kind: "wakeup", sentAt: value.sentAt as string };
+  if (!record(wakeup) || !nonempty(wakeup.id) || !isoString(wakeup.dueAt) || !isoString(wakeup.setAt)
+    || (wakeup.early !== undefined && wakeup.early !== true)) return null;
+  return {
+    v: 1,
+    kind: "wakeup",
+    sentAt: value.sentAt as string,
+    wakeup: { id: wakeup.id, dueAt: wakeup.dueAt, setAt: wakeup.setAt, ...(wakeup.early === true ? { early: true } : {}) },
+  };
+}
+
 export function parseMessageOrigin(value: unknown): MessageOrigin | null {
   if (!record(value)) return null;
   try {
@@ -135,6 +165,7 @@ export function parseMessageOrigin(value: unknown): MessageOrigin | null {
   if (!common(value)) return null;
   if (value.kind === "session") return sessionOrigin(value);
   if (value.kind === "github") return githubOrigin(value);
+  if (value.kind === "wakeup") return wakeupOrigin(value);
   return { v: 1, kind: value.kind, sentAt: value.sentAt };
 }
 
@@ -147,9 +178,15 @@ export function formatSessionOriginHeader(origin: MessageOrigin): string {
 }
 
 const SESSION_HEADER_RE = /^\[Message from (?:omp-web session "(?:[^"\\]|\\.)*"|an unnamed omp-web session) \(session id [^,\r\n]+, host [^,\r\n]+, delivery (?:new turn|steer|follow-up)\)\.\nIt was sent by another agent session, not by the user\. Reply with send_to_session to that session id\.\]/;
+const LOCAL_ISO = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})/.source;
+/** The first paragraph of a wake-up's note (lib/wakeups/runner.ts `formatWakeupMessage`), with each optional sentence it may carry. */
+const WAKEUP_HEADER_RE = new RegExp(
+  `^\\[Wake-up you set for yourself on \\d{4}-\\d{2}-\\d{2} at \\d{2}:\\d{2}, due ${LOCAL_ISO}\\. Sent by omp-web, not typed by the user\\.`
+  + `(?: omp-web could not send it on time; it is now ${LOCAL_ISO}\\.)?(?: The user triggered it early, at ${LOCAL_ISO}\\.)?\\]`,
+);
 
 export function splitOriginHeader(text: string): { header: string; body: string } | null {
-  const match = SESSION_HEADER_RE.exec(text);
+  const match = SESSION_HEADER_RE.exec(text) ?? WAKEUP_HEADER_RE.exec(text);
   if (!match || text.slice(match[0].length, match[0].length + 2) !== "\n\n") return null;
   return { header: match[0], body: text.slice(match[0].length + 2) };
 }

@@ -5,6 +5,7 @@ import { clearExitedRpcSession, getRpcSession } from "@/lib/rpc-manager";
 import { forgetSessionCategories } from "@/lib/session-category-registry";
 import { forgetSessionPins } from "@/lib/session-pin-registry";
 import { forgetSessionWorkerMarks } from "@/lib/session-worker-registry";
+import { removeSessionWakeups } from "@/lib/wakeups/store";
 
 /** POST /api/sessions/[id]/archive — stop the live child, then archive the
  * native OMP JSONL and its sibling artifacts using OMP's gc layout. */
@@ -43,6 +44,13 @@ export async function POST(
     forgetSessionPins([id]);
     forgetSessionWorkerMarks([id]);
     forgetSessionCategories([id]);
+    // Nothing wakes an archived session.
+    try {
+      removeSessionWakeups(id);
+    } catch (error) {
+      // The archive succeeded; a wake-up left behind ends at the outbox's 404 for this session.
+      console.warn(`[omp-web] wake-ups of ${id} were not removed: ${error instanceof Error ? error.message : String(error)}`);
+    }
     return Response.json({ ok: true, archived: true, archivedPath: result.value.archivedPath });
   } catch (error) {
     if (error instanceof HostOpError) return apiErrorResponse(error);

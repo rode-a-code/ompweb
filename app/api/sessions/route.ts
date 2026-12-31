@@ -7,6 +7,9 @@ import { getRunningRpcSessions } from "@/lib/rpc-manager";
 import { loadSessionCategories } from "@/lib/session-category-registry";
 import { loadSessionPins } from "@/lib/session-pin-registry";
 import { loadSessionWorkerMarks } from "@/lib/session-worker-registry";
+import type { SessionInfo, SessionWakeup } from "@/lib/types";
+import { pendingWakeupsBySession } from "@/lib/wakeups/store";
+import { readAgentToolsEnabledFromDisk } from "@/lib/web-settings";
 
 // The session list mixes on-disk sessions with the live runningSessionIds set,
 // which changes on every agent turn, so it must never be cached by proxies or
@@ -17,6 +20,30 @@ const SESSION_LIST_HEADERS = {
   "Cache-Control": "no-store",
   Vary: "Cookie",
 } as const;
+
+let wakeupsWarned = false;
+
+/** The listed sessions' pending wake-ups, and whether Agent tools is off (then nothing is sent). An unreadable store
+ * leaves both out and is logged once: the session list must not fail for it. */
+function sessionWakeups(sessionIds: string[]): { bySession: Map<string, SessionWakeup[]>; paused: boolean } {
+  try {
+    const bySession = pendingWakeupsBySession(sessionIds);
+    wakeupsWarned = false;
+    return { bySession, paused: bySession.size > 0 && !readAgentToolsEnabledFromDisk() };
+  } catch (error) {
+    if (!wakeupsWarned) {
+      wakeupsWarned = true;
+      console.warn(`[omp-web] wake-ups could not be read: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return { bySession: new Map(), paused: false };
+  }
+}
+
+/** The list's rows are cached objects other readers share: a row with wake-ups is a copy. */
+function withWakeups(session: SessionInfo, bySession: Map<string, SessionWakeup[]>): SessionInfo {
+  const wakeups = bySession.get(session.id);
+  return wakeups ? { ...session, wakeups } : session;
+}
 
 export async function GET(req: Request) {
   const timing = createServerTiming();
@@ -30,7 +57,13 @@ export async function GET(req: Request) {
 
     if (filterId) {
       const matched = sessions.filter((s) => s.id === filterId);
-      const body = { sessions: matched, runningSessionIds, runningSessions };
+      const { bySession, paused } = sessionWakeups(matched.map((s) => s.id));
+      const body = {
+        sessions: matched.map((s) => withWakeups(s, bySession)),
+        runningSessionIds,
+        runningSessions,
+        ...(paused ? { wakeupsPaused: true as const } : {}),
+      };
       const bodyJson = timing.time("serialise", () => JSON.stringify(body));
       return withServerTiming(new Response(bodyJson, {
         headers: { "Content-Type": "application/json", ...SESSION_LIST_HEADERS },
@@ -47,8 +80,9 @@ export async function GET(req: Request) {
       loadSessionWorkerMarks(),
       loadSessionCategories(),
     ] as const);
+    const { bySession: wakeups, paused: wakeupsPaused } = sessionWakeups(sessions.map((s) => s.id));
     const body = {
-      sessions,
+      sessions: sessions.map((s) => withWakeups(s, wakeups)),
       runningSessionIds,
       runningSessions,
       pinnedSessionIds,
@@ -56,6 +90,7 @@ export async function GET(req: Request) {
       notWorkerSessionIds: workerMarks.notWorkers.filter((id) => listedIds.has(id)),
       categories: categories.categories,
       sessionCategories: Object.fromEntries(Object.entries(categories.sessions).filter(([id]) => listedIds.has(id))),
+      ...(wakeupsPaused ? { wakeupsPaused: true as const } : {}),
     };
     // Gzip and identity carry the same JSON but not the same bytes.
     const { bodyJson, etag } = timing.time("serialise", () => {

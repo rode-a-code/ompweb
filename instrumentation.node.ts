@@ -125,6 +125,14 @@ export async function register(): Promise<void> {
     console.warn(`[omp-web] message outbox not started: ${error instanceof Error ? error.message : String(error)}`);
   }
 
+  // The wake-ups sessions set for themselves go through that outbox (lib/wakeups/runner.ts).
+  try {
+    const { startWakeups } = await import("@/lib/wakeups/runner");
+    startWakeups();
+  } catch (error) {
+    console.warn(`[omp-web] wake-ups not started: ${error instanceof Error ? error.message : String(error)}`);
+  }
+
   // GitHub watches post their updates through that outbox, so they start after it (lib/github/watcher.ts).
   try {
     const { startGithubWatcher } = await import("@/lib/github/watcher");

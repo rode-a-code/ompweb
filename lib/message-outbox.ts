@@ -1,7 +1,7 @@
 // The web server's leg of the message outbox (docs/specs/2026-11-04-message-outbox-design.md, O2 to O4 and O6): a
 // message sent to an existing session is stored here before `outbox_add` answers, then sent to omp by one dispatcher
 // per session, oldest first and one at a time, and leaves once omp has it. The `session` channel shows the entries.
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from "fs";
+import { existsSync } from "fs";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { join } from "path";
 import { Database } from "bun:sqlite";
@@ -17,6 +17,7 @@ import { OUTBOX_CHANGE_SCHEMA, OUTBOX_SCHEMA } from "./message-outbox-schema";
 import { parseMessageOrigin, type MessageOrigin } from "./message-origin";
 import { getAgentDir } from "./omp/paths";
 import { getRpcSession, getRpcSessionKeys, nativeWriteStarted, onAskClosed, onSessionMove, tapSessionFrames, type AgentEvent, type AgentSessionWrapper } from "./rpc-manager";
+import { openSharedSqlite } from "./shared-sqlite";
 import { isRecord } from "./type-guards";
 import type { OutboxEntry, OutboxMode } from "./types";
 import { MAX_UPLOADS_PER_MESSAGE, UPLOAD_ID_RE } from "./upload-limits";
@@ -32,6 +33,8 @@ export const RETRY_MS = 5_000;
 /** Fixed snapshot budget below the browser link's 32 MiB backlog; per-entry error margin and frame envelope included. */
 export const MAX_OUTBOX_BYTES = 16 * 1024 * 1024;
 export const GITHUB_WATCH_OUTBOX_OWNER = "omp-web:github-watch";
+/** A session's own wake-up (lib/wakeups/): stored with the session's advisor flag, sent as a prompt. */
+export const WAKEUP_OUTBOX_OWNER = "omp-web:wakeup";
 const MAX_GLOBAL_OUTBOX_BYTES = 256 * 1024 * 1024;
 const MAX_GLOBAL_OUTBOX_ENTRIES = 1000;
 
@@ -112,24 +115,9 @@ function db(): Database {
   // A `bun --hot` reload keeps a connection the previous code migrated: reopen when the migration changed.
   const schema = `${OUTBOX_SCHEMA}${OUTBOX_CHANGE_SCHEMA}${COLUMNS}${RECEIPT_PIN_SCHEMA}`;
   if (cached?.path === path && cached.schema === schema) return cached.db;
-  mkdirSync(dir, { recursive: true });
   // Owner-only before SQLite opens it: it holds message texts. SQLite gives its -wal/-shm files the same mode.
-  closeSync(openSync(path, "a", 0o600));
-  chmodSync(path, 0o600);
-  const database = new Database(path);
+  const database = openSharedSqlite(dir, path, { ownerOnly: true });
   try {
-    database.exec("PRAGMA busy_timeout = 5000");
-    // A fresh WAL switch ignores busy_timeout while another instance holds its exclusive lock (notification-store).
-    for (let attempt = 0; ; attempt++) {
-      try {
-        database.exec("PRAGMA journal_mode = WAL");
-        break;
-      } catch (error) {
-        if (!isRecord(error) || error.errno !== 5 || attempt >= 250) throw error;
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-      }
-    }
-    database.exec("PRAGMA synchronous = NORMAL");
     database.transaction(() => {
       database.exec(OUTBOX_SCHEMA);
       database.exec(RECEIPT_PIN_SCHEMA);
@@ -561,8 +549,8 @@ export async function runOutboxCommand(sessionId: string, command: Record<string
         const confirmsReplacement = confirmedReplacementId(concurrent, sessionId, replaces);
         return { kind: "existing", entry: concurrent, ...(confirmsReplacement ? { replaces: confirmsReplacement } : {}) };
       }
-      // Host discovery may have awaited while another server disabled the watcher.
-      if (owner === GITHUB_WATCH_OUTBOX_OWNER && !readAgentToolsEnabledFromDisk()) return { kind: "paused" };
+      // Host discovery may have awaited while another server switched Agent tools off.
+      if ((owner === GITHUB_WATCH_OUTBOX_OWNER || owner === WAKEUP_OUTBOX_OWNER) && !readAgentToolsEnabledFromDisk()) return { kind: "paused" };
       const original = typeof replaces === "string" ? row(replaces) : null;
       const originalMatchesSession = original !== null && entryBelongsToSession(original, sessionId);
       if (original && originalMatchesSession && original.replacement_id) {
@@ -650,7 +638,7 @@ export async function runOutboxCommand(sessionId: string, command: Record<string
     return commandErrorResponse(error);
   }
   if (result.kind === "conflict") return Response.json({ error: "This message id belongs to another session", code: "outbox_id_conflict" }, { status: 409 });
-  if (result.kind === "paused") return Response.json({ error: "Agent tools are disabled; GitHub updates are paused.", code: "agent_tools_disabled" }, { status: 503 });
+  if (result.kind === "paused") return Response.json({ error: "Agent tools are disabled; scheduled messages are paused.", code: "agent_tools_disabled" }, { status: 503 });
   if (result.kind === "full") return Response.json({ error: "The message outbox is full. It will accept more messages after held entries drain or are deleted.", code: "outbox_full" }, { status: 429 });
   if (result.kind === "existing") {
     const entry = toEntry(result.entry);
@@ -939,11 +927,17 @@ async function deliver(entry: Row): Promise<Outcome> {
     // The host's sweep has removed the staged files by now (spec O3): never send the message without them.
     return fail(entry, "The attached files are gone: attach them again", false);
   }
+  // A wake-up can wait here while the user switches the advisor: a live child keeps its own flag, and the stored one (from when
+  // `wake_me` ran) only decides a cold start. Any other entry carries its chat's flag at Send, as before.
+  const advisor = (held: Row): boolean => {
+    const live = getRpcSession(sessionId);
+    return held.owner === WAKEUP_OUTBOX_OWNER && live?.isAlive() ? live.advisorSpawned : held.advisor === 1;
+  };
   // Start (or join) the session's omp first, as any command would, so the echo watch is on the wrapper that gets it.
   const priorWrapper = getRpcSession(sessionId);
   const generation = priorWrapper?.getMessageCommandGeneration() ?? 0;
   const competingPending = priorWrapper?.hasPendingMessageCommands() ?? false;
-  const started = await runAgentCommand(sessionId, { type: "get_state" }, entry.advisor === 1, entry.owner);
+  const started = await runAgentCommand(sessionId, { type: "get_state" }, advisor(entry), entry.owner);
   const wrapper = getRpcSession(sessionId);
   const current = row(entry.id);
   if (!current || (current.state !== "held" && current.state !== "waiting_host")) return "next";
@@ -1047,7 +1041,7 @@ async function deliver(entry: Row): Promise<Outcome> {
   publish(sessionId);
   try {
     // attachUploads mutates this same command before writing it: the watcher matches the final attachment block too.
-    const response = await runAgentCommand(sessionId, command, current.advisor === 1, current.owner, uploadReceipts, origin);
+    const response = await runAgentCommand(sessionId, command, advisor(current), current.owner, uploadReceipts, origin);
     if (!response.ok) {
       // Nothing was written: a gone child is retried, and any other refusal is classified as not sent.
       const written = nativeWriteStarted(command);

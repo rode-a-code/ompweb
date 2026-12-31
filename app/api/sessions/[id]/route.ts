@@ -8,6 +8,7 @@ import { parseJsonWithinLimit, RequestBodyTooLargeError } from "@/lib/bounded-fo
 import { clearExitedRpcSession, getLiveRpcSessionIds, getRpcSession, getRunningRpcSessions, WebRpcError } from "@/lib/rpc-manager";
 import { forgetSessionReplacementMappings, outboxScope, outboxSnapshot } from "@/lib/message-outbox";
 import { removeSessionWatches } from "@/lib/github/watch-store";
+import { removeSessionWakeups } from "@/lib/wakeups/store";
 import { RpcCommandError, RpcCommandTimeoutError } from "@/lib/omp/rpc-process";
 import { forgetSessionCategories, setSessionCategory, UnknownSessionCategoryError } from "@/lib/session-category-registry";
 import { forgetSessionPins, placeSessionPin, SessionPinLimitError, setSessionPinned } from "@/lib/session-pin-registry";
@@ -315,6 +316,12 @@ export async function DELETE(
     } catch (error) {
       // The delete succeeded; a watch left behind ends at the outbox's 404 for this session.
       console.warn(`[omp-web] GitHub watches of ${id} were not removed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    try {
+      removeSessionWakeups(id);
+    } catch (error) {
+      // The delete succeeded; a wake-up left behind ends at the outbox's 404 for this session.
+      console.warn(`[omp-web] wake-ups of ${id} were not removed: ${error instanceof Error ? error.message : String(error)}`);
     }
     forgetSessionPins([id]);
     forgetSessionWorkerMarks([id]);

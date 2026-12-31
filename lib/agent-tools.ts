@@ -6,6 +6,7 @@ import { isRecord } from "./type-guards";
 import { DEFAULT_AGENT_TOOL_CHAIN_DEPTH, MAX_AGENT_TOOL_CHAIN_DEPTH, UNLIMITED_AGENT_TOOL_CHAIN_DEPTH } from "./agent-tool-limits";
 import { startsUnasked, type AgentToolHost } from "./agent-tool-hosts";
 import { GITHUB_TOOL_DEFINITIONS, GITHUB_TOOL_NAMES, executeGithubTool, type GithubToolOps } from "./github/tools";
+import { WAKEUP_TOOL_DEFINITIONS, WAKEUP_TOOL_NAMES, executeWakeupTool } from "./wakeups/tools";
 
 /**
  * Server-side agent tools for issue #275: tools an agent running inside
@@ -24,7 +25,7 @@ import { GITHUB_TOOL_DEFINITIONS, GITHUB_TOOL_NAMES, executeGithubTool, type Git
  */
 
 /** Tools the server answers itself. Browser-routed tools are unaffected. */
-export const AGENT_TOOL_NAMES = new Set(["list_sessions", "new_session", "send_to_session", ...GITHUB_TOOL_NAMES]);
+export const AGENT_TOOL_NAMES = new Set(["list_sessions", "new_session", "send_to_session", ...GITHUB_TOOL_NAMES, ...WAKEUP_TOOL_NAMES]);
 
 export const AGENT_TOOL_DEFINITIONS: HostToolDefinition[] = [
   {
@@ -71,6 +72,7 @@ export const AGENT_TOOL_DEFINITIONS: HostToolDefinition[] = [
     },
   },
   ...GITHUB_TOOL_DEFINITIONS,
+  ...WAKEUP_TOOL_DEFINITIONS,
 ];
 
 /** A message that would also be rejected by the HTTP body limit is too big to relay. */
@@ -173,6 +175,8 @@ export interface AgentToolContext {
   confirm(title: string, payload?: AgentConfirmPayload): Promise<boolean>;
   /** Aborted by omp's host_tool_cancel for this call; a GitHub write checks it last, before posting. */
   signal?: AbortSignal;
+  /** Whether the calling session's omp was spawned with --advisor; `wake_me` keeps it with the wake-up, where it decides a cold start at sending (a live child keeps its own flag). */
+  advisorSpawned?: boolean;
 }
 
 interface ChainState {
@@ -412,6 +416,11 @@ export async function executeAgentTool(
   if (GITHUB_TOOL_NAMES.has(toolName)) {
     ctx.guard.checkRate(ctx.sourceSessionId);
     return executeGithubTool(toolName, record, ops.github, ctx);
+  }
+
+  if (WAKEUP_TOOL_NAMES.has(toolName)) {
+    ctx.guard.checkRate(ctx.sourceSessionId);
+    return executeWakeupTool(toolName, record, ctx);
   }
 
   if (toolName === "list_sessions") {

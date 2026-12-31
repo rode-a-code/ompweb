@@ -22,6 +22,7 @@ import {
 } from "./agent-tools";
 import type { AgentToolHost } from "./agent-tool-hosts";
 import { createGithubToolOps, GITHUB_REPLAY_SAFE_TOOLS, GITHUB_TOOL_NAMES } from "./github/tools";
+import { WAKEUP_REPLAY_SAFE_TOOLS } from "./wakeups/tools";
 import { conflictingHostToolName, SHOW_IMAGE_TOOL, SHOW_IMAGE_TOOL_DEFINITION } from "./shown-images";
 import { executeShowImageTool } from "./shown-images-server";
 import { markShuttingDown, recordRunningSessions, resumeOnHostLink, takeInterruptedSessions, type InterruptibleSession } from "./session-resume";
@@ -1433,8 +1434,8 @@ export class AgentSessionWrapper {
       const key = `${event.type}:${event.id}`;
       if (this.deliveredCallbacks.has(key)) return;
       this.deliveredCallbacks.add(key);
-      // Only the read-only listing and the idempotent GitHub tools run again (handled below); anything else may already have run.
-      if (this.replaying && !(event.type === "host_tool_call" && typeof event.toolName === "string" && (event.toolName === "list_sessions" || event.toolName === SHOW_IMAGE_TOOL || GITHUB_REPLAY_SAFE_TOOLS.has(event.toolName)))) {
+      // Only the read-only listing and the idempotent GitHub and wake-up tools run again (handled below); anything else may already have run.
+      if (this.replaying && !(event.type === "host_tool_call" && typeof event.toolName === "string" && (event.toolName === "list_sessions" || event.toolName === SHOW_IMAGE_TOOL || GITHUB_REPLAY_SAFE_TOOLS.has(event.toolName) || WAKEUP_REPLAY_SAFE_TOOLS.has(event.toolName)))) {
         this.proc.sendFrame(event.type === "host_tool_call"
           ? { type: "host_tool_result", id: event.id, isError: true, result: { content: [{ type: "text", text: unknownOutcome(event.toolName) }] } }
           : { type: "host_uri_result", id: event.id, isError: true, error: AGENT_TOOL_UNKNOWN_OUTCOME });
@@ -1587,7 +1588,7 @@ export class AgentSessionWrapper {
         // is an explicit error, not a silent hang and not a browser call.
         if (id && toolName && AGENT_TOOL_NAMES.has(toolName)) {
           // Independent pooled creations have durable native-request identity; other mutations stay unknown.
-          if (this.replaying && toolName !== "list_sessions" && !GITHUB_REPLAY_SAFE_TOOLS.has(toolName) && (toolName !== "new_session" || !loadWebServerSettings().agentToolsEnabled)) {
+          if (this.replaying && toolName !== "list_sessions" && !GITHUB_REPLAY_SAFE_TOOLS.has(toolName) && !WAKEUP_REPLAY_SAFE_TOOLS.has(toolName) && (toolName !== "new_session" || !loadWebServerSettings().agentToolsEnabled)) {
             this.proc.sendFrame({
               type: "host_tool_result",
               id,
@@ -2356,6 +2357,7 @@ export class AgentSessionWrapper {
         guard: getAgentToolGuard(),
         confirm: (title, payload) => this.confirmFromServer(title, payload, cancel.signal),
         signal: cancel.signal,
+        advisorSpawned: this.advisorSpawned,
       };
       if (this.replaying && toolName === "new_session" && (
         args.shareWorkspace === true || args.host != null || !poolProjectBindings(loadPools()).get(this.host.id)?.size

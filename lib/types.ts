@@ -460,6 +460,16 @@ export interface SessionTreeNode {
   branchPreview?: BranchPreview;
 }
 
+/** A wake-up a session set for itself (lib/wakeups/). */
+export interface SessionWakeup {
+  id: string;
+  /** Epoch ms. */
+  dueAt: number;
+  /** Epoch ms. */
+  createdAt: number;
+  note: string;
+}
+
 export interface SessionInfo {
   path: string;
   id: string;
@@ -487,6 +497,8 @@ export interface SessionInfo {
   poolId?: string;
   projectId?: string;
   scheduledPrompt?: { dueAt: number; usageReset: boolean };
+  /** The session's pending wake-ups, soonest first; left out when empty. Set by /api/sessions only. */
+  wakeups?: SessionWakeup[];
 }
 
 /** Metadata for a gzip-compressed session in OMP's archive tree. */

@@ -39,7 +39,8 @@ function messageTextBlocks(message: AgentMessage): string[] {
     const texts = textBlocks(message.content);
     if (texts.length === 0) return [];
     const text = texts.join("\n");
-    return [message.origin?.kind === "session" ? splitOriginHeader(text)?.body ?? text : text];
+    // A server-authored session message or wake-up shows without its model-facing header, as the chat renders it.
+    return [message.origin?.kind === "session" || message.origin?.kind === "wakeup" ? splitOriginHeader(text)?.body ?? text : text];
   }
   return message.role === "assistant" ? textBlocks(message.content) : [];
 }
