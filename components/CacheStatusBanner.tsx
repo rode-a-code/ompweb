@@ -1,56 +1,191 @@
 "use client";
 
+import { useEffect, useRef, useState } from "react";
+import { Check, CloudOff } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { SessionLoadProgressText } from "./SessionLoadProgressText";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { useSessionLoadProgress } from "@/lib/session-load-progress";
 import type { SessionCacheState } from "@/hooks/useAgentSession";
+import { formatBytes } from "./HostResources";
 
 interface CacheStatusBannerProps {
   state: SessionCacheState;
   /** When the copy on screen was last confirmed by the server. */
   cachedAt: number | null;
   onRetry: () => void;
-  /** Horizontal inset, so the bar lines up with the transcript column. */
-  inset: number;
-  /** One short line (phone with the keyboard up): the transcript keeps the room. */
-  compact?: boolean;
+  /** Distance from the transcript box's bottom edge (the attachment chips sit below the pill). */
+  bottom?: number;
+}
+
+const CACHED_SHOW_DELAY_MS = 400;
+const DONE_HOLD_MS = 2600;
+const DONE_FADE_MS = 700;
+const WAIT_NOTE_AFTER_SECONDS = 3;
+
+type Phase = "hidden" | "cached" | "done" | "stale";
+
+function cachedTime(cachedAt: number | null, locale: string, now: Date): string {
+  if (cachedAt === null) return "";
+  const at = new Date(cachedAt);
+  const sameDay = at.getFullYear() === now.getFullYear()
+    && at.getMonth() === now.getMonth()
+    && at.getDate() === now.getDate();
+  return sameDay
+    ? at.toLocaleTimeString(locale, { timeStyle: "short" })
+    : at.toLocaleString(locale, { dateStyle: "short", timeStyle: "short" });
 }
 
 /**
- * What a saved copy of the transcript says about itself: "updating" while the
- * server's answer is on its way, a read-only "offline" bar once it could not be
- * reached. Nothing renders for a transcript the server has answered. The
- * short-lived "updating" lies over the transcript's top edge: a line of its own
- * would move the chat when it comes and when it goes.
+ * What a saved copy of the transcript says about itself, as a pill floating at
+ * the bottom of the transcript: "updating" once the server takes a moment to
+ * answer, a brief confirmation when it has, and a read-only "offline" pill
+ * with Retry when it could not be reached. Nothing renders for a live
+ * transcript the pill was not already reporting on.
  */
-export function CacheStatusBanner({ state, cachedAt, onRetry, inset, compact = false }: CacheStatusBannerProps) {
+export function CacheStatusBanner({ state, cachedAt, onRetry, bottom = 8 }: CacheStatusBannerProps) {
   const { t, locale } = useI18n();
-  if (state === "live") return null;
-  if (state === "cached") {
-    return (
-      <div style={{ position: "relative", zIndex: 37, flexShrink: 0, height: 0 }}>
-        <div
-          role="status"
-          data-cache-state="cached"
-          className="session-cache-note"
-          style={{ position: "absolute", top: 4, left: inset, maxWidth: `calc(100% - ${2 * inset}px)`, padding: compact ? "1px 8px" : "2px 8px", border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "linear-gradient(var(--bg-subtle), var(--bg-subtle)), var(--bg)", color: "var(--text-muted)", fontSize: 12, lineHeight: 1.4, pointerEvents: "none" }}
-        >
-          {t("sessionCache.updating")}<SessionLoadProgressText separator=" · " />
-        </div>
-      </div>
-    );
+  const isMobile = useIsMobile();
+  const progress = useSessionLoadProgress();
+  const [phase, setPhase] = useState<Phase>(() => (state === "stale" ? "stale" : "hidden"));
+  const [fading, setFading] = useState(false);
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
+
+  const shown: Phase =
+    state === "stale"
+      ? "stale"
+      : state === "cached"
+        ? phase === "cached" || phase === "stale" ? "cached" : "hidden"
+        : phase === "hidden" ? "hidden" : "done";
+
+  useEffect(() => {
+    if (state === "cached") {
+      setFading(false);
+      // A retry goes on in the offline pill's place, without a gap.
+      if (phaseRef.current === "stale") {
+        setPhase("cached");
+        return;
+      }
+      setPhase("hidden");
+      const show = setTimeout(() => setPhase("cached"), CACHED_SHOW_DELAY_MS);
+      return () => clearTimeout(show);
+    }
+    if (state === "stale") {
+      setFading(false);
+      setPhase("stale");
+      return;
+    }
+    // Live: only report the moment for a pill that was already on screen.
+    if (phaseRef.current !== "cached" && phaseRef.current !== "stale") return;
+    setPhase("done");
+    setFading(false);
+    const reduced = typeof window !== "undefined"
+      && typeof window.matchMedia === "function"
+      && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let fade: NodeJS.Timeout | undefined;
+    const hold = setTimeout(() => {
+      if (reduced) {
+        setPhase("hidden");
+        return;
+      }
+      setFading(true);
+      fade = setTimeout(() => {
+        setFading(false);
+        setPhase("hidden");
+      }, DONE_FADE_MS);
+    }, DONE_HOLD_MS);
+    return () => {
+      clearTimeout(hold);
+      clearTimeout(fade);
+    };
+  }, [state]);
+
+  const waitingSince = state === "cached" && progress && !progress.download ? progress.startedAt : null;
+  const [now, setNow] = useState(() => performance.now());
+  useEffect(() => {
+    if (waitingSince === null) return;
+    const timer = setInterval(() => setNow(performance.now()), 500);
+    return () => clearInterval(timer);
+  }, [waitingSince]);
+  const waitSeconds = waitingSince === null ? 0 : Math.floor((now - waitingSince) / 1000);
+
+  if (shown === "hidden") return null;
+
+  const download = progress?.download ?? null;
+  const receivedBytes = download?.receivedBytes ?? 0;
+  const totalBytes = download?.totalBytes ?? null;
+  const percent = totalBytes === null
+    ? null
+    : totalBytes > 0 ? Math.min(100, Math.max(0, (receivedBytes / totalBytes) * 100)) : 0;
+  let detail: string | null = null;
+  if (download) {
+    const received = formatBytes(receivedBytes);
+    detail = totalBytes === null
+      ? received
+      : t("chatWindow.loadOfTotal", { received, total: formatBytes(totalBytes) });
+  } else if (waitSeconds >= WAIT_NOTE_AFTER_SECONDS) {
+    detail = t("sessionCache.waited", { seconds: waitSeconds });
   }
-  const time = cachedAt === null ? "" : new Date(cachedAt).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
-  const message = t("sessionCache.offline", { time });
+
+  const time = cachedTime(cachedAt, locale, new Date());
+  const fullOffline = t("sessionCache.offline", { time });
+  const offline = isMobile ? t("sessionCache.offlineShort", { time }) : fullOffline;
+
   return (
     <div
-      role="status"
-      data-cache-state="stale"
-      style={{ flexShrink: 0, margin: `0 ${inset}px ${compact ? 4 : 8}px`, fontSize: 12, lineHeight: 1.4, display: "flex", alignItems: "center", justifyContent: "space-between", gap: compact ? 8 : 12, padding: compact ? "3px 8px" : "7px 10px", border: "1px solid color-mix(in srgb, var(--status-warning) 40%, var(--border))", borderRadius: "var(--radius-control)", background: "color-mix(in srgb, var(--status-warning) 8%, var(--bg))", color: "var(--text)" }}
+      style={{
+        position: "absolute",
+        left: 0,
+        right: 0,
+        bottom,
+        zIndex: 37,
+        display: "flex",
+        justifyContent: "center",
+        pointerEvents: "none",
+      }}
     >
-      <span style={compact ? { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } : undefined} title={compact ? message : undefined}>{message}</span>
-      <button type="button" className="load-retry-button" onClick={onRetry} style={{ flexShrink: 0, padding: compact ? "1px 8px" : "4px 8px", fontSize: compact ? 12 : undefined, border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "var(--bg-panel)", color: "var(--text)", cursor: "pointer" }}>
-        {t("chatWindow.retry")}
-      </button>
+      <div
+        role="status"
+        data-cache-state={shown}
+        className={`session-cache-pill${shown === "done" && fading ? " is-fading" : ""}`}
+        title={shown === "stale" ? fullOffline : undefined}
+        style={{ maxWidth: isMobile ? "calc(100% - 2 * 60px)" : "calc(100% - 2 * 92px)" }}
+      >
+        {shown === "cached" && (
+          <>
+            {percent === null ? (
+              <span className="session-cache-ring is-indeterminate" aria-hidden="true" />
+            ) : (
+              <span
+                className="session-cache-ring is-determinate"
+                aria-hidden="true"
+                style={{ background: `conic-gradient(var(--accent) ${percent}%, color-mix(in srgb, var(--text) 14%, transparent) 0)` }}
+              >
+                <span />
+              </span>
+            )}
+            <span className="session-cache-text">
+              {isMobile ? t("sessionCache.updatingShort") : t("sessionCache.updating")}
+            </span>
+            {detail && <span className="session-cache-detail">{detail}</span>}
+          </>
+        )}
+        {shown === "done" && (
+          <>
+            <Check className="session-cache-icon" size={16} strokeWidth={2.2} color="var(--status-success)" aria-hidden="true" />
+            <span className="session-cache-text">{t("sessionCache.upToDate")}</span>
+          </>
+        )}
+        {shown === "stale" && (
+          <>
+            <CloudOff className="session-cache-icon" size={16} strokeWidth={1.8} color="var(--status-warning)" aria-hidden="true" />
+            <span className="session-cache-text">{offline}</span>
+            <button type="button" className="load-retry-button session-cache-retry ui-focus-ring" onClick={onRetry}>
+              {t("chatWindow.retry")}
+            </button>
+          </>
+        )}
+      </div>
     </div>
   );
 }

@@ -451,16 +451,18 @@ async function typeAndSubmit(view, text) {
   return box;
 }
 
-test("a saved transcript shows an 'updating' note and holds the composer until the server answers", async () => {
+test("a saved transcript shows an 'updating' pill and holds the composer until the server answers", async () => {
   await saved("s1", [user("old question"), reply("old answer")]);
   const held = Promise.withResolvers();
   world.loadAnswer = () => held.promise;
   const view = await mountChat("s1", { early: true });
   assert.ok(within(view.container).queryByText("old answer"), "the saved transcript is on screen");
   assert.equal(within(view.container).queryByText(translate("chatWindow.loadingSession")), null, "no loading screen");
-  const note = view.container.querySelector('[data-cache-state="cached"]');
-  assert.ok(note, "the note is mounted");
-  assert.ok(note.textContent.startsWith(translate("sessionCache.updating")), note.textContent);
+  assert.equal(view.container.querySelector("[data-cache-state]"), null, "the pill does not flash before 400 ms");
+  await settle(450);
+  const pill = view.container.querySelector('[data-cache-state="cached"]');
+  assert.ok(pill, "the pill is mounted once the load took a moment");
+  assert.ok(pill.textContent.startsWith(translate("sessionCache.updating")), pill.textContent);
   await typeAndSubmit(view, "typed too early");
   assert.deepEqual(postedMessages(), [], "nothing is sent from a transcript the server has not confirmed");
   assert.equal(world.posted.some((message) => message.op === "outbox_add"), false);
@@ -468,17 +470,18 @@ test("a saved transcript shows an 'updating' note and holds the composer until t
   serve("s1", [user("old question"), reply("old answer"), reply("fresh", 3)]);
   held.resolve(Response.json(sessionBody("s1", world.sessions.get("s1"))));
   await settle();
-  assert.equal(view.container.querySelectorAll("[data-cache-state]").length, 0, "the note is gone once the server has answered");
+  assert.equal(view.container.querySelector("[data-cache-state]")?.getAttribute("data-cache-state"), "done", "the pill confirms the transcript is up to date");
   assert.ok(within(view.container).queryByText("fresh"));
 });
 
-test("an unreachable server leaves the saved transcript under an offline banner with Retry, and the composer read-only", async () => {
+test("an unreachable server leaves the saved transcript under an offline pill with Retry, and the composer read-only", async () => {
   await saved("s1", [user("old question"), reply("old answer")]);
   world.loadAnswer = networkDown;
   const view = await mountChat();
-  const banner = view.container.querySelector('[data-cache-state="stale"]');
-  assert.ok(banner, "the banner is mounted");
-  assert.ok(banner.textContent.includes(translate("sessionCache.offline", { time: "" })), banner.textContent);
+  const pill = view.container.querySelector('[data-cache-state="stale"]');
+  assert.ok(pill, "the pill is mounted");
+  assert.ok(pill.textContent.includes(translate("sessionCache.offline", { time: "" })), pill.textContent);
+  assert.equal(view.container.querySelector("[data-attachment-room]").style.height, "0px", "the pill lies over the chat and reserves no room in it");
   assert.ok(within(view.container).queryByText("old answer"), "the saved transcript stays on screen");
   assert.equal(within(view.container).queryByRole("alert"), null, "no error screen or alert");
   await typeAndSubmit(view, "while offline");
@@ -486,9 +489,9 @@ test("an unreachable server leaves the saved transcript under an offline banner 
 
   world.loadAnswer = null;
   serve("s1", [user("old question"), reply("old answer"), reply("back online", 3)]);
-  await act(async () => { fireEvent.click(within(banner).getByRole("button", { name: translate("chatWindow.retry") })); });
+  await act(async () => { fireEvent.click(within(pill).getByRole("button", { name: translate("chatWindow.retry") })); });
   await settle();
-  assert.equal(view.container.querySelectorAll("[data-cache-state]").length, 0, "the offline banner is gone once the retry worked");
+  assert.equal(view.container.querySelector("[data-cache-state]")?.getAttribute("data-cache-state"), "done", "the offline pill confirms the retry worked");
   assert.ok(within(view.container).queryByText("back online"));
 });
 
@@ -497,9 +500,9 @@ test("a session deleted elsewhere leaves nothing of its saved copy when the retr
   world.loadAnswer = networkDown;
   const view = await mountChat();
   assert.deepEqual(cardsOf(view), [translate("chatWindow.todoList"), translate("chatWindow.subagentsPanel")]);
-  const banner = view.container.querySelector('[data-cache-state="stale"]');
+  const pill = view.container.querySelector('[data-cache-state="stale"]');
   world.loadAnswer = () => Response.json({}, { status: 404 });
-  await act(async () => { fireEvent.click(within(banner).getByRole("button", { name: translate("chatWindow.retry") })); });
+  await act(async () => { fireEvent.click(within(pill).getByRole("button", { name: translate("chatWindow.retry") })); });
   await settle();
   assert.equal(view.container.querySelectorAll("[data-cache-state]").length, 0);
   assert.equal(within(view.container).queryAllByText("old answer").length, 0);
@@ -598,7 +601,7 @@ test("the cards on screen are saved beside the transcript, without what only the
   assert.equal(/long (assignment|output)/.test(JSON.stringify(cached.subagents)), false);
 });
 
-test("a transcript the server has answered shows no cache banner and takes input as before", async () => {
+test("a transcript the server has answered shows no cache pill and takes input as before", async () => {
   serve("s1", [user("q"), reply("a")]);
   const view = await mountChat();
   assert.equal(view.container.querySelector("[data-cache-state]"), null);

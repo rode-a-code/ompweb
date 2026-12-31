@@ -4,6 +4,11 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ---
 
+## [v0.9.0-rode.26] - 2026-12-31
+
+### Changed
+- **The updating pill is back**, now purely as an overlay: it lies over the end of the chat and takes no space from it. The chat stays put when the pill comes, changes or goes. In rode.24 the offline version pushed the chat up by its own height.
+
 ## [v0.9.0-rode.25] - 2026-12-30
 
 ### Changed
