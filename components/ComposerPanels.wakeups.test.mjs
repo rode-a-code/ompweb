@@ -45,31 +45,32 @@ test("the quiet row shows today, tomorrow, weekday, date, several, past due, pau
   const dueToday = at(30, 23, 50);
   const completed = plan(9, 9);
   const view = render(React.createElement(ComposerPanels, { todoPhases: completed, subagents: [], wakeups: [wakeup("today", dueToday)] }));
-  assert.equal(rowButton(view).textContent, "Wakes up at 23:50 · 9 of 9 tasks done");
+  assert.equal(rowButton(view).textContent, "Wakes up at 11:50 PM · 9 of 9 tasks done");
+  assert.ok(rowButton(view).querySelector("svg.lucide-alarm-clock"), "a wake-up comes first, with its alarm clock");
 
   view.rerender(React.createElement(ComposerPanels, { todoPhases: completed, subagents: [], wakeups: [wakeup("tomorrow", at(31, 7, 0))] }));
-  assert.equal(rowButton(view).textContent, "Wakes up at tomorrow 07:00 · 9 of 9 tasks done");
+  assert.equal(rowButton(view).textContent, "Wakes up tomorrow 07:00 AM · 9 of 9 tasks done");
 
   view.rerender(React.createElement(ComposerPanels, { todoPhases: completed, subagents: [], wakeups: [wakeup("weekday", new Date(2027, 0, 2, 7, 0).getTime())] }));
-  assert.equal(rowButton(view).textContent, "Wakes up at Sat 07:00 · 9 of 9 tasks done");
+  assert.equal(rowButton(view).textContent, "Wakes up Sat 07:00 AM · 9 of 9 tasks done");
 
   view.rerender(React.createElement(ComposerPanels, { todoPhases: completed, subagents: [], wakeups: [wakeup("date", new Date(2027, 0, 20, 7, 0).getTime())] }));
-  assert.equal(rowButton(view).textContent, "Wakes up at 20 Jan 07:00 · 9 of 9 tasks done");
+  assert.equal(rowButton(view).textContent, "Wakes up Jan 20 07:00 AM · 9 of 9 tasks done");
 
   view.rerender(React.createElement(ComposerPanels, {
     todoPhases: completed,
     subagents: [],
     wakeups: [wakeup("one", dueToday), wakeup("two", at(30, 23, 55)), wakeup("three", at(30, 23, 58))],
   }));
-  assert.equal(rowButton(view).textContent, "Wakes up at 23:50 +2 · 9 of 9 tasks done");
+  assert.equal(rowButton(view).textContent, "Wakes up at 11:50 PM +2 · 9 of 9 tasks done");
 
   view.rerender(React.createElement(ComposerPanels, { todoPhases: [], subagents: [], wakeups: [wakeup("note", dueToday, "Check the deploy\nSecond line")] }));
-  assert.equal(rowButton(view).textContent, "Wakes up at 23:50 · Check the deploy");
+  assert.equal(rowButton(view).textContent, "Wakes up at 11:50 PM · Check the deploy");
   assert.ok(rowButton(view).querySelector("svg.lucide-alarm-clock"), "a wake-up alone carries the alarm clock");
   assert.equal(view.container.querySelector("[data-work-row]").style.height, "34px");
 
   view.rerender(React.createElement(ComposerPanels, { todoPhases: [], subagents: [], wakeups: [wakeup("note", dueToday, "Check the deploy")], still: true }));
-  assert.equal(rowButton(view).textContent, "Wakes up at 23:50 · Check the deploy", "the saved copy still shows the wake-up");
+  assert.equal(rowButton(view).textContent, "Wakes up at 11:50 PM · Check the deploy", "the saved copy still shows the wake-up");
 
   view.rerender(React.createElement(ComposerPanels, { todoPhases: [], subagents: [], wakeups: [wakeup("late", at(30, 11, 0), "missed")] }));
   assert.equal(rowButton(view).textContent, "Waking up…");
@@ -99,7 +100,7 @@ test("the row's time carries the full date in its title and the button names the
   t.mock.timers.enable({ apis: ["Date"], now: FIXED.getTime() });
   const dueAt = at(30, 23, 50);
   render(React.createElement(ComposerPanels, { todoPhases: plan(9, 9), subagents: [], wakeups: [wakeup("w", dueAt)] }));
-  const button = screen.getByRole("button", { name: "Wakes up at 23:50 · 9 of 9 tasks done" });
+  const button = screen.getByRole("button", { name: "Wakes up at 11:50 PM · 9 of 9 tasks done" });
   const time = button.querySelector("[data-wakeup-time]");
   assert.ok(time);
   assert.equal(time.getAttribute("title"), new Date(dueAt).toLocaleString("en"));
@@ -113,9 +114,9 @@ test("the row re-renders at the wake-up's due time, not every second", (t) => {
     subagents: [],
     wakeups: [wakeup("w", start + 5_000)],
   }));
-  assert.equal(rowButton(view).textContent, "Wakes up at 12:00");
+  assert.equal(rowButton(view).textContent, "Wakes up at 12:00 PM");
   act(() => t.mock.timers.tick(2_000));
-  assert.equal(rowButton(view).textContent, "Wakes up at 12:00");
+  assert.equal(rowButton(view).textContent, "Wakes up at 12:00 PM");
   act(() => t.mock.timers.tick(3_100));
   assert.equal(rowButton(view).textContent, "Waking up…");
 });

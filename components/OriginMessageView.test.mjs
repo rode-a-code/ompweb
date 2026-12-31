@@ -20,7 +20,7 @@ test("a wake-up card names the wake-up, the set time and shows the note as plain
     message: { role: "user", content: raw, origin: origin({ wakeup: { id: "w1", dueAt: "2026-12-30T23:50:00+01:00", setAt } }) },
   }));
   assert.match(html, /Wake-up/);
-  assert.match(html, /set at 19:31/);
+  assert.match(html, /set at 07:31 PM/);
   assert.ok(html.includes('class="lucide lucide-alarm-clock') || html.includes("lucide-alarm-clock"), "an alarm clock icon");
   assert.match(html, /Check \*\*the deploy\*\*/);
   assert.match(html, /and report back\./);

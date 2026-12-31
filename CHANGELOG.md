@@ -4,6 +4,19 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ---
 
+## [v0.9.0-rode.29] - 2026-12-31
+
+### Added
+- **A session can wake itself up.** When it says "I'll check again at 23:50", it can now set a real wake-up: at that time ompweb sends it its own note as a new message and it goes on working. This also works when the session was stopped in the meantime or ompweb was restarted. Until now such a session used a timer inside its own process, which ended a few minutes after its last answer, so it never came back.
+- **The row above the message box says when**: "Wakes up at 11:50 PM · 9 of 9 tasks done". Tap it to read the note, wake the session now, or cancel (tap Cancel twice). The session list shows a small clock.
+- **A wake-up looks different from your messages**: it is a card titled "Wake-up", with the time it was set.
+
+A session learns this when its omp next starts. It belongs to "Agent tools" (Settings → System); while that is off, wake-ups wait and the row says so.
+
+### Fixed
+- **Arrow up and Stop only bring back what you typed yourself** into the message box, no longer messages from other sessions or from ompweb.
+- **A message sent right after an update no longer fails with "omp is not installed on This machine".** It waits until the new version's omp is there and is then sent.
+
 ## [v0.9.0-rode.28] - 2026-12-31
 
 ### Changed

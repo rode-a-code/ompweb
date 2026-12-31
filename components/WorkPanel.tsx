@@ -8,7 +8,7 @@ import type { SubagentActivityEvent, SubagentInfo } from "@/lib/subagent-types";
 import { countNestedSubagents, formatCost, formatTokens, shortModel } from "@/lib/subagent-format";
 import type { TodoItem, TodoPhase } from "@/lib/pi-types";
 import type { SessionWakeup } from "@/lib/types";
-import { formatWakeupWhen, hasWork, wakeupCountdown, wakeupSummary, type WorkSummary } from "@/lib/work-summary";
+import { formatWakeupWhen, hasWork, isWakeupToday, wakeupCountdown, wakeupSummary, type WorkSummary } from "@/lib/work-summary";
 import { getMenuBoundary } from "@/lib/menu-boundary";
 import { formatTurnDuration } from "@/lib/turn-stats";
 import { useIsMobile } from "@/hooks/useIsMobile";
@@ -40,6 +40,11 @@ export function useWorkRowVisible(todoPhases: TodoPhase[], subagents: SubagentIn
   const isMobile = useIsMobile();
   const { open: keyboardOpen } = useSoftKeyboardOpen();
   return { visible: hasWork(todoPhases, subagents, wakeups) && !(isMobile && keyboardOpen && !panelOpen), isMobile };
+}
+
+/** `Wakes up at 11:50 PM` today, else `Wakes up tomorrow 07:00 AM`. */
+function wakesUpLabel(dueAt: number, now: number, { t, locale }: Pick<ReturnType<typeof useI18n>, "t" | "locale">): string {
+  return t(isWakeupToday(dueAt, now) ? "work.wakeupAt" : "work.wakeupOn", { time: formatWakeupWhen(dueAt, now, locale, t("work.wakeupTomorrow")) });
 }
 
 /** `now`, moved at the next wake-up due time or local midnight (so `tomorrow` and weekdays turn over), never on a timer. */
@@ -149,7 +154,7 @@ export function WorkRow({ summary, wakeups = [], wakeupsPaused = false, still = 
     if (wakeupsPaused) wakeupText = t("work.wakeupPaused");
     else if (nextWake.dueAt <= wakeNow) wakeupText = t("work.wakingUp");
     else {
-      wakeupText = t("work.wakeupAt", { time: formatWakeupWhen(nextWake.dueAt, wakeNow, locale, t("work.wakeupTomorrow")) });
+      wakeupText = wakesUpLabel(nextWake.dueAt, wakeNow, { t, locale });
       wakeupTitle = new Date(nextWake.dueAt).toLocaleString(locale);
     }
     if (wakes.more > 0) wakeupText += ` ${t("work.wakeupMore", { count: wakes.more })}`;
@@ -163,7 +168,6 @@ export function WorkRow({ summary, wakeups = [], wakeupsPaused = false, still = 
     ? nextWake.note.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? ""
     : "";
   const summaryText = [wakeupText, otherText, noteLine].filter(Boolean).join(" · ");
-  const wakeupOnly = Boolean(wakeupText) && !otherText;
   const allDone = summary.total > 0 && summary.done === summary.total;
   // No subagent, the run itself on a task: the pill names the task instead of counting workers.
   const shown = summary.current ?? summary.tasks[summary.position - 1] ?? null;
@@ -215,8 +219,8 @@ export function WorkRow({ summary, wakeups = [], wakeupsPaused = false, still = 
           {clock ? <PillElapsed since={clock.since} floorMs={clock.floorMs} /> : null}
         </button>
       ) : (
-        <button {...buttonProps} ref={rowRef} className={`${buttonProps.className} work-quiet${allDone ? "" : " is-unfinished"}${wakeupOnly ? " is-wakeup" : ""}`} title={summaryText}>
-          {wakeupOnly ? <AlarmClock size={14} strokeWidth={1.8} className="work-icon" aria-hidden /> : allDone ? <Check size={14} strokeWidth={1.9} className="work-icon" aria-hidden /> : <ListChecks size={14} strokeWidth={1.8} className="work-icon" aria-hidden />}
+        <button {...buttonProps} ref={rowRef} className={`${buttonProps.className} work-quiet${allDone ? "" : " is-unfinished"}${wakeupText ? " is-wakeup" : ""}`} title={summaryText}>
+          {wakeupText ? <AlarmClock size={14} strokeWidth={1.8} className="work-icon" aria-hidden /> : allDone ? <Check size={14} strokeWidth={1.9} className="work-icon" aria-hidden /> : <ListChecks size={14} strokeWidth={1.8} className="work-icon" aria-hidden />}
           <span className="work-ellipsis">
             {wakeupText ? <span data-wakeup-time={wakeupTitle ? "" : undefined} title={wakeupTitle}>{wakeupText}</span> : null}
             {wakeupText && otherText ? " · " : null}
@@ -624,7 +628,7 @@ function WakeupSection({ wakeups, paused, now, enabled, onAction, showHeading }:
               <div className="work-wakeup-head">
                 <AlarmClock size={13} strokeWidth={1.8} aria-hidden />
                 <span className="work-wakeup-time" title={new Date(wakeup.dueAt).toLocaleString(locale)}>
-                  {t("work.wakeupAt", { time: formatWakeupWhen(wakeup.dueAt, now, locale, t("work.wakeupTomorrow")) })}
+                  {wakesUpLabel(wakeup.dueAt, now, { t, locale })}
                 </span>
                 <span className="work-wakeup-in">{due ? t("work.wakingUp") : t("work.wakeupIn", { time: chunks.join(" ") })}</span>
               </div>

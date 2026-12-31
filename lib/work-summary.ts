@@ -69,12 +69,12 @@ function dayNumber(date: Date): number {
   return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86_400_000;
 }
 
-/** `23:50` in the browser's locale, always 24-hour so the row keeps its width. */
+/** The clock as the message times show it: `11:50 PM` in English, `23:50` in Czech. */
 export function formatWakeupClock(atMs: number, locale?: string): string {
-  return new Intl.DateTimeFormat(locale || undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(atMs));
+  return new Intl.DateTimeFormat(locale || undefined, { hour: "2-digit", minute: "2-digit" }).format(new Date(atMs));
 }
 
-/** `23:50`, `tomorrow 07:00`, `Fri 07:00` or `3 Jan 07:00`, from local calendar days. */
+/** `11:50 PM`, `tomorrow 07:00 AM`, `Fri 07:00 AM` or `Jan 3 07:00 AM`, from local calendar days; a day before `now` reads as its date. */
 export function formatWakeupWhen(dueAt: number, now: number, locale: string | undefined, tomorrow: string): string {
   const due = new Date(dueAt);
   const time = formatWakeupClock(dueAt, locale);
@@ -85,8 +85,13 @@ export function formatWakeupWhen(dueAt: number, now: number, locale: string | un
     const weekday = new Intl.DateTimeFormat(locale || undefined, { weekday: "short" }).format(due);
     return `${weekday} ${time}`;
   }
-  const date = new Intl.DateTimeFormat(locale === "en" ? "en-GB" : locale || undefined, { day: "numeric", month: "short" }).format(due);
+  const date = new Intl.DateTimeFormat(locale || undefined, { day: "numeric", month: "short" }).format(due);
   return `${date} ${time}`;
+}
+
+/** Whether a wake-up is due on `now`'s calendar day, so its label needs the clock alone. */
+export function isWakeupToday(dueAt: number, now: number): boolean {
+  return dayNumber(new Date(dueAt)) === dayNumber(new Date(now));
 }
 
 export interface WakeupCountdown {

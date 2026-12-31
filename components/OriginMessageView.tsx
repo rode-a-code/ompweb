@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { AlarmClock, Bot, CornerUpLeft, GitFork, GitPullRequest, MessagesSquare } from "lucide-react";
 import type { ImageContent, UserMessage } from "@/lib/types";
 import { splitOriginHeader, type GithubMessageOrigin } from "@/lib/message-origin";
-import { formatWakeupClock } from "@/lib/work-summary";
+import { formatWakeupClock, formatWakeupWhen } from "@/lib/work-summary";
 import { MessageCopyActions } from "./MessageCopyActions";
 import { MarkdownBody } from "./MarkdownBody";
 import { useI18n } from "@/lib/i18n";
@@ -125,8 +125,8 @@ export function OriginMessageView({
           <strong style={{ color: "var(--text)" }}>{title}</strong>
           {session && <><span>From <SessionLink session={session} /></span><span>{session.hostLabel} · {session.delivery === "followUp" ? "Follow-up" : session.delivery === "prompt" ? "New turn" : "Steer"}</span></>}
           {github && <a href={github.url} target="_blank" rel="noopener noreferrer" aria-label={`Open ${github.repo}#${github.number} on GitHub`} style={{ color: "var(--accent)", fontWeight: 600 }}>{github.repo}#{github.number}</a>}
-          {wakeup && <span>{t("originMessage.wakeupSetAt", { time: formatWakeupClock(Date.parse(wakeup.setAt), locale) })}</span>}
-          <time dateTime={origin.sentAt} title={new Date(origin.sentAt).toLocaleString()} style={{ marginLeft: "auto" }}>{new Date(origin.sentAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>
+          {wakeup && <span>{t("originMessage.wakeupSetAt", { time: formatWakeupWhen(Date.parse(wakeup.setAt), Date.parse(origin.sentAt), locale, "") })}</span>}
+          <time dateTime={origin.sentAt} title={new Date(origin.sentAt).toLocaleString()} style={{ marginLeft: "auto" }}>{formatWakeupClock(Date.parse(origin.sentAt), locale)}</time>
         </div>
         <div ref={bodyRef} data-selection-scope="message" tabIndex={-1} style={{ maxHeight: 300, overflowY: "auto", padding: "8px 12px", color: "var(--text)", fontSize: "var(--chat-user-font-size)", lineHeight: "var(--chat-line-height)", overflowWrap: "anywhere" }}>
           {github?.events.length ? <ul style={{ margin: "0 0 8px", paddingLeft: 18 }}>{github.events.map((event, index) => <li key={`${event.kind}-${index}`}>{githubEvent(event)}</li>)}</ul> : null}

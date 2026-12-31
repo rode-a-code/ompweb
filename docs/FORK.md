@@ -7,6 +7,7 @@ This fork tracks [ompweb-dev/ompweb](https://github.com/ompweb-dev/ompweb) and s
 - On-device session cache, offline app shell and installed-app resume, plus a phone layout with a one-row composer.
 - Cached workspaces in the sidebar, session opens that do not wait for the full host list, load timing diagnostics in Settings, and sidebar pins in every sort mode.
 - Fork release packaging (`releases` branch, `rode-v*` tags, `ompweb.tgz`), and an in-app updater that installs this fork's releases instead of npm's `@kahme247/ompweb`.
+- Wake-ups: a session can wake itself later (`wake_me`, `cancel_wakeup`), part of the agent tools. Not in upstream.
 - Agent tools (sessions messaging each other, GitHub tools) on by default with a chain limit of 25. Upstream: off, 5. Settings files that still hold upstream's defaults are read as the fork's; a choice saved since v0.9.0-rode.18 is kept (`defaultsVersion` in `omp-web-settings.json`).
 
 ## Install and update

@@ -26,7 +26,7 @@ import { OriginMessageView } from "./OriginMessageView";
 import { SessionLink } from "./SessionLink";
 import { resolveSessionRef } from "@/lib/session-names";
 import { splitOriginHeader, type SessionOriginRef } from "@/lib/message-origin";
-import { formatWakeupClock } from "@/lib/work-summary";
+import { formatWakeupWhen } from "@/lib/work-summary";
 import { isMessageOverflowing } from "@/lib/message-overflow";
 import { getResultDiff, PairedDiffResult, PairedResult } from "./MessageView-diff-view";
 import {
@@ -1058,7 +1058,7 @@ export function HeldMessageView({ held, hostLabel, onDelete, onRetry, onRetryNow
             <div style={{ marginBottom: 6, color: "var(--text-dim)", fontSize: 11 }}>
               <AlarmClock size={11} strokeWidth={1.8} aria-hidden style={{ display: "inline", verticalAlign: "-1.5px", marginRight: 4 }} />
               <strong>{t("originMessage.wakeup")}</strong>
-              {wakeupOrigin.wakeup ? <> · {t("originMessage.wakeupSetAt", { time: formatWakeupClock(Date.parse(wakeupOrigin.wakeup.setAt), locale) })}</> : null}
+              {wakeupOrigin.wakeup ? <> · {t("originMessage.wakeupSetAt", { time: formatWakeupWhen(Date.parse(wakeupOrigin.wakeup.setAt), Date.parse(wakeupOrigin.sentAt), locale, "") })}</> : null}
             </div>
           ) : held.origin?.kind === "session" && held.origin.session ? (
             <div style={{ marginBottom: 6, color: "var(--text-dim)", fontSize: 11 }}>

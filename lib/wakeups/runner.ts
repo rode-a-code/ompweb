@@ -105,14 +105,11 @@ async function defaultReachable(sessionId: string): Promise<boolean | "gone"> {
 }
 
 async function defaultDeliver(sessionId: string, wakeup: Wakeup, message: string, origin: MessageOrigin): Promise<Delivery> {
-  try {
-    const { runOutboxCommand, outboxScope, WAKEUP_OUTBOX_OWNER } = await import("../message-outbox");
-    // The entry id is stable: a send the server crashed after is answered by the outbox, not repeated.
-    // The stored advisor flag only decides a cold start: the outbox asks a live child for its own (lib/message-outbox.ts `deliver`).
-    return await deliveryOf(await runOutboxCommand(sessionId, { type: "outbox_add", id: `wake-${wakeup.id}`, scope: outboxScope(), mode: "prompt", message }, wakeup.advisor === 1, WAKEUP_OUTBOX_OWNER, origin));
-  } catch {
-    return "retry";
-  }
+  const { runOutboxCommand, outboxScope, WAKEUP_OUTBOX_OWNER } = await import("../message-outbox");
+  // The entry id is stable: a send the server crashed after is answered by the outbox, not repeated.
+  // The stored advisor flag only decides a cold start: the outbox asks a live child for its own (lib/message-outbox.ts `deliver`).
+  // A throw is left to `send`: the outbox may hold the entry although it did not answer.
+  return deliveryOf(await runOutboxCommand(sessionId, { type: "outbox_add", id: `wake-${wakeup.id}`, scope: outboxScope(), mode: "prompt", message }, wakeup.advisor === 1, WAKEUP_OUTBOX_OWNER, origin));
 }
 
 function notifyChanged(): void {
@@ -169,7 +166,8 @@ async function send(state: RunnerState, wakeup: Wakeup, claim: Claim, tried: Set
   }
 }
 
-async function pass(state: RunnerState): Promise<void> {
+/** One look at the store: sends what is due. False when it stopped before the end of its due list (Agent tools off, stopped meanwhile). */
+async function pass(state: RunnerState): Promise<boolean> {
   // Another server's writes, or a store it created: this server's pages learn of them here.
   const seen = storeVersion();
   const before = state.observed;
@@ -177,28 +175,33 @@ async function pass(state: RunnerState): Promise<void> {
   state.observed = seen ?? null;
   sweepWakeups(state.deps.now());
   state.tried.clear();
-  if (!readAgentToolsEnabledFromDisk()) return;
+  if (!readAgentToolsEnabledFromDisk()) return false;
   for (const wakeup of dueWakeups(state.deps.now())) {
-    if (state.stopped || !readAgentToolsEnabledFromDisk()) break;
+    if (state.stopped || !readAgentToolsEnabledFromDisk()) return false;
     const claim = claimWakeup(wakeup.id, state.deps.now());
     if (claim) await send(state, wakeup, claim, state.tried);
   }
+  return true;
 }
 
-/** From the store after a pass or a change: what is due now, and whether a pass already tried it. */
-function refreshDue(state: RunnerState): void {
-  const due = dueWakeups(state.deps.now());
-  state.dueUntouched = due.some((wakeup) => !state.tried.has(wakeup.id));
-  state.tried = new Set(due.map((wakeup) => wakeup.id).filter((id) => state.tried.has(id)));
+/**
+ * From the store after a pass or a change: what is due now, and whether a pass already tried it. `untried` is for
+ * a pass that stopped before the end of its due list, or never reached it (a store error): every due row then counts
+ * as tried, so the timer waits RETRY_MS instead of starting pass after pass over the same rows.
+ */
+function refreshDue(state: RunnerState, now: number, untried = false): void {
+  const due = dueWakeups(now);
+  state.dueUntouched = !untried && due.some((wakeup) => !state.tried.has(wakeup.id));
+  state.tried = new Set(due.map((wakeup) => wakeup.id).filter((id) => untried || state.tried.has(id)));
 }
 
-function arm(state: RunnerState): void {
+/** Arms the timer from the same clock read the due list was read with: a row that becomes due in between is neither due nor future. */
+function arm(state: RunnerState, now: number): void {
   state.cancel?.();
   state.cancel = undefined;
   if (state.stopped) return;
   let delay = CEILING_MS;
   try {
-    const now = state.deps.now();
     const future = nextFutureDueAt(now);
     if (future !== null) delay = Math.min(future - now, CEILING_MS);
     // A row a pass left pending waits RETRY_MS, but never past a row that becomes due sooner; an untouched due row goes now.
@@ -222,19 +225,21 @@ function runPass(state: RunnerState): Promise<void> {
   if (state.stopped) return Promise.resolve();
   if (state.inflight) return state.inflight;
   const done = (async () => {
+    let complete = false;
     try {
-      await pass(state);
+      complete = await pass(state);
     } catch (error) {
       warn("tick failed", error);
     } finally {
       state.inflight = undefined;
+      const now = state.deps.now();
       try {
-        refreshDue(state);
+        refreshDue(state, now, !complete);
       } catch (error) {
         state.dueUntouched = false;
         warn("the due wake-ups could not be read", error);
       }
-      arm(state);
+      arm(state, now);
     }
   })();
   state.inflight = done;
@@ -252,12 +257,13 @@ export function pokeWakeups(): void {
   notifyChanged();
   // A pass under way re-reads the store when it ends; a row it has not seen is sent by the pass that follows at once.
   if (!state.inflight) {
+    const now = state.deps.now();
     try {
-      refreshDue(state);
+      refreshDue(state, now);
     } catch (error) {
       warn("the due wake-ups could not be read", error);
     }
-    arm(state);
+    arm(state, now);
   }
 }
 
@@ -277,7 +283,13 @@ export function startWakeups(deps: WakeupDeps = {}): void {
     detach: [],
   };
   globalThis.__ompWakeups = state;
-  refreshDue(state);
+  const now = state.deps.now();
+  try {
+    refreshDue(state, now);
+  } catch (error) {
+    // A store that cannot be opened now must not leave the runner without a timer: each tick tries again.
+    warn("the due wake-ups could not be read", error);
+  }
   state.detach.push(onWakeupStoreChange(pokeWakeups));
   process.once("exit", stopWakeups);
   // Lazy for the same reason as the defaults: rpc-manager loads the agent tools that load this module's sibling.
@@ -297,7 +309,7 @@ export function startWakeups(deps: WakeupDeps = {}): void {
   state.detach.push(onHostHello(() => {
     if (globalThis.__ompWakeups === state) fire(state);
   }));
-  arm(state);
+  arm(state, now);
 }
 
 export function stopWakeups(): void {

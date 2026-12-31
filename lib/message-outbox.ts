@@ -1109,8 +1109,9 @@ async function refused(entry: Row, response: Response, sent: boolean): Promise<O
   // A timed-out status read (`session_state_timeout`, e.g. omp busy streaming) is the preflight, not the message.
   // `session_unresponsive` with `sent` false is the same shape: the wrapper recycled a child that answered nothing,
   // so no byte of this entry was written and the retry starts the fresh child.
+  // `host_omp_missing` passes too: after an update the daemon is up before it has fetched the new version's omp.
   if (body.code === "session_busy" || body.code === "session_restarting"
-    || (!sent && (body.code === "host_timeout" || body.code === "host_sessions_unavailable"
+    || (!sent && (body.code === "host_timeout" || body.code === "host_sessions_unavailable" || body.code === "host_omp_missing"
       || body.code === "session_state_timeout" || body.code === "session_unresponsive"))) return retry(entry);
   // Only a missing session can be an archived one; any other 404 (an upload that is gone, say) is that refusal.
   if (!sent && response.status === 404 && body.code === "session_not_found") {

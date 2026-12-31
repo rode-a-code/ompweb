@@ -38,7 +38,7 @@ test("a held wake-up shows its title, set time and plain note, never the bracket
     onDelete() {},
   }));
   assert.match(html, /Wake-up/);
-  assert.match(html, /set at 19:31/);
+  assert.match(html, /set at 07:31 PM/);
   assert.match(html, /Check \*\*the deploy\*\*/);
   assert.match(html, /again\./);
   assert.doesNotMatch(html, /<strong>the deploy<\/strong>/, "the note is plain text");

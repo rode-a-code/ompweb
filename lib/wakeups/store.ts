@@ -233,14 +233,20 @@ export function sweepWakeups(now: number): void {
   d.prepare("UPDATE wakeups SET sent_at = ?, claimed_at = NULL, claim_id = NULL WHERE sent_at IS NULL AND claimed_at IS NOT NULL AND claimed_at < ?").run(now, now - STALE_CLAIM_MS);
 }
 
-/** A claim nobody holds: none, older than CLAIM_MS, or made by a clock that has since been set back. Bind `(now - CLAIM_MS, now)`. */
+/**
+ * A claim nobody holds: none, older than CLAIM_MS, or made by a clock that has since been set back by more than
+ * CLAIM_MS. A server whose clock reads a little ahead of ours still holds its live claim, so the cut is at
+ * `now + CLAIM_MS`, not `now`. Bind `(now - CLAIM_MS, now + CLAIM_MS)`.
+ */
 const CLAIM_FREE = "(claimed_at IS NULL OR claimed_at < ? OR claimed_at > ?)";
+/** What `CLAIM_FREE` binds, in its order. */
+const claimFree: (now: number) => [number, number] = (now) => [now - CLAIM_MS, now + CLAIM_MS];
 
 /** The pending rows to send now: due (or triggered early), and unclaimed or claimed by a server that stopped sending. */
 export function dueWakeups(now: number): Wakeup[] {
   const d = existingDb();
   if (!d) return [];
-  return d.prepare<WakeupRow, [number, number, number]>(`SELECT ${COLUMNS} FROM wakeups WHERE sent_at IS NULL AND (early = 1 OR due_at <= ?) AND ${CLAIM_FREE}${ORDER}`).all(now, now - CLAIM_MS, now).map(toWakeup);
+  return d.prepare<WakeupRow, [number, number, number]>(`SELECT ${COLUMNS} FROM wakeups WHERE sent_at IS NULL AND (early = 1 OR due_at <= ?) AND ${CLAIM_FREE}${ORDER}`).all(now, ...claimFree(now)).map(toWakeup);
 }
 
 /** One server's hold on a row. The id is random: two servers claiming in the same millisecond never share a token. */
@@ -252,7 +258,7 @@ export interface Claim {
 /** Takes the row for this server; null when another server holds a live claim. Only the holder's token acts on the claim. */
 export function claimWakeup(id: string, now: number): Claim | null {
   const claim: Claim = { at: now, id: randomUUID() };
-  return db().prepare(`UPDATE wakeups SET claimed_at = ?, claim_id = ? WHERE id = ? AND sent_at IS NULL AND ${CLAIM_FREE}`).run(claim.at, claim.id, id, now - CLAIM_MS, now).changes === 1 ? claim : null;
+  return db().prepare(`UPDATE wakeups SET claimed_at = ?, claim_id = ? WHERE id = ? AND sent_at IS NULL AND ${CLAIM_FREE}`).run(claim.at, claim.id, id, ...claimFree(now)).changes === 1 ? claim : null;
 }
 
 /** Not sent this time: the row is due again on a later tick and can be cancelled meanwhile. A stale token (the claim expired and another server took the row) changes nothing. */
@@ -276,7 +282,7 @@ export function markWakeupSent(id: string, now: number): boolean {
 export function cancelWakeup(sessionId: string, id: string, now: number): "cancelled" | "sending" | "not_found" {
   const d = existingDb();
   if (!d) return "not_found";
-  if (d.prepare(`DELETE FROM wakeups WHERE session_id = ? AND id = ? AND sent_at IS NULL AND ${CLAIM_FREE}`).run(sessionId, id, now - CLAIM_MS, now).changes > 0) {
+  if (d.prepare(`DELETE FROM wakeups WHERE session_id = ? AND id = ? AND sent_at IS NULL AND ${CLAIM_FREE}`).run(sessionId, id, ...claimFree(now)).changes > 0) {
     changed();
     return "cancelled";
   }
@@ -287,7 +293,7 @@ export function cancelWakeup(sessionId: string, id: string, now: number): "cance
 export function triggerWakeupNow(sessionId: string, id: string, now: number): "triggered" | "sending" | "not_found" {
   const d = existingDb();
   if (!d) return "not_found";
-  if (d.prepare(`UPDATE wakeups SET early = 1 WHERE session_id = ? AND id = ? AND sent_at IS NULL AND ${CLAIM_FREE}`).run(sessionId, id, now - CLAIM_MS, now).changes > 0) {
+  if (d.prepare(`UPDATE wakeups SET early = 1 WHERE session_id = ? AND id = ? AND sent_at IS NULL AND ${CLAIM_FREE}`).run(sessionId, id, ...claimFree(now)).changes > 0) {
     changed();
     return "triggered";
   }
