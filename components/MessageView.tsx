@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useState, useId, useRef, useEffect, useLayoutEffect, useMemo, useCallback, useContext, type ComponentProps } from "react";
-import { Copy, Check, GitFork, CornerUpLeft, ChevronRight, ChevronDown, Brain, EyeOff, CircleAlert, CircleSlash, Clock, LoaderCircle, FileText, Search, FileEdit, Terminal, CheckSquare, Bot, Code2, Globe, MessagesSquare, Wrench, Volume2, Square, Trash2, Paperclip, RotateCcw, ImageUp, ListOrdered, WifiOff, Lock, Hourglass, TimerOff, TriangleAlert, CircleQuestionMark, RefreshCw } from "lucide-react";
+import { AlarmClock, Copy, Check, GitFork, CornerUpLeft, ChevronRight, ChevronDown, Brain, EyeOff, CircleAlert, CircleSlash, Clock, LoaderCircle, FileText, Search, FileEdit, Terminal, CheckSquare, Bot, Code2, Globe, MessagesSquare, Wrench, Volume2, Square, Trash2, Paperclip, RotateCcw, ImageUp, ListOrdered, WifiOff, Lock, Hourglass, TimerOff, TriangleAlert, CircleQuestionMark, RefreshCw } from "lucide-react";
 import { MarkdownBody } from "./MarkdownBody";
 import { WorkspaceFileContext } from "@/lib/workspace-file-context";
 import { AgentLinkContext, agentLinkIds } from "../lib/agent-links";
@@ -25,7 +25,8 @@ import { HubResultPanel } from "./MessageView-hub-panel";
 import { OriginMessageView } from "./OriginMessageView";
 import { SessionLink } from "./SessionLink";
 import { resolveSessionRef } from "@/lib/session-names";
-import type { SessionOriginRef } from "@/lib/message-origin";
+import { splitOriginHeader, type SessionOriginRef } from "@/lib/message-origin";
+import { formatWakeupClock } from "@/lib/work-summary";
 import { isMessageOverflowing } from "@/lib/message-overflow";
 import { getResultDiff, PairedDiffResult, PairedResult } from "./MessageView-diff-view";
 import {
@@ -1023,6 +1024,8 @@ export function HeldMessageView({ held, hostLabel, onDelete, onRetry, onRetryNow
   onRetryNow?: () => void;
 }) {
   const { t, locale } = useI18n();
+  const wakeupOrigin = held.origin?.kind === "wakeup" ? held.origin : null;
+  const wakeupBody = wakeupOrigin ? splitOriginHeader(held.message)?.body ?? held.message : held.message;
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   // A queued message that is on its way would flash here before becoming omp's queue chip; one known not to be queued
   // (failed, host offline) shows at once, and an idle prompt always does. Once shown, it stays shown.
@@ -1051,7 +1054,13 @@ export function HeldMessageView({ held, hostLabel, onDelete, onRetry, onRetryNow
             maxHeight: USER_BUBBLE_MAX_HEIGHT, overflowY: "auto",
           }}
         >
-          {held.origin?.kind === "session" && held.origin.session ? (
+          {wakeupOrigin ? (
+            <div style={{ marginBottom: 6, color: "var(--text-dim)", fontSize: 11 }}>
+              <AlarmClock size={11} strokeWidth={1.8} aria-hidden style={{ display: "inline", verticalAlign: "-1.5px", marginRight: 4 }} />
+              <strong>{t("originMessage.wakeup")}</strong>
+              {wakeupOrigin.wakeup ? <> · {t("originMessage.wakeupSetAt", { time: formatWakeupClock(Date.parse(wakeupOrigin.wakeup.setAt), locale) })}</> : null}
+            </div>
+          ) : held.origin?.kind === "session" && held.origin.session ? (
             <div style={{ marginBottom: 6, color: "var(--text-dim)", fontSize: 11 }}>
               From <SessionLink session={held.origin.session} />
             </div>
@@ -1067,7 +1076,9 @@ export function HeldMessageView({ held, hostLabel, onDelete, onRetry, onRetryNow
               ))}
             </div>
           ) : null}
-          {held.message && <SafeMarkdownBody className="markdown-user-message">{held.message}</SafeMarkdownBody>}
+          {held.message && (wakeupOrigin
+            ? <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{wakeupBody}</div>
+            : <SafeMarkdownBody className="markdown-user-message">{held.message}</SafeMarkdownBody>)}
           {held.uploads?.length ? (
             <div style={{ display: "flex", alignItems: "center", gap: 4, marginTop: 4, fontSize: 11 }}>
               <Paperclip size={11} strokeWidth={1.8} aria-hidden />

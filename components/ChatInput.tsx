@@ -97,9 +97,24 @@ import { useWordPrediction, type PredictWord, type PredictWordFeedback } from "@
 import { acceptGhost } from "@/lib/word-prediction";
 import { GhostMirror } from "@/components/GhostMirror";
 import { useI18n } from "@/lib/i18n";
+import { splitOriginHeader, type MessageOrigin } from "@/lib/message-origin";
 import { selectableThinkingLevels, DEFAULT_THINKING_LEVELS } from "@/lib/thinking-levels";
 import type { ToolPreset } from "@/lib/tool-presets";
 import { getToolPresetToolCount } from "@/lib/tool-presets";
+
+/** The chip prefix before a queued message's text: its source, or `Wake-up ·` for a wake-up. */
+function queuedOriginPrefix(origin: MessageOrigin | null | undefined, t: (key: string) => string): string {
+  if (!origin) return "";
+  if (origin.kind === "session" && origin.session) return `[From ${origin.session.name?.trim() || "Untitled session"}] `;
+  if (origin.kind === "github" && origin.github) return `[${origin.github.repo}#${origin.github.number}] `;
+  if (origin.kind === "wakeup") return `${t("originMessage.wakeup")} · `;
+  return "";
+}
+
+/** The queued message's text without a wake-up's bracketed header. */
+function queuedOriginText(origin: MessageOrigin | null | undefined, text: string): string {
+  return origin?.kind === "wakeup" ? splitOriginHeader(text)?.body ?? text : text;
+}
 
 function ThinkingGlyph({ level }: { level: string }) {
   if (!DEFAULT_THINKING_LEVELS.includes(level)) return null;
@@ -3237,7 +3252,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                     {firstQueued?.kind === "steer" ? t("chatInput.queuedSteer") : t("chatInput.queuedFollowUp")}
                   </span>
                   <span
-                    title={firstQueued?.text}
+                    title={queuedOriginText(firstQueued?.origin, firstQueued?.text ?? "")}
                     style={{
                       flex: 1,
                       minWidth: 0,
@@ -3248,12 +3263,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                       color: "var(--text-muted)",
                     }}
                   >
-                    {firstQueued?.origin?.kind === "session" && firstQueued.origin.session
-                      ? `[From ${firstQueued.origin.session.name?.trim() || "Untitled session"}] `
-                      : firstQueued?.origin?.kind === "github" && firstQueued.origin.github
-                        ? `[${firstQueued.origin.github.repo}#${firstQueued.origin.github.number}] `
-                        : ""}
-                    {firstQueued?.text}
+                    {queuedOriginPrefix(firstQueued?.origin, t)}
+                    {queuedOriginText(firstQueued?.origin, firstQueued?.text ?? "")}
                   </span>
                   <QueuedActionButton disabled={queueActionPending || !onRemoveQueuedMessage} onClick={handleQueuedEdit} title={t("chatInput.queuedEditTitle")}>
                     {t("chatInput.queuedEdit")}
@@ -3332,12 +3343,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                           textTransform: "none",
                         }}
                       >
-                        {firstQueued.origin?.kind === "session" && firstQueued.origin.session
-                          ? `[From ${firstQueued.origin.session.name?.trim() || "Untitled session"}] `
-                          : firstQueued.origin?.kind === "github" && firstQueued.origin.github
-                            ? `[${firstQueued.origin.github.repo}#${firstQueued.origin.github.number}] `
-                            : ""}
-                        {firstQueued.kind === "steer" ? `[${t("chatInput.queuedSteer")}] ` : ""}{firstQueued.text}
+                        {queuedOriginPrefix(firstQueued.origin, t)}
+                        {firstQueued.kind === "steer" ? `[${t("chatInput.queuedSteer")}] ` : ""}{queuedOriginText(firstQueued.origin, firstQueued.text)}
                       </span>
                     )}
                   </button>
@@ -3408,9 +3415,13 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                           <span style={{ flexShrink: 0, color: "var(--text-dim)", fontSize: 10 }}>
                             {entry.origin.github.repo}#{entry.origin.github.number}
                           </span>
+                        ) : entry.origin?.kind === "wakeup" ? (
+                          <span style={{ flexShrink: 0, color: "var(--text-dim)", fontSize: 10 }}>
+                            {t("originMessage.wakeup")}
+                          </span>
                         ) : null}
                         <span
-                          title={entry.text}
+                          title={queuedOriginText(entry.origin, entry.text)}
                           style={{
                             flex: 1,
                             minWidth: 0,
@@ -3422,7 +3433,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                             fontSize: 11.5,
                           }}
                         >
-                          {entry.text}
+                          {queuedOriginText(entry.origin, entry.text)}
                         </span>
                         <QueuedActionButton disabled={queueActionPending || !onRemoveQueuedMessage} onClick={() => void handleQueueAction(entry, "edit")} title={t("chatInput.queuedEditTitle")}>
                           {t("chatInput.queuedEdit")}

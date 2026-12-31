@@ -14,6 +14,8 @@ export interface SessionListSnapshot {
   sessions: SessionInfo[];
   runningSessionIds: string[];
   runningSessions: RunningRpcSession[];
+  /** Agent tools are off, so pending wake-ups shown in `sessions` are paused (only set by a live list). */
+  wakeupsPaused?: boolean;
   /** Where `sessions` came from: nothing yet, this browser's cache, or the server. */
   source: SessionListSource;
   /** When the server produced these rows (the cache's save time for cached rows); null before that. */

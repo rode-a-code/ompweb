@@ -335,6 +335,38 @@ test("renders single queued prompt in compact bar", () => {
   assert.match(html, />(Steer|chatInput\.queuedSteerAction)</);
 });
 
+const WAKEUP_QUEUED_TEXT = "[Wake-up you set for yourself on 2026-12-30 at 19:31, due 2026-12-30T23:50:00+01:00. Sent by omp-web, not typed by the user.]\n\nCheck the deploy";
+const WAKEUP_QUEUED_ORIGIN = { v: 1, kind: "wakeup", sentAt: "2026-12-30T18:31:00.000Z", wakeup: { id: "w1", dueAt: "2026-12-30T23:50:00+01:00", setAt: new Date(2026, 11, 30, 19, 31).toISOString() } };
+
+test("a queued wake-up chip uses the wake-up wording and never the bracketed header", () => {
+  const html = renderToStaticMarkup(React.createElement(ChatInput, {
+    async onSend() { return { status: "accepted" }; },
+    onAbort() {},
+    isStreaming: true,
+    queuedMessages: { followUp: [WAKEUP_QUEUED_TEXT], steering: [], messageOrigins: { followUp: [WAKEUP_QUEUED_ORIGIN], steering: [] } },
+  }));
+  assert.match(html, /Wake-up · /);
+  assert.match(html, /Check the deploy/);
+  assert.doesNotMatch(html, /\[Wake-up you set/);
+});
+
+test("a collapsed list of queued messages shows the first wake-up without its header", () => {
+  const html = renderToStaticMarkup(React.createElement(ChatInput, {
+    async onSend() { return { status: "accepted" }; },
+    onAbort() {},
+    isStreaming: true,
+    queuedMessages: {
+      followUp: [WAKEUP_QUEUED_TEXT, "ordinary follow-up"],
+      steering: [],
+      messageOrigins: { followUp: [WAKEUP_QUEUED_ORIGIN, null], steering: [] },
+    },
+  }));
+  assert.match(html, /\(2\)/);
+  assert.match(html, /Wake-up · /);
+  assert.match(html, /Check the deploy/);
+  assert.doesNotMatch(html, /\[Wake-up you set/);
+});
+
 test("keeps editing and deletion but hides Steer for a single queued steer", () => {
   const html = renderToStaticMarkup(
     React.createElement(ChatInput, {

@@ -4,8 +4,10 @@ import { FOCUS_COMPOSER_EVENT, OPEN_MODEL_PICKER_EVENT, registerAbortHandler } f
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { ArrowDown, ChevronsDown, ChevronUp, Loader2, Paperclip, Square } from "lucide-react";
-import type { AgentMessage, SessionInfo, SessionTreeNode, ToolResultMessage, UiCustomFrame } from "@/lib/types";
+import type { AgentMessage, SessionInfo, SessionTreeNode, SessionWakeup, ToolResultMessage, UiCustomFrame } from "@/lib/types";
 import { translate, useI18n } from "@/lib/i18n";
+import { formatApiError, type ApiErrorPayload } from "@/lib/i18n/api-error";
+import { isRecord } from "@/lib/type-guards";
 import { assignTurnKeys, collectToolResults, isPrelude, isUnfinishedTurn, planMessageReveal, planTranscriptRows, planTurnFold, planTurnSegments, splitTurns, type TranscriptRow, type Turn, type TurnKey } from "@/lib/chat-transcript-plan";
 import { currentRunStart, INITIAL_FOLD_STATE, nextFoldState, sendingSince, withLiveMessages } from "@/lib/chat-run";
 import { turnStartsOpen, type ProcessDetails } from "@/lib/process-details-pref";
@@ -21,8 +23,9 @@ import { ExtensionDialog } from "./ExtensionDialog";
 import { SubagentTranscript } from "./SubagentTranscript";
 import { ChatMinimap, useMessageRefs } from "./ChatMinimap";
 import { ComposerPanels, transcriptMinHeight } from "./ComposerPanels";
-import { WorkPanelBody, WorkPopover, useWorkRowVisible, type WorkPanelBodyProps } from "./WorkPanel";
-import { hasWork, workSummary } from "@/lib/work-summary";
+import { WorkPanelBody, WorkPopover, useWorkRowVisible, type WakeupAction, type WorkPanelBodyProps } from "./WorkPanel";
+import { hasWork, mergeWakeupAnswer, viewWakeups, workSummary, type WakeupOverride } from "@/lib/work-summary";
+import { useSessionListRow, useWakeupsPaused } from "@/hooks/useSessionList";
 import { CacheStatusBanner } from "./CacheStatusBanner";
 import { SessionLoadProgressText } from "./SessionLoadProgressText";
 import { formatBytes } from "./HostResources";
@@ -199,7 +202,7 @@ const CHAT_COLUMN_MAX_WIDTH_DESKTOP = `min(${CHAT_COLUMN_MAX_WIDTH}px, calc(100%
 const LOAD_MORE_ROOT_MARGIN = "400px 0px 0px 0px";
 
 function getUserInputText(message: AgentMessage): string | null {
-  if (message.role !== "user") return null;
+  if (message.role !== "user" || message.origin) return null;
   if (typeof message.content === "string") {
     const text = message.content.trim();
     return text.length > 0 ? text : null;
@@ -210,6 +213,48 @@ function getUserInputText(message: AgentMessage): string | null {
     .join("\n")
     .trim();
   return text.length > 0 ? text : null;
+}
+
+/** ArrowUp history: the newest non-origin user texts, at most 50. Origin messages (wake-ups, other sessions, GitHub) are not the user's typing. */
+export function buildInputHistory(messages: AgentMessage[]): string[] {
+  const seen = new Set<string>();
+  const history: string[] = [];
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const text = getUserInputText(messages[i]);
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    history.push(text);
+    if (history.length >= 50) break;
+  }
+  return history.reverse();
+}
+
+function parseWakeupList(value: unknown): SessionWakeup[] | null {
+  if (!Array.isArray(value)) return null;
+  const wakeups: SessionWakeup[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry) || typeof entry.id !== "string" || !Number.isFinite(entry.dueAt) || !Number.isFinite(entry.createdAt) || typeof entry.note !== "string") return null;
+    wakeups.push({ id: entry.id, dueAt: entry.dueAt as number, createdAt: entry.createdAt as number, note: entry.note });
+  }
+  return wakeups;
+}
+
+/** POST one wake-up action; a refusal carries the server's translated error, success the pending list from the answer. */
+export async function postWakeupAction(sessionId: string, wakeupId: string, action: "now" | "cancel"): Promise<{ ok: true; wakeups: SessionWakeup[] } | { ok: false; error: string }> {
+  try {
+    const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/wakeups`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: wakeupId, action }),
+    });
+    const body: unknown = await response.json().catch(() => null);
+    if (!response.ok) return { ok: false, error: formatApiError(isRecord(body) ? body as ApiErrorPayload : null) };
+    const wakeups = parseWakeupList(isRecord(body) ? body.wakeups : undefined);
+    if (!wakeups) return { ok: false, error: formatApiError(null) };
+    return { ok: true, wakeups };
+  } catch {
+    return { ok: false, error: formatApiError(null) };
+  }
 }
 
 /**
@@ -903,18 +948,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
 
   const { isDragOver, handleDragEnter, handleDragOver, handleDragLeave, handleDrop } = useDragDrop(onDrop);
 
-  const inputHistory = useMemo(() => {
-    const seen = new Set<string>();
-    const history: string[] = [];
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      const text = getUserInputText(messages[i]);
-      if (!text || seen.has(text)) continue;
-      seen.add(text);
-      history.push(text);
-      if (history.length >= 50) break;
-    }
-    return history.reverse();
-  }, [messages]);
+  const inputHistory = useMemo(() => buildInputHistory(messages), [messages]);
   const conversationMeta = useMemo(() => {
     const toolResultsMap = collectToolResults(messages);
     let hasCompaction = false;
@@ -1051,7 +1085,30 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
   // From the composer: the focus and the draft stay where they are.
   const dismissWorkPanel = useCallback(() => setWorkPanelOpen(false), []);
   const toggleWorkPanel = useCallback(() => setWorkPanelOpen((open) => !open), []);
-  const workToShow = hasWork(todoPhases, subagents);
+  // The open chat reads its wake-ups from the shared session list (not the stale session prop); a cancelled entry stays out
+  // of the answer until the delayed list refresh no longer names it.
+  const wakeupHostId = session?.hostId ?? newSessionHostId ?? "local";
+  const wakeupSessionId = sessionIdRef.current ?? session?.id ?? undefined;
+  const wakeupKey = wakeupSessionId ? `${wakeupHostId}:${wakeupSessionId}` : null;
+  const listedSession = useSessionListRow(wakeupSessionId, wakeupHostId);
+  const wakeupsPaused = useWakeupsPaused();
+  const [wakeupOverride, setWakeupOverride] = useState<WakeupOverride | null>(null);
+  const wakeupView = useMemo(
+    () => viewWakeups(listedSession ? listedSession.wakeups ?? [] : null, wakeupOverride, wakeupKey),
+    [listedSession, wakeupOverride, wakeupKey],
+  );
+  const wakeups = wakeupView.wakeups;
+  const wakeupsRef = useRef(wakeups);
+  wakeupsRef.current = wakeups;
+  useEffect(() => { if (wakeupView.settled) setWakeupOverride(null); }, [wakeupView.settled]);
+  const handleWakeupAction: WakeupAction = useCallback(async (id, action) => {
+    if (!wakeupSessionId || !wakeupKey) return t("errors.generic");
+    const answer = await postWakeupAction(wakeupSessionId, id, action);
+    if (!answer.ok) return answer.error;
+    setWakeupOverride((previous) => mergeWakeupAnswer(previous, wakeupKey, wakeupsRef.current, answer.wakeups));
+    return null;
+  }, [wakeupSessionId, wakeupKey, t]);
+  const workToShow = hasWork(todoPhases, subagents, wakeups);
   useEffect(() => { if (!workToShow) setWorkPanelOpen(false); }, [workToShow]);
   useEffect(() => { setWorkPanelOpen(false); }, [sessionKeyForPaging]);
   useEffect(() => { if (composerMinimized) setWorkPanelOpen(false); }, [composerMinimized]);
@@ -1245,7 +1302,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
   // The live status sits in the work row whenever the row is shown (ComposerPanels); only then is the standalone ChatInput
   // status bar suppressed. With no row (nothing to show, or a phone's keyboard up), or in the minimized pill bar (which keeps
   // composerStatusText below), the bar stays so the status is never hidden (#245).
-  const workRow = useWorkRowVisible(todoPhases, subagents, workPanelOpen);
+  const workRow = useWorkRowVisible(todoPhases, subagents, workPanelOpen, wakeups);
   const hasStatusHostRow = workRow.visible;
   // A goal bar collapsed with its × comes back from the icon beside the composer chevron.
   const showGoal = goalControls.goal && goalControls.collapsed ? () => goalControls.setCollapsed(false) : undefined;
@@ -1368,6 +1425,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
     sessionId: session?.id ?? sessionIdRef.current ?? undefined,
     canCommand: cacheState === "live" && !externalRunActive,
     still: cacheState !== "live",
+    wakeups, wakeupsPaused, onWakeupAction: handleWakeupAction, wakeupsEnabled: cacheState === "live",
   };
   const shell = (body: ReactNode) => (
     <SpeechSynthesisProvider value={tts}>
@@ -1773,6 +1831,8 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
             <ComposerPanels
               todoPhases={todoPhases}
               subagents={subagents}
+              wakeups={wakeups}
+              wakeupsPaused={wakeupsPaused}
               btw={btwPanel}
               runActive={runActive}
               runStartedAt={runStatus ? runStatus.startedAt : undefined}

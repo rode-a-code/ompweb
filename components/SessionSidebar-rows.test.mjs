@@ -4,6 +4,8 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 const { PinnedSessionsGroup } = await import("./SessionSidebar-rows.tsx");
+const { translate } = await import("../lib/i18n/index.tsx");
+const { formatResetClock } = await import("./ChatInput-banners.tsx");
 
 const noop = () => {};
 const session = (id) => ({
@@ -17,8 +19,8 @@ const session = (id) => ({
   firstMessage: id,
 });
 
-const renderPinnedRows = ({ running = [], awaiting = [], unread = [], hostNodes }) => renderToStaticMarkup(React.createElement(PinnedSessionsGroup, {
-  sessions: [session("done"), session("idle")],
+const renderPinnedRows = ({ running = [], awaiting = [], unread = [], hostNodes, sessions = [session("done"), session("idle")] }) => renderToStaticMarkup(React.createElement(PinnedSessionsGroup, {
+  sessions,
   collapsed: false,
   onToggleCollapsed: noop,
   selectedSessionId: null,
@@ -28,11 +30,34 @@ const renderPinnedRows = ({ running = [], awaiting = [], unread = [], hostNodes 
   exitedSessions: new Map(),
   relativeTimeNow: Date.parse("2026-01-02T00:00:00.000Z"),
   onSelectSession: noop,
-  pinnedSessionIds: new Set(["done", "idle"]),
+  pinnedSessionIds: new Set(sessions.map((item) => item.id)),
   onToggleSessionPin: noop,
   parentSessionIds: new Set(),
   hostNodes,
 }));
+
+test("a sidebar row shows one clock for the nearer of its scheduled prompt and wake-up", () => {
+  const now = Date.parse("2026-01-02T00:00:00.000Z");
+  const wakeupDue = now + 10 * 60_000;
+  const laterScheduled = now + 20 * 60_000;
+  const earlierScheduled = now + 5 * 60_000;
+  const wakeupLabel = translate("sessionSidebar.wakesUpAt", { time: formatResetClock(wakeupDue, now) });
+  const scheduledLabel = translate("sessionSidebar.scheduledPromptAt", { time: formatResetClock(laterScheduled, now) });
+  const earlierLabel = translate("sessionSidebar.scheduledPromptAt", { time: formatResetClock(earlierScheduled, now) });
+  const wakeup = { id: "w1", dueAt: wakeupDue, createdAt: now, note: "Check" };
+
+  const onlyWakeup = renderPinnedRows({ sessions: [{ ...session("done"), wakeups: [wakeup] }] });
+  assert.ok(onlyWakeup.includes(`title="${wakeupLabel}"`));
+  assert.equal(onlyWakeup.split(`title="${wakeupLabel}"`).length - 1, 1, "one clock");
+
+  const wakeupFirst = renderPinnedRows({ sessions: [{ ...session("done"), wakeups: [wakeup], scheduledPrompt: { dueAt: laterScheduled, usageReset: false } }] });
+  assert.ok(wakeupFirst.includes(`title="${wakeupLabel}"`));
+  assert.equal(wakeupFirst.includes(scheduledLabel), false, "the later scheduled prompt has no second clock");
+
+  const scheduledFirst = renderPinnedRows({ sessions: [{ ...session("done"), wakeups: [wakeup], scheduledPrompt: { dueAt: earlierScheduled, usageReset: false } }] });
+  assert.ok(scheduledFirst.includes(`title="${earlierLabel}"`));
+  assert.equal(scheduledFirst.includes(wakeupLabel), false, "the later wake-up has no second clock");
+});
 
 test("pinned rows show the finished-and-not-opened check like workspace rows", () => {
   const html = renderPinnedRows({ unread: ["done"] });

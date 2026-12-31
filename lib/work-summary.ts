@@ -3,6 +3,7 @@
 
 import type { TodoItem, TodoPhase } from "./pi-types";
 import { isRunningSubagent, type SubagentInfo } from "./subagent-types";
+import type { SessionWakeup } from "./types";
 
 export interface WorkSummary {
   /** Every task of every phase, in order. */
@@ -46,7 +47,83 @@ export function workSummary(todoPhases: TodoPhase[], subagents: SubagentInfo[], 
   };
 }
 
-/** Whether there is anything for the row, the sheet and the Activity tab to show: a task (a phase without tasks does not count) or a subagent. */
-export function hasWork(todoPhases: TodoPhase[], subagents: SubagentInfo[]): boolean {
-  return subagents.length > 0 || todoPhases.some((phase) => phase.tasks.length > 0);
+/** Whether there is anything for the row, the sheet and the Activity tab to show: a task (a phase without tasks does not count), a subagent or a pending wake-up. */
+export function hasWork(todoPhases: TodoPhase[], subagents: SubagentInfo[], wakeups: SessionWakeup[] = []): boolean {
+  return wakeups.length > 0 || subagents.length > 0 || todoPhases.some((phase) => phase.tasks.length > 0);
+}
+
+export interface WakeupSummary {
+  /** Pending wake-ups, soonest first. */
+  wakeups: SessionWakeup[];
+  next: SessionWakeup | null;
+  /** Pending wake-ups beyond the next one. */
+  more: number;
+}
+
+export function wakeupSummary(wakeups: SessionWakeup[] | undefined): WakeupSummary {
+  const sorted = [...(wakeups ?? [])].sort((left, right) => left.dueAt - right.dueAt || left.createdAt - right.createdAt || left.id.localeCompare(right.id));
+  return { wakeups: sorted, next: sorted[0] ?? null, more: Math.max(0, sorted.length - 1) };
+}
+
+function dayNumber(date: Date): number {
+  return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86_400_000;
+}
+
+/** `23:50` in the browser's locale, always 24-hour so the row keeps its width. */
+export function formatWakeupClock(atMs: number, locale?: string): string {
+  return new Intl.DateTimeFormat(locale || undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(atMs));
+}
+
+/** `23:50`, `tomorrow 07:00`, `Fri 07:00` or `3 Jan 07:00`, from local calendar days. */
+export function formatWakeupWhen(dueAt: number, now: number, locale: string | undefined, tomorrow: string): string {
+  const due = new Date(dueAt);
+  const time = formatWakeupClock(dueAt, locale);
+  const days = dayNumber(due) - dayNumber(new Date(now));
+  if (days === 0) return time;
+  if (days === 1) return `${tomorrow} ${time}`;
+  if (days > 1 && days < 7) {
+    const weekday = new Intl.DateTimeFormat(locale || undefined, { weekday: "short" }).format(due);
+    return `${weekday} ${time}`;
+  }
+  const date = new Intl.DateTimeFormat(locale === "en" ? "en-GB" : locale || undefined, { day: "numeric", month: "short" }).format(due);
+  return `${date} ${time}`;
+}
+
+export interface WakeupCountdown {
+  days: number;
+  hours: number;
+  minutes: number;
+  due: boolean;
+}
+
+/** Whole minutes until `dueAt`; `due` once it has passed. */
+export function wakeupCountdown(dueAt: number, now: number): WakeupCountdown {
+  const ms = dueAt - now;
+  if (ms <= 0) return { days: 0, hours: 0, minutes: 0, due: true };
+  const total = Math.floor(ms / 60_000);
+  return { days: Math.floor(total / 1_440), hours: Math.floor((total % 1_440) / 60), minutes: total % 60, due: false };
+}
+
+/** One action's answer versus the pending list at that moment: ids the answer dropped stay hidden until the list catches up. */
+export interface WakeupOverride {
+  key: string;
+  wakeups: SessionWakeup[];
+  retired: string[];
+}
+
+export function mergeWakeupAnswer(previous: WakeupOverride | null, key: string, shown: SessionWakeup[], next: SessionWakeup[]): WakeupOverride {
+  const kept = new Set(next.map((wakeup) => wakeup.id));
+  const retired = new Set(previous?.key === key ? previous.retired : []);
+  for (const wakeup of shown) if (!kept.has(wakeup.id)) retired.add(wakeup.id);
+  for (const id of kept) retired.delete(id);
+  return { key, wakeups: next, retired: [...retired] };
+}
+
+/** What the chat shows now: the action answer while a stale list still names a retired id; `settled` once the list caught up. */
+export function viewWakeups(listed: SessionWakeup[] | null, override: WakeupOverride | null, key: string | null): { wakeups: SessionWakeup[]; settled: boolean } {
+  if (!override) return { wakeups: listed ?? [], settled: false };
+  if (!key || override.key !== key) return { wakeups: listed ?? [], settled: true };
+  if (listed === null) return { wakeups: override.wakeups, settled: false };
+  if (override.retired.some((id) => listed.some((wakeup) => wakeup.id === id))) return { wakeups: override.wakeups, settled: false };
+  return { wakeups: listed, settled: true };
 }

@@ -6369,6 +6369,7 @@ html[data-touch-targets="accessible"] :is(.extension-choice, .extension-field) {
 .work-quiet:hover { background: var(--bg-hover); }
 .work-quiet > .work-icon { flex: none; color: var(--status-success); }
 .work-quiet.is-unfinished > .work-icon { color: var(--text-dim); }
+.work-quiet.is-wakeup > .work-icon { color: var(--text-muted); }
 .work-quiet > .work-chevron { flex: none; color: var(--text-dim); }
 .work-ellipsis { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A live status that is not a run (a shell command, compaction) takes the summary's place: the composer bar's own dot. */
@@ -6610,6 +6611,26 @@ html[data-touch-targets="accessible"] :is(.extension-choice, .extension-field) {
 /* Failed ones come first and are marked. */
 .work-finished > .is-failed .work-finished-id { color: var(--status-error); }
 
+.work-wakeups { display: grid; gap: 6px; min-width: 0; }
+.work-wakeups-title { margin: 0; color: var(--text-dim); font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+.work-wakeups-paused { color: var(--status-warning); font-size: 11.5px; }
+.work-wakeup-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.work-wakeup { display: grid; gap: 5px; min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--bg-subtle); }
+.work-wakeup-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; color: var(--text-muted); font-size: 12px; }
+.work-wakeup-head > svg { flex: none; color: var(--text-dim); }
+.work-wakeup-time { color: var(--text); font-weight: 600; }
+.work-wakeup-in { color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.work-wakeup-note { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; margin: 0; padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-size: 12.5px; line-height: 1.45; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; cursor: pointer; }
+.work-wakeup-note.is-open { display: block; -webkit-line-clamp: unset; overflow: visible; }
+.work-wakeup-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.work-wakeup-action { min-width: 0; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--bg); color: var(--text-muted); font: inherit; font-size: 11.5px; cursor: pointer; }
+.work-wakeup-action:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
+.work-wakeup-action:disabled { opacity: 0.45; cursor: default; }
+.work-wakeup-now:not(:disabled) { color: var(--accent); }
+.work-wakeup-cancel:not(:disabled), .work-wakeup-cancel.is-armed { color: var(--status-error); }
+.work-wakeup-cancel.is-armed { border-color: var(--status-error); background: color-mix(in srgb, var(--status-error) 12%, transparent); }
+.work-wakeup-error { color: var(--status-error); font-size: 11.5px; overflow-wrap: anywhere; }
+
 /* The in-chat work popover: an absolute overlay in the composer wrapper over the end of the transcript, directly above
    the row, in the chat column's width. Non-modal: it takes no veil, focus trap or scroll lock. Its max-height is
    corrected inline to the room between the chat header and the row (and the visible height with a keyboard); the CSS
@@ -6667,6 +6688,7 @@ html[data-touch-targets="accessible"] :is(.extension-choice, .extension-field) {
   .work-message-send { width: 40px; }
   .work-fold-head { min-height: 36px; }
   .work-popover-close { width: 44px; height: 44px; }
+  .work-wakeup-action { min-height: 40px; padding: 0 12px; font-size: 12.5px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

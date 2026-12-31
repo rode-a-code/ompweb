@@ -1508,9 +1508,14 @@ const SessionItem = memo(function SessionItem({
                 </span>
               </>
             )}
-            {session.scheduledPrompt && (() => {
-              const time = formatResetClock(session.scheduledPrompt.dueAt, relativeTimeNow);
-              const label = session.scheduledPrompt.usageReset ? t("sessionSidebar.continuesAt", { time }) : t("sessionSidebar.scheduledPromptAt", { time });
+            {(session.scheduledPrompt || session.wakeups?.length) && (() => {
+              const wakeupAt = session.wakeups?.reduce((soonest, wakeup) => Math.min(soonest, wakeup.dueAt), Number.POSITIVE_INFINITY) ?? Number.POSITIVE_INFINITY;
+              const scheduled = session.scheduledPrompt;
+              const useWakeup = wakeupAt < (scheduled?.dueAt ?? Number.POSITIVE_INFINITY);
+              const time = formatResetClock(useWakeup ? wakeupAt : scheduled!.dueAt, relativeTimeNow);
+              const label = useWakeup
+                ? t("sessionSidebar.wakesUpAt", { time })
+                : scheduled!.usageReset ? t("sessionSidebar.continuesAt", { time }) : t("sessionSidebar.scheduledPromptAt", { time });
               return (
                 <span role="img" title={label} aria-label={label} style={{ display: "inline-flex", flexShrink: 0, marginLeft: 5, color: "var(--text-dim)" }}>
                   <Clock size={11} strokeWidth={2.2} aria-hidden="true" />

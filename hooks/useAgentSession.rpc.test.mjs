@@ -423,6 +423,7 @@ mock.module("@/components/ui/toast", () => ({
 const { useAgentSession, thinkingConfirmDeadline, THINKING_COALESCE_MS, resetThinkingDelivery } = await import("../hooks/useAgentSession.ts");
 const { selectSessionHistory } = await import("@/lib/session-sync");
 const { publishSessionsChanged } = await import("@/lib/session-change-bus");
+const { publishSessionList, resetSessionListStoreForTests } = await import("@/lib/session-list-store");
 const { AgentSessionWrapper } = await import("@/lib/rpc-manager");
 // Wrappers built directly need an online host: this machine's, as its daemon answers, minus spawning.
 const onlineHost = {
@@ -681,6 +682,47 @@ test("the queue panel shows omp's snapshot on load and follows queue_update, not
   assert.deepEqual(w.latest.queuedMessages, { steering: ["from another device"], followUp: ["later"] });
   await act(() => es.emit({ type: "queue_update", steering: [], followUp: ["later"] }));
   assert.deepEqual(w.latest.queuedMessages, { steering: [], followUp: ["later"] });
+});
+
+test("a list refresh reaches an open chat whose session prop did not change, and a cancelled wake-up does not flash back", async (t) => {
+  resetWorld();
+  resetSessionListStoreForTests();
+  t.after(() => resetSessionListStoreForTests());
+  const sid = "wakeups-chat";
+  primeSession(sid, [userMsg("u0", "loaded question")]);
+  const wakeup = { id: "w1", dueAt: Date.now() + 3_600_000, createdAt: Date.now(), note: "Check the deploy" };
+  world.respond = (method, url) => (method === "POST" && url === `/api/sessions/${sid}/wakeups` ? jsonResponse(200, { wakeups: [] }) : null);
+  const view = ownRoot(render(React.createElement(ChatWindow, { session: sessionInfo(sid), newSessionCwd: null }), { wrapper: TestRoot }));
+  await settle();
+  assert.equal(view.container.querySelector("[data-work-row]"), null, "no row without work");
+  await act(async () => {
+    publishSessionList({ sessions: [{ ...sessionInfo(sid), wakeups: [wakeup] }], source: "live" });
+  });
+  const row = view.container.querySelector("[data-work-row] button.work-row-button");
+  assert.ok(row, "the list refresh alone brings the row to the open chat");
+  assert.match(row.textContent, /Wakes up at/);
+  assert.match(row.textContent, /Check the deploy/);
+
+  await act(async () => { fireEvent.click(row); });
+  const popover = view.container.querySelector("#work-popover");
+  assert.ok(popover);
+  await act(async () => { fireEvent.click(within(popover).getByRole("button", { name: "Cancel" })); });
+  await act(async () => { fireEvent.click(within(popover).getByRole("button", { name: "Cancel?" })); });
+  await act(async () => { await sleep(20); });
+  assert.equal(view.container.querySelector("[data-work-row]"), null, "the answer takes the cancelled wake-up away at once");
+
+  await act(async () => {
+    publishSessionList({ sessions: [{ ...sessionInfo(sid), wakeups: [wakeup] }], source: "live" });
+  });
+  assert.equal(view.container.querySelector("[data-work-row]"), null, "a stale list cannot bring the cancelled wake-up back");
+
+  await act(async () => {
+    publishSessionList({ sessions: [{ ...sessionInfo(sid), wakeups: [{ ...wakeup, id: "w2", note: "New check" }] }], source: "live" });
+  });
+  const fresh = view.container.querySelector("[data-work-row] button.work-row-button");
+  assert.ok(fresh);
+  assert.match(fresh.textContent, /New check/);
+  await act(() => view.unmount());
 });
 
 test("upload ids ride the prompt and follow-up bodies; a files-only prompt is sent", async () => {
@@ -8097,6 +8139,49 @@ test("Stop takes queued input back through omp in one step, including a steer th
   assert.deepEqual(getDraft("abort-atomic")?.images, [{ data: "x", mimeType: "image/png" }, { data: "y", mimeType: "image/webp" }]);
   assert.deepEqual(w.latest.notices, []);
   clearDraft("abort-atomic");
+});
+
+test("Stop does not restore queued origin messages (a wake-up) into the draft", async () => {
+  const { getDraft, clearDraft } = await import("@/lib/draft-store");
+  const header = "[Wake-up you set for yourself on 2026-12-30 at 19:31, due 2026-12-30T23:50:00+01:00. Sent by omp-web, not typed by the user.]";
+  const text = `${header}\n\nCheck the deploy`;
+  const origin = { v: 1, kind: "wakeup", sentAt: "2026-12-30T18:31:00.000Z", wakeup: { id: "w1", dueAt: "2026-12-30T23:50:00+01:00", setAt: "2026-12-30T18:31:00.000Z" } };
+  resetWorld();
+  clearDraft("abort-wakeup");
+  primeSession("abort-wakeup", [userMsg("u0", "loaded question")]);
+  const { w } = await startRun("abort-wakeup", "hello agent");
+  world.abortRestoreQueue = {
+    steering: [],
+    followUp: [{ text, origin }, { text: "typed follow-up" }],
+  };
+  await act(async () => { await w.latest.handleAbort(); });
+  assert.equal(getDraft("abort-wakeup")?.value, "typed follow-up", "the wake-up stays out of the composer");
+  clearDraft("abort-wakeup");
+});
+
+test("the per-entry Stop fallback skips a queued wake-up named by messageOrigins", async () => {
+  const { getDraft, clearDraft } = await import("@/lib/draft-store");
+  const header = "[Wake-up you set for yourself on 2026-12-30 at 19:31, due 2026-12-30T23:50:00+01:00. Sent by omp-web, not typed by the user.]";
+  const text = `${header}\n\nCheck the deploy`;
+  const origin = { v: 1, kind: "wakeup", sentAt: "2026-12-30T18:31:00.000Z", wakeup: { id: "w1", dueAt: "2026-12-30T23:50:00+01:00", setAt: "2026-12-30T18:31:00.000Z" } };
+  resetWorld();
+  clearDraft("abort-wakeup-fallback");
+  primeSession("abort-wakeup-fallback", [userMsg("u0", "loaded question")]);
+  const { w, es } = await startRun("abort-wakeup-fallback", "hello agent");
+  await act(() => es.emit({
+    type: "queue_update",
+    steering: [text],
+    followUp: ["typed follow-up"],
+    messageOrigins: { steering: [origin], followUp: [null] },
+  }));
+  world.holds.push({
+    match: (method, _url, body) => method === "POST" && body?.type === "remove_queued_message" && body.message === "typed follow-up",
+    produce: async () => ({ value: { success: true, data: { removed: true } } }),
+  });
+  await act(async () => { await w.latest.handleAbort(); });
+  assert.equal(world.calls.some((call) => call.body?.type === "remove_queued_message" && call.body.message === text), false, "the wake-up is never withdrawn as user text");
+  assert.equal(getDraft("abort-wakeup-fallback")?.value, "typed follow-up");
+  clearDraft("abort-wakeup-fallback");
 });
 
 const isAtomicStop = (method, _url, body) => method === "POST" && body?.type === "abort_and_restore_queue";

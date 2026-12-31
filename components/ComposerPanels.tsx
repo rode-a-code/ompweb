@@ -5,6 +5,7 @@ import { Check, Copy, Loader2 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import type { SubagentInfo } from "@/hooks/useAgentSession";
 import type { GenerationSpeedInfo, SessionStatsInfo, TodoPhase } from "@/lib/pi-types";
+import type { SessionWakeup } from "@/lib/types";
 import { formatCompactNumber, formatPercent, getCacheHitRate } from "@/lib/format";
 import { isRecord } from "@/lib/type-guards";
 import type { SessionUsage, SessionUsageSums } from "@/lib/session-usage";
@@ -40,12 +41,16 @@ export function transcriptMinHeight(isMobile: boolean, requestAttached: boolean,
 }
 
 /** Session panels attached to the composer, pinned above the chat input: the active side question (`/btw`) and below it the
- * one work row (`WorkRow`: the tasks and subagents, opening the in-chat work popover). The row is 34 px in every state and
- * never comes or goes at a run's start or end: only without a task and a subagent, and on a phone while the keyboard is up
- * (`useWorkRowVisible`), which is when ChatWindow shows the lone chevron and keeps its own status bar. */
-export function ComposerPanels({ todoPhases, subagents, btw = null, runActive = false, runStartedAt, still = false, liveStatus = null, onMinimize, onShowGoal, panelOpen = false, onTogglePanel, onRowKeyDown, rowRef }: {
+ * one work row (`WorkRow`: the tasks, subagents and wake-ups, opening the in-chat work popover). The row is 34 px in every
+ * state and never comes or goes at a run's start or end: only without a task, a subagent and a wake-up, and on a phone while
+ * the keyboard is up (`useWorkRowVisible`), which is when ChatWindow shows the lone chevron and keeps its own status bar. */
+export function ComposerPanels({ todoPhases, subagents, btw = null, runActive = false, runStartedAt, still = false, liveStatus = null, wakeups, wakeupsPaused = false, onMinimize, onShowGoal, panelOpen = false, onTogglePanel, onRowKeyDown, rowRef }: {
   todoPhases: TodoPhase[];
   subagents: SubagentInfo[];
+  /** Pending wake-ups, soonest first. */
+  wakeups?: SessionWakeup[];
+  /** Agent tools are off, so pending wake-ups are paused. */
+  wakeupsPaused?: boolean;
   btw?: BtwPanelProps | null;
   /** A run of this session is on: with a task in progress and no subagent, the row shows the run on that task. */
   runActive?: boolean;
@@ -69,7 +74,7 @@ export function ComposerPanels({ todoPhases, subagents, btw = null, runActive = 
   /** The row button, for returning focus when the popover closes. */
   rowRef?: RefObject<HTMLButtonElement | null>;
 }) {
-  const row = useWorkRowVisible(todoPhases, subagents, panelOpen);
+  const row = useWorkRowVisible(todoPhases, subagents, panelOpen, wakeups);
   const summary = useMemo(() => workSummary(todoPhases, subagents, runActive), [todoPhases, subagents, runActive]);
   if (!row.visible && !btw) return null;
   return (
@@ -80,6 +85,8 @@ export function ComposerPanels({ todoPhases, subagents, btw = null, runActive = 
       {row.visible && (
         <WorkRow
           summary={summary}
+          wakeups={wakeups}
+          wakeupsPaused={wakeupsPaused}
           still={still}
           isMobile={row.isMobile}
           liveStatus={liveStatus}

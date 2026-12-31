@@ -28,6 +28,31 @@ test("held messages name every delivery leg and only offer Delete before dispatc
   }
 });
 
+test("a held wake-up shows its title, set time and plain note, never the bracketed header", () => {
+  const header = "[Wake-up you set for yourself on 2026-12-30 at 19:31, due 2026-12-30T23:50:00+01:00. Sent by omp-web, not typed by the user.]";
+  const message = `${header}\n\nCheck **the deploy**\nagain.`;
+  const setAt = new Date(2026, 11, 30, 19, 31).toISOString();
+  const origin = { v: 1, kind: "wakeup", sentAt: "2026-12-30T18:31:00.000Z", wakeup: { id: "w1", dueAt: "2026-12-30T23:50:00+01:00", setAt } };
+  const html = renderToStaticMarkup(React.createElement(HeldMessageView, {
+    held: { id: "held-wake", mode: "prompt", message, origin, createdAt: Date.now(), local: false, state: "held" },
+    onDelete() {},
+  }));
+  assert.match(html, /Wake-up/);
+  assert.match(html, /set at 19:31/);
+  assert.match(html, /Check \*\*the deploy\*\*/);
+  assert.match(html, /again\./);
+  assert.doesNotMatch(html, /<strong>the deploy<\/strong>/, "the note is plain text");
+  assert.doesNotMatch(html, /\[Wake-up you set/);
+  const withoutPayload = renderToStaticMarkup(React.createElement(HeldMessageView, {
+    held: { id: "held-wake-2", mode: "prompt", message, origin: { v: 1, kind: "wakeup", sentAt: "2026-12-30T18:31:00.000Z" }, createdAt: Date.now(), local: false, state: "held" },
+  }));
+  assert.match(withoutPayload, /Wake-up/);
+  assert.match(withoutPayload, /Check \*\*the deploy\*\*/);
+  assert.doesNotMatch(withoutPayload, /set at /);
+  assert.doesNotMatch(withoutPayload, /\[Wake-up you set/);
+});
+
+
 test("only a failed held message offers Retry, and one that may have reached omp asks first", async () => {
   const base = { id: "held", mode: "prompt", message: "Again.", createdAt: Date.now(), local: false };
   for (const state of ["sending", "waiting_host", "held", "delivering"]) {

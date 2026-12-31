@@ -4647,7 +4647,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     // over its transport limit). Known window: they exist only in the
     // response until the abort finishes, so a reload during a slow abort
     // loses them.
-    type RestoredQueue = { steering?: Array<{ text?: unknown; images?: unknown[] }>; followUp?: Array<{ text?: unknown; images?: unknown[] }> };
+    type RestoredQueue = { steering?: Array<{ text?: unknown; images?: unknown[]; origin?: unknown }>; followUp?: Array<{ text?: unknown; images?: unknown[]; origin?: unknown }> };
     let restoredQueue: RestoredQueue | null | undefined;
     let unsupported = false;
     let failures = 0;
@@ -4665,7 +4665,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (!unsupported) {
       const steering = Array.isArray(restoredQueue?.steering) ? restoredQueue.steering : [];
       const followUp = Array.isArray(restoredQueue?.followUp) ? restoredQueue.followUp : [];
-      const entries = [...steering, ...followUp];
+      // Origin messages (a wake-up, another session, GitHub) are not the user's draft: skip them.
+      const entries = [...steering, ...followUp].filter((entry) => entry.origin == null);
       const texts = entries
         // An image-only message comes back as omp's "[Image]" chip label,
         // which is not text to put back; a literal "[Image]" without images is.
@@ -4687,9 +4688,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     // model already took (removed: false) lands in the transcript instead. A
     // steer whose send has not reached omp's queue snapshot yet is not withdrawn.
     const pending = queuedMessagesRef.current;
+    const origins = pending.messageOrigins;
     const entries = [
-      ...pending.steering.map((text) => ({ text, queue: "steering" as const })),
-      ...pending.followUp.map((text) => ({ text, queue: "followUp" as const })),
+      ...pending.steering.flatMap((text, index) => origins?.steering?.[index] ? [] : [{ text, queue: "steering" as const }]),
+      ...pending.followUp.flatMap((text, index) => origins?.followUp?.[index] ? [] : [{ text, queue: "followUp" as const }]),
     ];
     const removed: boolean[] = [];
     const restored: boolean[] = [];

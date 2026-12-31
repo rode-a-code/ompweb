@@ -1,13 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from "react";
-import { Check, ChevronRight, ChevronsDown, ExternalLink, ListChecks, MessageSquare, Send, Square, X } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { AlarmClock, Check, ChevronRight, ChevronsDown, ExternalLink, ListChecks, MessageSquare, Send, Square, X } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { HostOfflineError, TransportLostError, sendAgentCommand } from "@/lib/agent-client";
 import type { SubagentActivityEvent, SubagentInfo } from "@/lib/subagent-types";
 import { countNestedSubagents, formatCost, formatTokens, shortModel } from "@/lib/subagent-format";
 import type { TodoItem, TodoPhase } from "@/lib/pi-types";
-import { hasWork, type WorkSummary } from "@/lib/work-summary";
+import type { SessionWakeup } from "@/lib/types";
+import { formatWakeupWhen, hasWork, wakeupCountdown, wakeupSummary, type WorkSummary } from "@/lib/work-summary";
 import { getMenuBoundary } from "@/lib/menu-boundary";
 import { formatTurnDuration } from "@/lib/turn-stats";
 import { useIsMobile } from "@/hooks/useIsMobile";
@@ -22,6 +23,8 @@ const CONTROL_WIDTH_MOBILE = 40;
 // How long a first tap on Stop stays armed as "Stop?", and how long a sent message says so.
 const STOP_ARM_MS = 3_000;
 const SENT_MS = 2_000;
+// The opened panel's countdown; the row itself only wakes at its due time (or midnight for the day label).
+const WAKEUP_COUNTDOWN_MS = 30_000;
 // Past this many tasks the segment bar becomes one continuous bar.
 const SEGMENT_TASKS_MAX = 24;
 // The in-chat work popover the row opens: id shared by its aria-controls.
@@ -30,17 +33,53 @@ const POPOVER_GAP = 6;
 const POPOVER_EDGE = 8;
 const POPOVER_DESKTOP_MAX = 560;
 
-/** Whether the composer's work row is on screen: gone without a task or a subagent, and on a phone while the soft keyboard is up
- * (the transcript keeps the room). Under an open popover it stays: the popover's own message box raises the keyboard, and
- * closing the popover gives focus back to the row. The status host row and the lone chevron in ChatWindow follow it. */
-export function useWorkRowVisible(todoPhases: TodoPhase[], subagents: SubagentInfo[], panelOpen = false): { visible: boolean; isMobile: boolean } {
+/** Whether the composer's work row is on screen: gone without a task, a subagent or a wake-up, and on a phone while the soft
+ * keyboard is up (the transcript keeps the room). Under an open popover it stays: the popover's own message box raises the
+ * keyboard, and closing the popover gives focus back to the row. The status host row and the lone chevron in ChatWindow follow it. */
+export function useWorkRowVisible(todoPhases: TodoPhase[], subagents: SubagentInfo[], panelOpen = false, wakeups: SessionWakeup[] = []): { visible: boolean; isMobile: boolean } {
   const isMobile = useIsMobile();
   const { open: keyboardOpen } = useSoftKeyboardOpen();
-  return { visible: hasWork(todoPhases, subagents) && !(isMobile && keyboardOpen && !panelOpen), isMobile };
+  return { visible: hasWork(todoPhases, subagents, wakeups) && !(isMobile && keyboardOpen && !panelOpen), isMobile };
+}
+
+/** `now`, moved at the next wake-up due time or local midnight (so `tomorrow` and weekdays turn over), never on a timer. */
+function useWakeupNow(wakeups: SessionWakeup[], paused: boolean, tickMs?: number): number {
+  const [now, setNow] = useState(() => Date.now());
+  const wakeupsRef = useRef(wakeups);
+  wakeupsRef.current = wakeups;
+  const dueKey = wakeups.map((wakeup) => wakeup.dueAt).join(",");
+  useEffect(() => {
+    if (paused || wakeupsRef.current.length === 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const scheduleBoundary = () => {
+      const current = Date.now();
+      setNow((previous) => (previous === current ? previous : current));
+      const midnight = new Date(current);
+      midnight.setHours(24, 0, 0, 0);
+      const next = Math.min(midnight.getTime(), ...wakeupsRef.current.map((wakeup) => (wakeup.dueAt > current ? wakeup.dueAt : Infinity)));
+      timer = setTimeout(scheduleBoundary, Math.max(50, next - current + 50));
+    };
+    const current = Date.now();
+    setNow((previous) => (previous === current ? previous : current));
+    const midnight = new Date(current);
+    midnight.setHours(24, 0, 0, 0);
+    const next = Math.min(midnight.getTime(), ...wakeupsRef.current.map((wakeup) => (wakeup.dueAt > current ? wakeup.dueAt : Infinity)));
+    timer = setTimeout(scheduleBoundary, Math.max(50, next - current + 50));
+    const interval = tickMs ? setInterval(() => setNow(Date.now()), tickMs) : undefined;
+    return () => {
+      clearTimeout(timer);
+      clearInterval(interval);
+    };
+  }, [dueKey, paused, tickMs]);
+  return now;
 }
 
 export interface WorkRowProps {
   summary: WorkSummary;
+  /** Pending wake-ups, soonest first. */
+  wakeups?: SessionWakeup[];
+  /** Agent tools are off, so pending wake-ups are paused. */
+  wakeupsPaused?: boolean;
   /** The saved copy is on screen: what it says runs may have ended, so nothing in the row moves. */
   still?: boolean;
   isMobile: boolean;
@@ -97,15 +136,34 @@ function PillElapsed({ since, floorMs = 1_000 }: { since: number; floorMs?: numb
 /** The one row above the composer, 34 px in every state: a centred pill while something is under way, else a quiet full-width
  * summary, with the composer's chevron and goal icon overlaid at its right end like the old cards' headers. A tap opens (or
  * closes) the in-chat work popover; the Activity tab stays reachable through the right panel. */
-export function WorkRow({ summary, still = false, isMobile, panelOpen = false, onTogglePanel, onRowKeyDown, rowRef, runStartedAt, liveStatus = null, onMinimize, onShowGoal }: WorkRowProps) {
-  const { t, tn } = useI18n();
+export function WorkRow({ summary, wakeups = [], wakeupsPaused = false, still = false, isMobile, panelOpen = false, onTogglePanel, onRowKeyDown, rowRef, runStartedAt, liveStatus = null, onMinimize, onShowGoal }: WorkRowProps) {
+  const { t, tn, locale } = useI18n();
   const controlWidth = isMobile ? CONTROL_WIDTH_MOBILE : CONTROL_WIDTH;
   const room = onMinimize ? controlWidth * (onShowGoal ? 2 : 1) : 0;
+  const wakes = useMemo(() => wakeupSummary(wakeups), [wakeups]);
+  const wakeNow = useWakeupNow(wakeups, wakeupsPaused);
+  const nextWake = wakes.next;
+  let wakeupText: string | null = null;
+  let wakeupTitle: string | undefined;
+  if (nextWake) {
+    if (wakeupsPaused) wakeupText = t("work.wakeupPaused");
+    else if (nextWake.dueAt <= wakeNow) wakeupText = t("work.wakingUp");
+    else {
+      wakeupText = t("work.wakeupAt", { time: formatWakeupWhen(nextWake.dueAt, wakeNow, locale, t("work.wakeupTomorrow")) });
+      wakeupTitle = new Date(nextWake.dueAt).toLocaleString(locale);
+    }
+    if (wakes.more > 0) wakeupText += ` ${t("work.wakeupMore", { count: wakes.more })}`;
+  }
   const parts: string[] = [];
   if (summary.total > 0) parts.push(tn("work.tasksDone", summary.total, { done: summary.done, total: summary.total }));
   if (summary.finished.length > 0) parts.push(tn("work.finished", summary.finished.length));
   if (summary.failed.length > 0) parts.push(tn("work.failed", summary.failed.length));
-  const summaryText = parts.join(" · ");
+  const otherText = parts.join(" · ");
+  const noteLine = !wakeupsPaused && nextWake && nextWake.dueAt > wakeNow && !otherText
+    ? nextWake.note.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? ""
+    : "";
+  const summaryText = [wakeupText, otherText, noteLine].filter(Boolean).join(" · ");
+  const wakeupOnly = Boolean(wakeupText) && !otherText;
   const allDone = summary.total > 0 && summary.done === summary.total;
   // No subagent, the run itself on a task: the pill names the task instead of counting workers.
   const shown = summary.current ?? summary.tasks[summary.position - 1] ?? null;
@@ -157,9 +215,14 @@ export function WorkRow({ summary, still = false, isMobile, panelOpen = false, o
           {clock ? <PillElapsed since={clock.since} floorMs={clock.floorMs} /> : null}
         </button>
       ) : (
-        <button {...buttonProps} ref={rowRef} className={`${buttonProps.className} work-quiet${allDone ? "" : " is-unfinished"}`} title={summaryText}>
-          {allDone ? <Check size={14} strokeWidth={1.9} className="work-icon" aria-hidden /> : <ListChecks size={14} strokeWidth={1.8} className="work-icon" aria-hidden />}
-          <span className="work-ellipsis">{summaryText}</span>
+        <button {...buttonProps} ref={rowRef} className={`${buttonProps.className} work-quiet${allDone ? "" : " is-unfinished"}${wakeupOnly ? " is-wakeup" : ""}`} title={summaryText}>
+          {wakeupOnly ? <AlarmClock size={14} strokeWidth={1.8} className="work-icon" aria-hidden /> : allDone ? <Check size={14} strokeWidth={1.9} className="work-icon" aria-hidden /> : <ListChecks size={14} strokeWidth={1.8} className="work-icon" aria-hidden />}
+          <span className="work-ellipsis">
+            {wakeupText ? <span data-wakeup-time={wakeupTitle ? "" : undefined} title={wakeupTitle}>{wakeupText}</span> : null}
+            {wakeupText && otherText ? " · " : null}
+            {otherText}
+            {noteLine ? <>{wakeupText ? " · " : null}{noteLine}</> : null}
+          </span>
           <ChevronRight size={13} strokeWidth={1.8} className="work-chevron" aria-hidden />
         </button>
       )}
@@ -185,6 +248,8 @@ export function WorkRow({ summary, still = false, isMobile, panelOpen = false, o
   );
 }
 
+export type WakeupAction = (id: string, action: "now" | "cancel") => Promise<string | null>;
+
 export interface WorkPanelBodyProps {
   phases: TodoPhase[];
   summary: WorkSummary;
@@ -197,6 +262,14 @@ export interface WorkPanelBodyProps {
   canCommand: boolean;
   /** The saved copy is on screen: what it says runs may have ended, so the spinners stand still. */
   still?: boolean;
+  /** Pending wake-ups, soonest first. */
+  wakeups?: SessionWakeup[];
+  /** Agent tools are off, so pending wake-ups are paused. */
+  wakeupsPaused?: boolean;
+  /** Post "Wake now" or "Cancel"; resolves with a translated refusal, null on success. */
+  onWakeupAction?: WakeupAction;
+  /** Wake-up buttons may post (the live session, not the saved copy). */
+  wakeupsEnabled?: boolean;
   /** The popover's and the Activity tab's: while a card's Stop? is armed or its message box is open, the card takes Escape first. */
   escapeRef?: RefObject<(() => boolean) | null>;
   /** The popover's: its close button sits in the header line, which stays in view while the rest scrolls. */
@@ -484,13 +557,130 @@ function FinishedRows({ finished, isMobile, onSelectSubagent }: { finished: Suba
   );
 }
 
+/** One wake-up in the opened view: when, the countdown, the note (3 lines, tap for all) and the two actions. */
+function WakeupSection({ wakeups, paused, now, enabled, onAction, showHeading }: {
+  wakeups: SessionWakeup[];
+  paused: boolean;
+  now: number;
+  enabled: boolean;
+  onAction?: WakeupAction;
+  showHeading: boolean;
+}) {
+  const { t, locale } = useI18n();
+  const isMobile = useIsMobile();
+  const [armedId, setArmedId] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState<{ id: string; message: string } | null>(null);
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const armTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(armTimer.current), []);
+  useEffect(() => {
+    if (armedId && !wakeups.some((wakeup) => wakeup.id === armedId)) setArmedId(null);
+    if (error && !wakeups.some((wakeup) => wakeup.id === error.id)) setError(null);
+  }, [armedId, error, wakeups]);
+
+  const runAction = async (wakeup: SessionWakeup, action: "now" | "cancel") => {
+    if (!enabled || !onAction || busyId) return;
+    clearTimeout(armTimer.current);
+    setArmedId(null);
+    setBusyId(wakeup.id);
+    setError(null);
+    try {
+      const failure = await onAction(wakeup.id, action);
+      if (failure) setError({ id: wakeup.id, message: failure });
+    } catch (failure) {
+      setError({ id: wakeup.id, message: failure instanceof Error ? failure.message : String(failure) });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const armCancel = (wakeup: SessionWakeup) => {
+    clearTimeout(armTimer.current);
+    if (armedId === wakeup.id) {
+      void runAction(wakeup, "cancel");
+      return;
+    }
+    setArmedId(wakeup.id);
+    armTimer.current = setTimeout(() => setArmedId(null), STOP_ARM_MS);
+  };
+
+  return (
+    <section className="work-wakeups" aria-label={t("work.wakeupsTitle")}>
+      {showHeading ? <h3 className="work-wakeups-title">{t("work.wakeupsTitle")}</h3> : null}
+      {paused ? <div className="work-wakeups-paused">{t("work.wakeupPaused")}</div> : null}
+      <ul className="work-wakeup-list">
+        {wakeups.map((wakeup) => {
+          const due = wakeup.dueAt <= now;
+          const countdown = wakeupCountdown(wakeup.dueAt, now);
+          const chunks: string[] = [];
+          if (countdown.days > 0) chunks.push(t("work.wakeupDays", { count: countdown.days }));
+          if (countdown.hours > 0) chunks.push(t("work.wakeupHours", { count: countdown.hours }));
+          if (countdown.minutes > 0 || chunks.length === 0) chunks.push(t("work.wakeupMinutes", { count: countdown.minutes }));
+          const disabled = !enabled || !onAction || busyId === wakeup.id;
+          const expandedNote = expanded.has(wakeup.id);
+          return (
+            <li key={wakeup.id} className="work-wakeup" data-wakeup-id={wakeup.id} aria-busy={busyId === wakeup.id || undefined}>
+              <div className="work-wakeup-head">
+                <AlarmClock size={13} strokeWidth={1.8} aria-hidden />
+                <span className="work-wakeup-time" title={new Date(wakeup.dueAt).toLocaleString(locale)}>
+                  {t("work.wakeupAt", { time: formatWakeupWhen(wakeup.dueAt, now, locale, t("work.wakeupTomorrow")) })}
+                </span>
+                <span className="work-wakeup-in">{due ? t("work.wakingUp") : t("work.wakeupIn", { time: chunks.join(" ") })}</span>
+              </div>
+              {wakeup.note ? (
+                <button
+                  type="button"
+                  className={`work-wakeup-note${expandedNote ? " is-open" : ""}`}
+                  aria-expanded={expandedNote}
+                  onClick={() => setExpanded((previous) => {
+                    const next = new Set(previous);
+                    if (next.has(wakeup.id)) next.delete(wakeup.id);
+                    else next.add(wakeup.id);
+                    return next;
+                  })}
+                >
+                  {wakeup.note}
+                </button>
+              ) : null}
+              <div className="work-wakeup-actions">
+                <button
+                  type="button"
+                  className="ui-focus-ring work-wakeup-action work-wakeup-now"
+                  style={{ minHeight: isMobile ? 40 : 26 }}
+                  disabled={disabled}
+                  onClick={() => void runAction(wakeup, "now")}
+                >
+                  {t("work.wakeupNow")}
+                </button>
+                <button
+                  type="button"
+                  className={`ui-focus-ring work-wakeup-action work-wakeup-cancel${armedId === wakeup.id ? " is-armed" : ""}`}
+                  style={{ minHeight: isMobile ? 40 : 26 }}
+                  disabled={disabled}
+                  onClick={() => armCancel(wakeup)}
+                >
+                  {armedId === wakeup.id ? t("work.wakeupCancelConfirm") : t("work.wakeupCancel")}
+                </button>
+              </div>
+              {error?.id === wakeup.id ? <div className="work-wakeup-error" role="alert">{error.message}</div> : null}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 /** What the popover and the Activity tab show, the same in both: a header line with the plan's position and how many work, the
- * segment bar, a card per running subagent, the tasks (settled ones folded into "N done") and the finished subagents folded away. */
-export function WorkPanelBody({ phases, summary, events, onSelectSubagent, sessionId, canCommand, still = false, escapeRef, onClose }: WorkPanelBodyProps) {
+ * segment bar, a card per running subagent, the wake-ups, the tasks (settled ones folded into "N done") and the finished subagents folded away. */
+export function WorkPanelBody({ phases, summary, events, onSelectSubagent, sessionId, canCommand, still = false, wakeups = [], wakeupsPaused = false, onWakeupAction, wakeupsEnabled, escapeRef, onClose }: WorkPanelBodyProps) {
   const { t, tn } = useI18n();
   const isMobile = useIsMobile();
   // One timer for every card's elapsed time, and only while something runs.
-  const now = useTicker(summary.running.length > 0);
+  const runningNow = useTicker(summary.running.length > 0);
+  const wakeupNow = useWakeupNow(wakeups, wakeupsPaused, wakeups.length > 0 && !wakeupsPaused ? WAKEUP_COUNTDOWN_MS : undefined);
+  const now = Math.max(runningNow, wakeupNow);
   const [doneOpen, setDoneOpen] = useState(false);
   const [finishedOpen, setFinishedOpen] = useState(false);
   const withTasks = (keep: (task: TodoItem) => boolean) => phases.map((phase) => ({ ...phase, tasks: phase.tasks.filter(keep) })).filter((phase) => phase.tasks.length > 0);
@@ -499,13 +689,16 @@ export function WorkPanelBody({ phases, summary, events, onSelectSubagent, sessi
   const finished = [...summary.failed, ...summary.finished.filter((subagent) => subagent.status !== "failed")];
   const shown = summary.current ?? summary.tasks[summary.position - 1] ?? null;
   const tasksDone = tn("work.tasksDone", summary.total, { done: summary.done, total: summary.total });
-  const head = summary.total === 0
-    ? summary.running.length === 0 ? tn("work.finished", summary.finished.length) : t("work.title")
-    : summary.working
-      ? <>{t("work.taskNow", { position: summary.position, total: summary.total })} <span className="work-head-task">{shown?.content}</span></>
-      : summary.done === summary.total
-        ? <><Check size={14} strokeWidth={1.9} className="work-icon" aria-hidden />{tasksDone}</>
-        : <><ListChecks size={14} strokeWidth={1.8} className="work-icon" aria-hidden />{tasksDone}</>;
+  const onlyWakeups = summary.total === 0 && summary.running.length === 0 && summary.finished.length === 0 && wakeups.length > 0;
+  const head = onlyWakeups
+    ? t("work.wakeupsTitle")
+    : summary.total === 0
+      ? summary.running.length === 0 ? tn("work.finished", summary.finished.length) : t("work.title")
+      : summary.working
+        ? <>{t("work.taskNow", { position: summary.position, total: summary.total })} <span className="work-head-task">{shown?.content}</span></>
+        : summary.done === summary.total
+          ? <><Check size={14} strokeWidth={1.9} className="work-icon" aria-hidden />{tasksDone}</>
+          : <><ListChecks size={14} strokeWidth={1.8} className="work-icon" aria-hidden />{tasksDone}</>;
   return (
     <div className="work-body">
       <div className={`work-head${onClose ? " is-popover" : ""}`}>
@@ -524,6 +717,16 @@ export function WorkPanelBody({ phases, summary, events, onSelectSubagent, sessi
             <RunningCard key={subagent.id} subagent={subagent} events={events[subagent.id]} now={now} isMobile={isMobile} sessionId={sessionId} canCommand={canCommand} still={still} onSelectSubagent={onSelectSubagent} escapeRef={escapeRef} />
           ))}
         </div>
+      ) : null}
+      {wakeups.length > 0 ? (
+        <WakeupSection
+          wakeups={wakeups}
+          paused={wakeupsPaused}
+          now={wakeupNow}
+          enabled={wakeupsEnabled ?? !still}
+          onAction={onWakeupAction}
+          showHeading={!onlyWakeups}
+        />
       ) : null}
       {settledCount > 0 ? (
         <Fold label={tn("work.doneGroup", settledCount)} open={doneOpen} onToggle={() => setDoneOpen((value) => !value)}>

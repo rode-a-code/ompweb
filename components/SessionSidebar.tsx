@@ -389,7 +389,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       }
       if (res.status === 401 && await handlePasswordRequired(res)) return;
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json() as { sessions: SessionInfo[]; runningSessionIds?: string[]; runningSessions?: RunningRpcSession[]; pinnedSessionIds?: string[]; workerSessionIds?: string[]; notWorkerSessionIds?: string[]; categories?: SessionCategory[]; sessionCategories?: Record<string, string> };
+      const data = await res.json() as { sessions: SessionInfo[]; runningSessionIds?: string[]; runningSessions?: RunningRpcSession[]; pinnedSessionIds?: string[]; workerSessionIds?: string[]; notWorkerSessionIds?: string[]; categories?: SessionCategory[]; sessionCategories?: Record<string, string>; wakeupsPaused?: true };
       controller.signal.throwIfAborted();
       // A truncated body must not leave a validator for rows we never received.
       sessionsEtagRef.current = res.headers.get("ETag");
@@ -406,8 +406,8 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       // The tabs and the command palette read this instead of polling. Once
       // the running channel is live it owns the running state, as below.
       publishSessionList(sseAuthoritativeRef.current
-        ? { sessions: data.sessions, source: "live" }
-        : { sessions: data.sessions, runningSessionIds: data.runningSessionIds ?? [], runningSessions: data.runningSessions ?? [], source: "live" });
+        ? { sessions: data.sessions, source: "live", wakeupsPaused: data.wakeupsPaused === true }
+        : { sessions: data.sessions, runningSessionIds: data.runningSessionIds ?? [], runningSessions: data.runningSessions ?? [], source: "live", wakeupsPaused: data.wakeupsPaused === true });
       const pins = data.pinnedSessionIds ?? [];
       const currentPins = pinnedSessionIdsRef.current;
       if (currentPins.length !== pins.length || currentPins.some((id, index) => id !== pins[index])) commitPinnedSessionIds(pins);
