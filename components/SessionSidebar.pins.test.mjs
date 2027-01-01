@@ -72,6 +72,8 @@ test("activity bursts do not starve a slow list and revalidate after it renders"
     return new Response(null, { status: 304 });
   };
   render(React.createElement(SessionSidebar, { selectedSessionId: null, onSelectSession: noop, addProjectOpen: false, setAddProjectOpen: noop, onOpenArchive: noop }));
+  // The first request waits for the saved list, whose validator it would send.
+  await waitFor(() => assert.ok(finish));
   await act(async () => {
     window.dispatchEvent(new window.Event("online"));
     window.dispatchEvent(new window.Event("online"));
