@@ -1,6 +1,6 @@
 // omp-web service worker: shows notifications and opens their session on click, sends the message outbox a closed tab
-// left (Background Sync), and keeps the app shell and its hashed /assets/ files available offline. API requests, streams,
-// uploads and previews never pass through it: only the browser and the server see them.
+// left (Background Sync), and keeps the app shell, its hashed /assets/ files and its event-stream worker available
+// offline. API requests, streams, uploads and previews never pass through it: only the browser and the server see them.
 
 // scripts/build-client.ts replaces the token with a 12-hex hash of the built shell, so every build installs as a new
 // worker with fresh caches. Any other value is a development server, whose shell changes on every edit and is never
@@ -112,7 +112,7 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
   if (request.mode === "navigate") {
     if (!/^\/api(\/|$)/.test(url.pathname)) event.respondWith(shellFromNetwork(event));
-  } else if (url.pathname.startsWith("/assets/")) {
+  } else if (url.pathname.startsWith("/assets/") || (url.pathname === "/event-stream-worker.js" && /^\?v=[0-9a-f]{12}$/.test(url.search))) {
     event.respondWith(assetFromCache(event));
   }
 });
@@ -179,7 +179,10 @@ async function shellFromNetwork(event) {
   return response;
 }
 
-/** /assets/ files carry their content hash in the name (served immutable), so the first copy is the only fetch. */
+/**
+ * /assets/ files carry their content hash in the name (served immutable) and the event-stream worker in its query, so
+ * the first copy is the only fetch. An app opened offline needs that worker: it is what connects once the server is back.
+ */
 async function assetFromCache(event) {
   const cached = await caches.match(event.request, { cacheName: ASSETS_CACHE, ignoreVary: true });
   if (cached) return cached;

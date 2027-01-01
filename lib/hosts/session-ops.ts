@@ -4,7 +4,7 @@
 // registered paths derived by server admission, never browser-supplied filesystem authority.
 // Live-wrapper work (RPC sends, stopping a child) stays in the routes on main.
 // No `next/*` or `@/` imports: the daemon loads this through plain jiti.
-import { randomUUID } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import { execFile } from "child_process";
 import { closeSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, realpathSync, rmSync, statSync, type Stats } from "fs";
 import * as fsRuntime from "fs";
@@ -66,12 +66,13 @@ import {
   resolveSessionPath,
   SessionFileTooLargeError,
 } from "../session-reader";
+import { savedRowsText, savedTreeText, type SavedCheck } from "../saved-check";
 import type { SessionHistoryCursor } from "../session-sync";
 import { extractSubagentHistory, readCompletionArtifact, readSubagentTranscriptPage, resolveSubagentArtifact, subagentTranscriptPath } from "../subagent-history";
 import { isValidSubagentId } from "../subagent-types";
 import { normalizeToolCalls } from "../normalize";
 import { isRecord } from "../type-guards";
-import type { ArchivedSessionInfo, ManagedProject, ProjectLaunchConfig, SessionContext, SessionInfo, SessionTitleSource, ToolCallContent } from "../types";
+import type { ArchivedSessionInfo, ManagedProject, ProjectLaunchConfig, SessionContext, SessionEntry, SessionInfo, SessionTreeNode, SessionTitleSource, ToolCallContent } from "../types";
 import { invalidateUsageCache, parseSessionUsage, USAGE_PARSER_VERSION } from "../usage-service";
 import type { UsageReadRequest, UsageRecord, UsageRecordsPage, UsageSessionStamps, UsageTranscriptIndex, UsageTranscriptRecords, UsageTranscriptStamp } from "../usage-types";
 import { resolveProject } from "../worktree";
@@ -86,6 +87,12 @@ export interface SessionReadOptions {
   /** Navigation-only shape (`?meta=1`): `context` is null and `info` carries
    *  the branch's model/thinking level and the conversation's activity time. */
   meta?: boolean;
+  /** `?tree=slim`: each tree node's `entry` cut to what the branch navigator reads. */
+  slimTree?: boolean;
+  /** `?saved=<count>.<rows hash>.<tree hash>`: the browser's stored copy of the first `count` rows and the tree,
+   *  as it hashed them. The answer leaves out what the rows built here hash the same as, then the tree. Ignored
+   *  with `meta`. */
+  saved?: SavedCheck;
 }
 
 export interface ContextReadOptions extends SessionReadOptions {
@@ -126,6 +133,11 @@ export interface SessionReadValue {
   tree: unknown[];
   /** null in the `?meta=1` navigation shape. */
   context: SessionContext | null;
+  /** Only under `options.saved`, when the context's first rows hashed to the saved copy's: that count, and
+   *  `context` holds the rows after it (`info` stays the whole context's). */
+  savedCount?: number;
+  /** Only with `savedCount`, when the saved copy's tree hashed to the built one's: `tree` is empty. */
+  savedTree?: boolean;
 }
 
 export interface ProjectUpdate {
@@ -213,19 +225,32 @@ function unreadableSession(filePath: string): OpResult<never> {
   return fail(404, "session_file_malformed", "Session file is missing or malformed");
 }
 
+/** Lowercase hex SHA-256 of `text`, the hash the browser's `crypto.subtle` gives the same text. */
+function sha256Hex(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
 // BranchNavigator still traverses recursively, so keep the response tree shallow.
 const MAX_PROJECTED_TREE_DEPTH = 200;
 const MAX_BRANCH_PREVIEW_LENGTH = 40;
+/** `?tree=slim` keeps this much of a message's text; the navigator's own cut is shorter, so its label is the same. */
+const MAX_SLIM_MESSAGE_LENGTH = 60;
+
+/** A message's text as the branch navigator's preview reads it: the string content, or the text blocks joined by a
+ * space; whitespace collapsed, trimmed. */
+function messageText(content: unknown): string {
+  const text = typeof content === "string"
+    ? content
+    : Array.isArray(content)
+      ? content.filter((block): block is { type?: unknown; text?: unknown } => typeof block === "object" && block !== null).filter((block) => block.type === "text" && typeof block.text === "string").map((block) => block.text as string).join(" ")
+      : "";
+  return text.replace(/\s+/g, " ").trim();
+}
 
 function branchPreviewForEntry(entry: { id?: string; type?: string; message?: unknown }): { role?: "user" | "assistant"; text: string } | undefined {
   if (entry.type !== "message" || !entry.message || typeof entry.message !== "object" || Array.isArray(entry.message)) return undefined;
   const message = entry.message as { role?: unknown; content?: unknown };
-  let text = typeof message.content === "string"
-    ? message.content
-    : Array.isArray(message.content)
-      ? message.content.filter((block): block is { type?: unknown; text?: unknown } => typeof block === "object" && block !== null).filter((block) => block.type === "text" && typeof block.text === "string").map((block) => block.text as string).join(" ")
-      : "";
-  text = text.replace(/\s+/g, " " ).trim();
+  let text = messageText(message.content);
   if (text.length > MAX_BRANCH_PREVIEW_LENGTH) text = `${text.slice(0, MAX_BRANCH_PREVIEW_LENGTH)}…`;
   if (!text) text = message.role === "assistant" ? "[assistant]" : "message";
   const role = message.role === "user" || message.role === "assistant" ? message.role : undefined;
@@ -354,6 +379,30 @@ export function projectTreeForResponse<T extends { entry: { id: string }; childr
   return projectedRoots;
 }
 
+/** A node of the `?tree=slim` tree: `SessionTreeNode` with its entry cut to what `BranchNavigator` reads. */
+export interface SlimTreeNode extends Omit<SessionTreeNode, "entry" | "children"> {
+  entry: { type: string; id: string; parentId: string | null; timestamp: string; message?: { role: string; content: string } };
+  children: SlimTreeNode[];
+}
+
+function slimEntry(entry: SessionEntry): SlimTreeNode["entry"] {
+  const { type, id, parentId, timestamp } = entry;
+  const slim: SlimTreeNode["entry"] = { type, id, parentId, timestamp };
+  if (type === "message" && isRecord(entry.message)) {
+    const text = messageText(entry.message.content);
+    slim.message = { role: entry.message.role, content: text.length > MAX_SLIM_MESSAGE_LENGTH ? text.slice(0, MAX_SLIM_MESSAGE_LENGTH) : text };
+  }
+  return slim;
+}
+
+/** `?tree=slim`: the response tree with every node's entry cut to what the branch navigator reads; `label`,
+ * `compressedEntryIds` and `branchPreview` stay, and the navigator's 40-character label comes out the same. New node
+ * and entry objects throughout: the nodes it is given share their entries with the history index and the parse cache. */
+export function slimTreeForResponse(nodes: SessionTreeNode[]): SlimTreeNode[] {
+  const slim = (node: SessionTreeNode): SlimTreeNode => ({ ...node, entry: slimEntry(node.entry), children: node.children.map(slim) });
+  return nodes.map(slim);
+}
+
 /** Normalize a user-typed workspace path: ~ expands, relative resolves against the process cwd. */
 function normalizeCwd(cwd: string): string {
   if (cwd === "~") return homedir();
@@ -440,7 +489,7 @@ export const sessionOps: SessionOps = {
   },
   listSessionIdsForRestore: async () => listSessionIdsForRestore(),
 
-  async readSession(id, { deferThinking, deferMedia: deferToolResultImages, deferBodies: deferToolBodies = false, meta }) {
+  async readSession(id, { deferThinking, deferMedia: deferToolResultImages, deferBodies: deferToolBodies = false, meta, slimTree = false, saved }) {
     const filePath = await resolveSessionPath(id);
     if (!filePath) return sessionNotFound();
     try {
@@ -450,7 +499,7 @@ export const sessionOps: SessionOps = {
       // entries and byte-range row reads: an unchanged file is a stat, and a write
       // costs the index its new suffix, never a second parse of the whole file.
       const { leafId, tree: roots, context, summary } = await readSessionIndexed(filePath, { deferThinking, deferToolResultImages, deferToolBodies, meta: !!meta });
-      const tree = projectTreeForResponse(roots);
+      const tree = slimTree ? slimTreeForResponse(projectTreeForResponse(roots)) : projectTreeForResponse(roots);
       // ?meta=1 is the navigation shape: the tree and leaf the native client
       // reads from this route, without the second transcript copy. The context
       // stays on /api/sessions/[id]/context, which defers media/thinking and
@@ -484,7 +533,20 @@ export const sessionOps: SessionOps = {
           ...(lastMessageAt ? { lastMessageAt } : {}),
         } : {}),
       };
-      return ok({ filePath, info, leafId, tree, context });
+      const value: SessionReadValue = { filePath, info, leafId, tree, context };
+      // `?saved=`: the browser holds, and hashed when it stored them, the first `saved.count` rows of the context and
+      // its tree. Rows built here that hash the same are left out of the answer, the tree only once the rows are; any
+      // doubt (a shorter context, another hash) is the whole answer.
+      if (saved && context && context.entryIds.length >= saved.count
+        && sha256Hex(savedRowsText(context.entryIds, context.messages, saved.count)) === saved.rows) {
+        value.savedCount = saved.count;
+        value.context = { ...context, entryIds: context.entryIds.slice(saved.count), messages: context.messages.slice(saved.count) };
+        if (sha256Hex(savedTreeText(tree)) === saved.tree) {
+          value.savedTree = true;
+          value.tree = [];
+        }
+      }
+      return ok(value);
     } catch (error) {
       if (error instanceof SessionFileTooLargeError) return sessionTooLarge();
       throw error;

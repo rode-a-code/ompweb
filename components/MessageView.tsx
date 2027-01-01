@@ -266,13 +266,29 @@ function ToolBodyStatus({ loading, onRetry }: { loading: boolean; onRetry: () =>
 // Cap the user "sent" bubble's height so an abnormally long message does not
 // push the conversation off screen; overflow scrolls inside the bubble.
 const USER_BUBBLE_MAX_HEIGHT = 300;
-// A text-only user message collapses to a single-line preview by default (the
-// existing "Show full input" toggle expands it). Messages with images keep the
-// taller cap so their thumbnails stay visible while collapsed.
-const USER_BUBBLE_COLLAPSED_HEIGHT = "calc(var(--chat-user-font-size) * var(--chat-line-height) + 16px)";
+// A text-only user message folds to five lines by default (`.chat-user-bubble-fold`; the
+// existing "Show full input" toggle unfolds it). Messages with pictures or a header keep the
+// taller cap so their thumbnails and source stay visible while collapsed.
+const USER_BUBBLE_FOLDED_LINES = 5;
 
-/** A longer text most likely does not fit the one line on a phone. */
-const ONE_LINE_CHARS = 40;
+/** A longer text most likely does not fit the five folded lines on a phone. */
+const FOLDED_LINE_CHARS = 40;
+
+/** The lines a text takes at a phone's width: each of its own lines, wrapped. */
+function estimatedLines(text: string): number {
+  return text.split("\n").reduce((lines, line) => lines + Math.max(1, Math.ceil(line.length / FOLDED_LINE_CHARS)), 0);
+}
+
+/** The text position at a point of the screen: what a jump landed on. */
+function textRangeAt(x: number, y: number): Range | null {
+  if (typeof document.caretRangeFromPoint === "function") return document.caretRangeFromPoint(x, y);
+  if (!("caretPositionFromPoint" in document)) return null;
+  const position = document.caretPositionFromPoint(x, y);
+  if (!position) return null;
+  const range = document.createRange();
+  range.setStart(position.offsetNode, position.offset);
+  return range;
+}
 
 function formatMessageSize(chars: number): string {
   return chars >= 1_000_000 ? `${(chars / 1_000_000).toFixed(1)} MB` : `${Math.round(chars / 1_000)} KB`;
@@ -586,7 +602,7 @@ function UsageResetDivider() {
 
 /** The bubble of a user message with its "Show full input" toggle. The saved message and the one still on its way share
  * it: both have to be equally tall, or the chat jumps when one takes the other's place. */
-function UserBubble({ bodyRef, content, images, files = 0, oneLine, held = false, children }: {
+function UserBubble({ bodyRef, content, images, files = 0, fold, held = false, children }: {
   bodyRef: RefObject<HTMLDivElement | null>;
   /** The text shown; a change measures the overflow again. */
   content: string;
@@ -594,39 +610,73 @@ function UserBubble({ bodyRef, content, images, files = 0, oneLine, held = false
   images: number;
   /** How many attached files a line below the text counts. */
   files?: number;
-  /** Folds to one line; a bubble with pictures or a header keeps the taller cap. */
-  oneLine: boolean;
+  /** Text only: folds to five lines; a bubble with pictures or a header keeps the taller cap. */
+  fold: boolean;
   /** Not with omp yet: dimmed, and not part of the transcript's text selection. */
   held?: boolean;
   children: (remeasure: () => void) => ReactNode;
 }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
+  const foldRef = useRef<HTMLDivElement>(null);
   // Expected from the text until it is measured: with the toggle added only then, the chat would be one line short while
   // measuring, the browser would move its scroll position to fit, and nothing would move it back.
-  const [hasOverflow, setHasOverflow] = useState(() => oneLine && content !== "" && (files > 0 || content.length > ONE_LINE_CHARS || content.trim().includes("\n")));
+  const [hasOverflow, setHasOverflow] = useState(() => fold && content !== "" && estimatedLines(content) + (files > 0 ? 1 : 0) > USER_BUBBLE_FOLDED_LINES);
+  // A search jump landed on the folded text: the fold opens, and the text it landed on is centred again (null where
+  // the browser cannot say which text that was).
+  const jumpedRef = useRef<{ range: Range | null } | null>(null);
   // Passed down so bubble images can re-trigger it on load: image loading grows
   // the bubble's scrollHeight without resizing the capped box, so the
   // ResizeObserver below never fires for late-loading images.
   const updateOverflow = useCallback(() => {
-    const element = bodyRef.current;
+    const element = fold ? foldRef.current : bodyRef.current;
     if (element) setHasOverflow(isMessageOverflowing(element));
-  }, [bodyRef]);
+  }, [bodyRef, fold]);
   useLayoutEffect(() => {
-    const element = bodyRef.current;
-    if (!element) return;
-    const observedElement = element;
-    observedElement.addEventListener("scroll", updateOverflow, { passive: true });
+    const bubble = bodyRef.current;
+    const measured = fold ? foldRef.current : bubble;
+    if (!bubble || !measured) return;
+    const onScroll = () => {
+      // A search jump or the browser's find scrolls the folded text to a hidden line (an overflow: hidden box still
+      // scrolls programmatically): show the message whole instead of a line the reader cannot reach.
+      if (fold && !expanded && measured.scrollTop > 0) {
+        const rect = measured.getBoundingClientRect();
+        // What was jumped to sits in the middle of the box: the jump centred its line there.
+        jumpedRef.current = { range: textRangeAt(rect.left + rect.width / 2, rect.top + rect.height / 2) };
+        setExpanded(true);
+        return;
+      }
+      updateOverflow();
+    };
+    measured.addEventListener("scroll", onScroll, { passive: true });
     // Measured before the first paint: React renders what an observer's report sets only after it, and the toggles of every
     // long message would then come in a frame late and push the chat up.
     updateOverflow();
+    // The bubble: a folded box keeps its five lines however the text rewraps, but the bubble's width still changes.
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateOverflow) : null;
-    observer?.observe(observedElement);
+    observer?.observe(bubble);
     return () => {
-      observedElement.removeEventListener("scroll", updateOverflow);
+      measured.removeEventListener("scroll", onScroll);
       observer?.disconnect();
     };
-  }, [bodyRef, content, images, updateOverflow]);
+  }, [bodyRef, content, images, fold, expanded, updateOverflow]);
+  // Opened by a jump: the line it landed on is centred in the chat again, as the search had centred it, instead of
+  // sliding down with the lines the fold had hidden above it.
+  useLayoutEffect(() => {
+    const jump = jumpedRef.current;
+    const element = foldRef.current;
+    if (!jump || !element) return;
+    jumpedRef.current = null;
+    element.scrollTop = 0;
+    const { range } = jump;
+    if (!range) return;
+    const scroller = element.closest('[role="log"]');
+    const rect = range.getBoundingClientRect();
+    const view = scroller?.getBoundingClientRect();
+    if (scroller && view) {
+      scroller.scrollTo({ top: scroller.scrollTop + rect.top + rect.height / 2 - (view.top + view.height / 2), behavior: "instant" });
+    }
+  }, [expanded]);
   return (
     <>
       <div
@@ -649,11 +699,12 @@ function UserBubble({ bodyRef, content, images, files = 0, oneLine, held = false
           color: held ? "var(--text-muted)" : "var(--text)",
           opacity: held ? 0.7 : undefined,
           wordBreak: "break-word",
-          maxHeight: expanded ? "none" : oneLine ? USER_BUBBLE_COLLAPSED_HEIGHT : USER_BUBBLE_MAX_HEIGHT,
-          overflowY: "auto",
+          // Folded text clamps inside (class chat-user-bubble-fold); only pictures or a header use the cap and its scroll.
+          maxHeight: expanded || fold ? "none" : USER_BUBBLE_MAX_HEIGHT,
+          overflowY: fold ? "visible" : "auto",
         }}
       >
-        {children(updateOverflow)}
+        <div ref={foldRef} className={fold && !expanded ? "chat-user-bubble-fold" : undefined}>{children(updateOverflow)}</div>
       </div>
       {/* Expanding removes the cap, so the bubble stops overflowing; keep the toggle to collapse it again.
           Collapsing restores the cap: assume overflow until the next measurement so the focused toggle stays mounted. */}
@@ -719,7 +770,7 @@ function UserMessageView({ message, cwd, onOpenFile, sessionId, entryId, onFork,
       style={{ marginBottom: 18, display: "flex", flexDirection: "column", alignItems: "flex-end", paddingRight: 6 }}
     >
       <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", maxWidth: "85%", minWidth: 0 }}>
-        <UserBubble bodyRef={bodyRef} content={content} images={imageBlocks.length} oneLine={imageBlocks.length === 0}>
+        <UserBubble bodyRef={bodyRef} content={content} images={imageBlocks.length} fold={imageBlocks.length === 0}>
           {(remeasure) => <>
             {imageBlocks.length > 0 && (
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: content ? 8 : 0 }}>
@@ -1025,7 +1076,7 @@ export function HeldMessageView({ held, hostLabel, onDelete, onRetry, onRetryNow
   return (
     <div data-held-message={held.state} data-held-id={held.id} style={{ marginBottom: 18, display: "flex", flexDirection: "column", alignItems: "flex-end", paddingRight: 6 }}>
       <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", maxWidth: "85%", minWidth: 0 }}>
-        <UserBubble bodyRef={bodyRef} content={held.message} images={held.images?.length ?? 0} files={held.uploads?.length} oneLine={!held.images?.length && !held.origin} held>
+        <UserBubble bodyRef={bodyRef} content={held.message} images={held.images?.length ?? 0} files={held.uploads?.length} fold={!held.images?.length && !held.origin} held>
           {(remeasure) => <>
           {wakeupOrigin ? (
             <div style={{ marginBottom: 6, color: "var(--text-dim)", fontSize: 11 }}>
@@ -2028,8 +2079,12 @@ const ToolCallBlock = memo(function ToolCallBlock({
   && prev.block.deferredInput === next.block.deferredInput
 ));
 
+/** A compaction entry: one row (title, method, token change, time) until it is tapped. The summary's Markdown is
+ * built only once opened, and nothing remembers an open one: it starts closed every time it renders. */
 function CompactionMessageView({ message, sessionId }: { message: CustomMessage; sessionId?: string }) {
   const { t, locale } = useI18n();
+  const [open, setOpen] = useState(false);
+  const bodyId = useId();
   const summary = getMessageText(message.content);
   const parsedSummary = useMemo(() => parseCompactionSummary(summary), [summary]);
   const time = formatTime(message.timestamp, locale);
@@ -2039,38 +2094,39 @@ function CompactionMessageView({ message, sessionId }: { message: CustomMessage;
   const tokensBefore = typeof details?.tokensBefore === "number" ? details.tokensBefore : null;
   const tokensAfter = typeof details?.tokensAfter === "number" ? details.tokensAfter : null;
   const method = typeof details?.method === "string" && details.method ? details.method : null;
+  const hasMeta = method !== null || (tokensBefore !== null && tokensAfter !== null);
 
   return (
-    <div style={{ marginBottom: 16 }}>
-      <div style={{ border: "1px solid var(--border)", borderRadius: 8, overflow: "hidden", background: "var(--bg)" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "7px 10px", borderBottom: "1px solid var(--border)", background: "var(--bg-panel)", color: "var(--text-muted)" }}>
-          <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, fontWeight: 650 }}>{t("messageView.compactionLabel")}</span>
-          {time && <span style={{ marginLeft: "auto", color: "var(--text-dim)", fontSize: 10 }}>{time}</span>}
-        </div>
-        <div data-selection-scope="message" tabIndex={-1} style={{ padding: "11px 13px 12px" }}>
-          <div style={{ color: "var(--text)", fontSize: 15, fontWeight: 700, lineHeight: 1.35 }}>{t("messageView.conversationCompacted")}</div>
-          {(method || (tokensBefore !== null && tokensAfter !== null)) && (
-            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
-              {method && (
-                <span style={{ padding: "1px 7px", borderRadius: 4, background: "var(--bg-subtle)", color: "var(--text-muted)", fontSize: 11, fontFamily: "var(--font-mono)", fontWeight: 600 }}>
-                  {method}
-                </span>
-              )}
+    <div className="compaction-card">
+      <Collapsible open={open} onOpenChange={setOpen}>
+        <CollapsibleTrigger className="compaction-row" aria-controls={open ? bodyId : undefined}>
+          <ChevronDown size={12} strokeWidth={1.8} aria-hidden className="compaction-row-chevron" />
+          <span className="compaction-row-title">{t("messageView.conversationCompacted")}</span>
+          {time && <span className="compaction-row-time">{time}</span>}
+          {hasMeta && (
+            <span className="compaction-row-meta">
+              {method && <span className="compaction-row-method">{method}</span>}
               {tokensBefore !== null && tokensAfter !== null && (
-                <span style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                <span>
                   {t("messageView.compactionTokenDelta", {
                     before: formatCompactNumber(tokensBefore, locale),
                     after: formatCompactNumber(tokensAfter, locale),
                   })}
                 </span>
               )}
-            </div>
+            </span>
           )}
-          <div style={{ marginTop: 3, marginBottom: 10, color: "var(--text)", fontSize: 14, lineHeight: 1.5 }}>{t("messageView.compactionDescription")}</div>
-          {parsedSummary.body ? <MarkdownBody className="markdown-compaction-message" sourceSessionId={sessionId}>{parsedSummary.body}</MarkdownBody> : <span style={{ color: "var(--text-dim)", fontSize: 12 }}>{t("messageView.noSummary")}</span>}
-          <CompactionFileMetadata readFiles={parsedSummary.readFiles} modifiedFiles={parsedSummary.modifiedFiles} />
-        </div>
-      </div>
+        </CollapsibleTrigger>
+        {open && (
+          <div id={bodyId} className="compaction-body" data-selection-scope="message" tabIndex={-1}>
+            <div className="compaction-description">{t("messageView.compactionDescription")}</div>
+            {parsedSummary.body
+              ? <MarkdownBody className="markdown-compaction-message" sourceSessionId={sessionId}>{parsedSummary.body}</MarkdownBody>
+              : <span className="compaction-no-summary">{t("messageView.noSummary")}</span>}
+            <CompactionFileMetadata readFiles={parsedSummary.readFiles} modifiedFiles={parsedSummary.modifiedFiles} />
+          </div>
+        )}
+      </Collapsible>
     </div>
   );
 }

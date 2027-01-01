@@ -12,6 +12,7 @@ const { act, cleanup, render, screen, waitFor } = await import("@testing-library
 const { SessionSidebar } = await import("./SessionSidebar.tsx");
 const { SESSION_CACHE_ENABLED_KEY, getCachedList, getCachedProjects, putCachedList, putCachedProjects } = await import("../lib/session-cache.ts");
 const { readSessionList, resetSessionListStoreForTests } = await import("../lib/session-list-store.ts");
+const { applyLockFrame, resetLockStoreForTests } = await import("../lib/lock-store.ts");
 
 const PROJECT = "/work/alpha";
 function session(id, firstMessage, minutesAgo = 1) {
@@ -322,6 +323,66 @@ test("with nothing cached the requests are the same as before the cache existed"
   await screen.findByText("Live row");
   assert.deepEqual(listRequests, [null]);
   assert.equal(readSessionList().source, "live");
+});
+
+// ---------------------------------------------------------------------------
+// The stored answer and its validator: the first request after a start asks whether that text is still the list.
+// ---------------------------------------------------------------------------
+const storedAnswer = (sessions, fields = {}) => ({ body: JSON.stringify({ sessions, ...fields }), etag: '"kept"' });
+async function seedAnswer(sessions = CACHED, fields) {
+  await putCachedList({ sessions, pinnedSessionIds: [], answer: storedAnswer(sessions, fields) });
+}
+const notModified = (init) => init.headers?.["If-None-Match"] === '"kept"' ? new Response(null, { status: 304 }) : Response.json({ sessions: [session("fresh", "Fresh row")] });
+
+test("a 304 to the stored validator makes the stored answer the live list", async () => {
+  await seedAnswer(CACHED, { runningSessionIds: ["c-keep"], runningSessions: [{ id: "c-keep", cwd: PROJECT }] });
+  answerList = notModified;
+  render(React.createElement(SessionSidebar, props()));
+  await waitFor(() => assert.equal(readSessionList().source, "live"));
+  assert.equal(listRequests[0], '"kept"', "the stored validator goes with the first request");
+  assert.ok(screen.getByText("Cached keep"));
+  assert.deepEqual(readSessionList().runningSessionIds, ["c-keep"], "a confirmed answer brings its running state");
+
+  // A run that appears reloads the list once; let that settle before asking again.
+  await settle();
+  const before = listRequests.length;
+  await act(async () => { window.dispatchEvent(new window.Event("online")); });
+  await waitFor(() => assert.equal(listRequests.length, before + 1));
+  assert.equal(listRequests.at(-1), '"kept"', "the accepted validator is the sidebar's own from then on");
+});
+
+test("a changed list replaces the stored answer and its validator", async () => {
+  await seedAnswer();
+  answerList = () => Response.json({ sessions: [session("fresh", "Fresh row")] }, { headers: { ETag: '"new"' } });
+  render(React.createElement(SessionSidebar, props()));
+  await screen.findByText("Fresh row");
+  await waitFor(() => assert.equal(idb.entries.get("list").etag, '"new"'));
+  assert.deepEqual(JSON.parse(idb.entries.get("list").body).sessions.map((entry) => entry.id), ["fresh"]);
+  assert.deepEqual(listRequests, ['"kept"']);
+});
+
+test("a first request that another one replaces leaves the stored validator usable", async () => {
+  await seedAnswer();
+  answerList = () => new Promise(() => {});
+  const view = render(React.createElement(SessionSidebar, props()));
+  await waitFor(() => assert.equal(listRequests.length, 1));
+  answerList = notModified;
+  view.rerender(React.createElement(SessionSidebar, props({ refreshKey: 1 })));
+  await waitFor(() => assert.equal(readSessionList().source, "live"));
+  assert.deepEqual(listRequests, ['"kept"', '"kept"']);
+  assert.ok(screen.getByText("Cached keep"));
+});
+
+test("a lock before the first answer makes the stored validator unusable", async (t) => {
+  t.after(() => resetLockStoreForTests());
+  await seedAnswer();
+  answerList = () => new Promise(() => {});
+  render(React.createElement(SessionSidebar, props()));
+  await waitFor(() => assert.equal(listRequests.length, 1));
+  answerList = notModified;
+  await act(async () => { applyLockFrame({ configured: true, unlocked: false, autoLockMinutes: null, remainingMs: null, ids: [], sessions: [], workspaces: [], working: 0, waiting: 0 }); });
+  await screen.findByText("Fresh row");
+  assert.deepEqual(listRequests, ['"kept"', null]);
 });
 
 test("cached rows that are read after the live answer never replace it", async () => {

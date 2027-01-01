@@ -21,7 +21,7 @@ import { NO_WORKER_MARKS, partitionWorkerSessions, restoreSessionWorkerMark, ses
 import { comparableProjectPath } from "@/lib/comparable-path";
 import type { WorktreeCleanup } from "@/lib/workspace-types";
 import { initialSessionMatches } from "@/lib/initial-navigation";
-import { getCachedList, getCachedProjects, handlePasswordRequired, putCachedList, putCachedProjects } from "@/lib/session-cache";
+import { getCachedList, getCachedProjects, handlePasswordRequired, putCachedList, putCachedProjects, withTimeout, type CachedListAnswer, type CachedSessionList } from "@/lib/session-cache";
 import { markLoad } from "@/lib/load-timing-client";
 import { publishSessionList, readSessionList } from "@/lib/session-list-store";
 import { applyLockFrame, isHidden, isHiddenFolder, isHiddenPlace, lockEpoch, matchLockAnswer, readLock, rereadLockedList, useLock } from "@/lib/lock-store";
@@ -86,6 +86,8 @@ import type { NotificationLevels } from "@/lib/notification-levels";
 /** Deadline for one /api/sessions fetch. A wedged-but-listening server never
  * answers; without this the initial spinner would pend forever. */
 const SESSIONS_FETCH_TIMEOUT_MS = 15_000;
+/** How long the first list request waits for the stored list, whose validator it sends. */
+const SAVED_LIST_WAIT_MS = 250;
 /** Until the first sessions and workspaces arrived, a failed request is repeated: the server may still be connecting. */
 const FIRST_LOAD_RETRY_MS = 3_000;
 /** Stable empty list: sort modes that ignore sessions keep their memo inputs fixed. */
@@ -273,7 +275,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       return next;
     });
   }, []);
-  // Why a host's sessions cannot be opened or started right now (null when they can).
+  // Why nothing can be started or changed on a host right now (null when it can); its saved chats still open.
   const hostUnavailableReason = useCallback((hostId: string): string | null => {
     const row = hosts?.find((host) => host.id === hostId);
     if (!row || isLinkUp(row.status)) return null;
@@ -404,6 +406,15 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   // Set once the server's rows arrived: cached rows must never replace them,
   // not even an empty live list (the cache could still name deleted sessions).
   const liveRowsRef = useRef(false);
+  /** The stored list, read once: the first paint and the first request's validator come from the same copy. */
+  const savedListRef = useRef<Promise<CachedSessionList | null> | null>(null);
+  const readSavedList = useCallback(() => (savedListRef.current ??= getCachedList()), []);
+  /** The validator was cleared: the stored one is of that older state too. */
+  const savedAnswerVoidRef = useRef(false);
+  const forgetSessionsEtag = useCallback(() => {
+    sessionsEtagRef.current = null;
+    savedAnswerVoidRef.current = true;
+  }, []);
   /** Set once the first /api/projects fetch succeeds: cached projects must not
    *  replace live ones, and only live ones may prune expansion keys. */
   const projectsLoadedRef = useRef(false);
@@ -429,27 +440,45 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     const timeout = setTimeout(() => controller.abort(new DOMException("Session list request timed out", "TimeoutError")), SESSIONS_FETCH_TIMEOUT_MS);
     try {
       if (showLoading) setLoading(true);
+      // Until the server's rows are on screen, the stored answer's validator stands in: a 304 to it says that text is
+      // still the list.
+      let saved: CachedListAnswer | undefined;
+      if (!liveRowsRef.current && !savedAnswerVoidRef.current) {
+        saved = (await withTimeout(readSavedList(), SAVED_LIST_WAIT_MS, null))?.answer;
+        controller.signal.throwIfAborted();
+        if (savedAnswerVoidRef.current) saved = undefined;
+      }
       const headers: Record<string, string> = {};
-      if (sessionsEtagRef.current) headers["If-None-Match"] = sessionsEtagRef.current;
+      const validator = sessionsEtagRef.current ?? saved?.etag;
+      if (validator) headers["If-None-Match"] = validator;
       const categoriesAt = sessionCategoriesRevision();
       const levelsAt = notificationLevelsRevision();
       const epoch = lockEpoch();
       const res = await fetch("/api/sessions", { headers, signal: controller.signal });
       controller.signal.throwIfAborted();
+      let text: string;
+      let etag: string | null;
       if (res.status === 304) {
-        setError(null);
-        return;
+        // Without a stored answer, the list on screen is current.
+        if (!saved || savedAnswerVoidRef.current) {
+          setError(null);
+          return;
+        }
+        ({ body: text, etag } = saved);
+      } else {
+        if (res.status === 401 && await handlePasswordRequired(res)) return;
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        etag = res.headers.get("ETag");
+        text = await res.text();
       }
-      if (res.status === 401 && await handlePasswordRequired(res)) return;
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json() as { sessions: SessionInfo[]; runningSessionIds?: string[]; runningSessions?: RunningRpcSession[]; pinnedSessionIds?: string[]; workerSessionIds?: string[]; notWorkerSessionIds?: string[]; categories?: SessionCategory[]; sessionCategories?: Record<string, string>; notificationLevels?: NotificationLevels; wakeupsPaused?: true; lock?: LockSummary };
+      const data = JSON.parse(text) as { sessions: SessionInfo[]; runningSessionIds?: string[]; runningSessions?: RunningRpcSession[]; pinnedSessionIds?: string[]; workerSessionIds?: string[]; notWorkerSessionIds?: string[]; categories?: SessionCategory[]; sessionCategories?: Record<string, string>; notificationLevels?: NotificationLevels; wakeupsPaused?: true; lock?: LockSummary };
       controller.signal.throwIfAborted();
       if (!matchLockAnswer(data.lock, epoch)) {
         rereadLockedList("sessions", epoch, () => void loadSessions(false, true));
         return;
       }
       // A truncated body must not leave a validator for rows we never received.
-      sessionsEtagRef.current = res.headers.get("ETag");
+      sessionsEtagRef.current = etag;
       if (!liveRowsRef.current) markLoad("list-live");
       liveRowsRef.current = true;
       setAllSessions(data.sessions);
@@ -458,10 +487,12 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       if (!publishServerSessionCategories({ categories: data.categories ?? [], sessions: data.sessionCategories ?? {} }, categoriesAt)) sessionsEtagRef.current = null;
       // A level changed here during the read may be missing from it: keep ours, and read the next list in full.
       if (!publishServerNotificationLevels(data.notificationLevels ?? { sessions: {}, workspaces: {} }, levelsAt)) sessionsEtagRef.current = null;
-      // Only the rows, pins and categories are cached, never running state (a
-      // cached "running" would read as a run that finished once the server says
-      // otherwise) and never the validator above; both stay live-only.
-      void putCachedList({ sessions: data.sessions, pinnedSessionIds: data.pinnedSessionIds ?? [], categories: readSessionCategories() });
+      // With a validator worth keeping, the answer is stored as received; painting it still takes only rows, pins and
+      // categories (a cached "running" would read as a run that finished once the server says otherwise).
+      void putCachedList({
+        sessions: data.sessions, pinnedSessionIds: data.pinnedSessionIds ?? [], categories: readSessionCategories(),
+        ...(sessionsEtagRef.current ? { answer: { body: text, etag: sessionsEtagRef.current } } : {}),
+      });
       // The tabs and the command palette read this instead of polling. Once
       // the running channel is live it owns the running state, as below.
       publishSessionList(sseAuthoritativeRef.current
@@ -521,7 +552,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
         if (refreshQueuedRef.current) void loadSessions(false, true);
       }
     }
-  }, [t, commitPinnedSessionIds, commitWorkerMarks]);
+  }, [t, commitPinnedSessionIds, commitWorkerMarks, readSavedList]);
 
   useEffect(() => () => {
     sessionsAbortRef.current?.abort();
@@ -537,10 +568,10 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
 
   // Rows this browser cached paint at once; the first live answer replaces
   // them, and a failed first load leaves them under the error banner. Running
-  // state and the list's validator are never taken from the cache.
+  // state is never painted from the cache.
   useEffect(() => {
     let cancelled = false;
-    void getCachedList().then((cached) => {
+    void readSavedList().then((cached) => {
       if (cancelled || !cached || liveRowsRef.current) return;
       setAllSessions(cached.sessions);
       if (cached.pinnedSessionIds.length > 0) commitPinnedSessionIds(cached.pinnedSessionIds);
@@ -559,7 +590,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       markLoad("projects-cached");
     });
     return () => { cancelled = true; };
-  }, [commitPinnedSessionIds]);
+  }, [commitPinnedSessionIds, readSavedList]);
 
   const projectsLoadSeqRef = useRef(0);
   const projectsLoadingRef = useRef(false);
@@ -1392,7 +1423,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     if (seenLockEpochRef.current === lock.epoch) return;
     seenLockEpochRef.current = lock.epoch;
     // The validator and any read in flight belong to the other state.
-    sessionsEtagRef.current = null;
+    forgetSessionsEtag();
     sessionsAbortRef.current?.abort();
     sessionsAbortRef.current = null;
     if (lock.locked) {
@@ -1417,7 +1448,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     }
     void loadSessions(false, true);
     void loadProjects();
-  }, [lock.epoch, lock.locked, projects, selectedCwd, selectedHostId, selectedPoolProject, loadSessions, loadProjects, setAddProjectOpen]);
+  }, [lock.epoch, lock.locked, projects, selectedCwd, selectedHostId, selectedPoolProject, forgetSessionsEtag, loadSessions, loadProjects, setAddProjectOpen]);
 
   // Drop persisted expansion keys whose project no longer exists (removed or
   // vanished), so the storage stays bounded to real projects. Only runs after
@@ -1722,12 +1753,12 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       // request, so this one goes without the ETag.
       commitPinnedSessionIds(restoreSessionPin(withSessionPinned(pinnedSessionIdsRef.current, sessionId, false), before, sessionId));
       toast.error(t("sessionSidebar.pinFailed"));
-      sessionsEtagRef.current = null;
+      forgetSessionsEtag();
       void loadSessions();
       return;
     }
     void loadSessions();
-  }, [commitPinnedSessionIds, loadSessions, t]);
+  }, [commitPinnedSessionIds, forgetSessionsEtag, loadSessions, t]);
 
   /** Pin a session to the end of the Pinned group, or unpin it. */
   const handleToggleSessionPin = useCallback((session: SessionInfo, pinned: boolean) => {
@@ -1770,12 +1801,12 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       // server decide: the list is read again without its ETag, like a pin.
       commitWorkerMarks(restoreSessionWorkerMark(workerMarksRef.current, before, sessionId));
       toast.error(t("sessionSidebar.workerMarkFailed"));
-      sessionsEtagRef.current = null;
+      forgetSessionsEtag();
       void loadSessions();
       return;
     }
     void loadSessions();
-  }, [commitWorkerMarks, loadSessions, t]);
+  }, [commitWorkerMarks, forgetSessionsEtag, loadSessions, t]);
 
   /** Mark a session as a worker (it leaves the list for the Workers row) or as not one. */
   const handleToggleWorker = useCallback((session: SessionInfo, worker: boolean) => {
@@ -1944,25 +1975,19 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   // works when the prop value won't change — e.g. re-clicking the already
   // open session after manually switching worktrees. Selecting a session also
   // activates and expands its containing project.
+  // An unreachable host's session opens too: the chat shows this device's saved copy, or says that it has none.
   const handleSelectSessionFromList = useCallback((s: SessionInfo) => {
-    // An unreachable host's sessions stay listed, but cannot be opened.
-    const unavailable = hostUnavailableReason(hostOf(s));
-    if (unavailable) {
-      toast.info(unavailable);
-      return;
-    }
     provisionalSelectionRef.current = false;
     if (s.cwd) setSelectedCwd(s.cwd);
     setSelectedPoolKey(s.poolId ? workspaceKeyOf(s) : null);
     setSelectedHostId(hostOf(s));
     expandProject(workspaceKeyOf(s), hostOf(s));
     onSelectSession(s);
-  }, [onSelectSession, expandProject, hostUnavailableReason]);
+  }, [onSelectSession, expandProject]);
   const handleOpenSearchMatch = useCallback((s: SessionInfo, target: SearchMatchTarget) => {
     handleSelectSessionFromList(s);
-    // An unreachable host refused the selection (with a toast): leave no pending jump behind.
-    if (!hostUnavailableReason(hostOf(s))) onOpenSearchMatch?.(target);
-  }, [handleSelectSessionFromList, onOpenSearchMatch, hostUnavailableReason]);
+    onOpenSearchMatch?.(target);
+  }, [handleSelectSessionFromList, onOpenSearchMatch]);
 
   const handleNewSession = useCallback(() => {
     if ((!selectedCwd && !selectedPoolProject) || (!selectedPoolProject && hostUnavailableReason(selectedHostId))) return;

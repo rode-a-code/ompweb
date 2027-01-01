@@ -19,7 +19,7 @@ import { notificationHistory, useUnreadNotificationCount } from "@/lib/notificat
 import { ConfirmDialog } from "./ui/field";
 import { ThemedSelect } from "./ui/primitives";
 import { ChatWindow } from "./ChatWindow";
-import { ResponsiveSessionTabs, type SessionTab } from "./SessionTabs";
+import { moveSessionTab, ResponsiveSessionTabs, type SessionTab } from "./SessionTabs";
 import { type Tab } from "./TabBar";
 import { type FileExplorerHandle } from "./FileExplorer";
 import type { RightPanelView } from "./RightPanel";
@@ -1518,6 +1518,11 @@ export function AppShell({ appName }: { appName: string }) {
     if (next) handleSelectSession(next);
     else if (selectedSession?.id === tab.id) setSelectedSession(null);
   }, [handleSelectSession, selectedSession?.id]);
+
+  // Applied to the latest tabs: one may have opened or closed during a drag.
+  const handleMoveSessionTab = useCallback((key: string, beforeKey: string | null) => {
+    setOpenSessionTabs((prev) => moveSessionTab(prev, key, beforeKey));
+  }, []);
 
   const handleNewSession = useCallback((creationId: string, cwd: string | null, hostId?: string, project?: ManagedProject, initialization?: string) => {
     lockedSessionRef.current = null;
@@ -3023,6 +3028,7 @@ export function AppShell({ appName }: { appName: string }) {
               selectedId={selectedSession?.id ?? null}
               onSelect={handleSelectSession}
               onClose={handleCloseSessionTab}
+              onMove={handleMoveSessionTab}
             />
           )}
           {showChat ? (

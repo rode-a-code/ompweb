@@ -114,7 +114,12 @@ export function ShownImagesGallery({ open, sessionId, loadedImages = EMPTY_ITEMS
     setViewer(null);
   }, [sessionId]);
   const viewerImages = useMemo(
-    () => (viewer ? viewer.images.map((image) => ({ src: image.src, alt: image.caption || image.name })) : []),
+    () => viewer ? viewer.images.map((image) => ({
+      src: image.src,
+      alt: image.name,
+      ...(image.caption ? { caption: image.caption } : {}),
+      ...(image.groupCaption ? { groupCaption: image.groupCaption } : {}),
+    })) : [],
     [viewer],
   );
   if (!open || !portalTarget) return null;
@@ -188,7 +193,7 @@ export function ShownImagesGallery({ open, sessionId, loadedImages = EMPTY_ITEMS
                           />
                         </button>
                         <figcaption className="shown-gallery-meta">
-                          <span className="shown-gallery-caption">{image.caption || image.name}</span>
+                          <span className="shown-gallery-caption">{image.caption || image.groupCaption || image.name}</span>
                           {time && <time className="shown-gallery-time" dateTime={new Date(image.timestamp ?? 0).toISOString()}>{time}</time>}
                         </figcaption>
                       </figure>

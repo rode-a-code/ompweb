@@ -2,3 +2,7 @@
 [serve.static]
 plugins = ["./scripts/tailwind-plugin.ts"]
 env = "OMP_WEB_PUBLIC_*"
+
+# Ends a test process that eats the machine's memory.
+[test]
+preload = ["./tests/memory-guard.mjs"]

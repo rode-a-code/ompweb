@@ -4,6 +4,27 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ---
 
+## [v0.9.0-rode.33] - 2027-01-01
+
+### Changed
+- **Chats you opened before are ready faster.** ompweb shows its saved copy of a chat at once, as before, but until now it then downloaded the whole chat again before you could write. Now it only asks whether the copy is still right: if nothing changed, the answer is tiny; if the chat went on, only the new messages are sent. When in doubt the whole chat is loaded, as before. Chats with a lot of tool output also load faster the first time.
+- **The list of sessions is checked the same way** when you open the app: an unchanged list is not downloaded again.
+- **Long messages of yours fold after five lines**, no longer after the first one. Up to five lines are always shown whole.
+- **Compaction messages are folded.** The chat shows one line, "Conversation compacted", with the tokens before and after. Tap it to read the summary, tap again to close it.
+- **Host resources shows the machine first again**: its meters and memory on top, below them what runs there, then the other loaded sessions.
+
+### Added
+- **Move the tabs above the chat.** Drag a tab to its new place; on the phone rest your finger on it for a moment first. With the keyboard: Alt+Shift+Left and Alt+Shift+Right. The order is kept in this browser.
+- **A caption for each picture** when the agent shows several at once, besides the one for all of them. Sessions learn this when their omp next starts.
+- **An update no longer stores the same omp twice.** When another ompweb version on the machine already has the omp a new version needs, that file is used: less to download and 325 MB less on the disk per update.
+
+### Fixed
+- **Chats of an offline machine open from the left sidebar too.** They showed "Opening and starting sessions there is disabled", although the same chats opened from the tabs. You now see the copy saved in this browser; starting something new still waits until the machine is back.
+- **A chat that could not load opens by itself** once its machine, or the ompweb server, is back. Before, you had to tap "Try again".
+- **ompweb opened without a connection wakes up by itself.** It showed the saved chats but stayed cut off after the server was back, until you loaded the page again: nothing new came in, and a message you wrote could not wait to be sent.
+- **Browsers no longer offer to save your PIN** every time you unlock.
+- **Long captions no longer widen the picture viewer.** The caption stands below the picture, wraps, and scrolls when it is very long; the buttons stay where they are.
+
 ## [v0.9.0-rode.32] - 2027-01-01
 
 ### Changed

@@ -247,6 +247,7 @@ export async function prepareShownImage(name: string, input: Buffer, maxBytes = 
 export interface ShowImageToolOutput {
   text: string;
   images: Array<{ name: string; data: string; mimeType: string; width: number; height: number }>;
+  captions?: string[];
   caption?: string;
 }
 
@@ -270,5 +271,10 @@ export async function executeShowImageTool(host: Host, ctx: ShowImageExecutionCo
     lines.push(formatShownImageLine(file.name, image.width, image.height));
     if (image.note) notes.push(image.note);
   }
-  return { text: [...lines, ...notes].join("\n"), images, ...(request.caption ? { caption: request.caption } : {}) };
+  return {
+    text: [...lines, ...notes].join("\n"),
+    images,
+    ...(request.captions ? { captions: request.captions } : {}),
+    ...(request.caption ? { caption: request.caption } : {}),
+  };
 }

@@ -48,18 +48,26 @@ export function ShownImage({ block, result }: { block: ToolCallContent; result?:
   return (
     <div className="shown-image-card">
       {images.map((image, index) => (
-        <ShownImageFigure
-          key={`${block.toolCallId}:${index}`}
-          image={image}
-          onOpen={(trigger) => {
-            triggerRef.current = trigger;
-            setViewer(collectLightboxItems(trigger, {
-              images: images.map((entry) => ({ src: entry.src, alt: entry.name })),
-              index,
-            }));
-          }}
-          openLabel={t("imagePreview.openWithAlt", { alt: image.name })}
-        />
+        <div className="shown-image-figure" key={`${block.toolCallId}:${index}`}>
+          <ShownImageFigure
+            image={image}
+            groupCaption={info.caption}
+            onOpen={(trigger) => {
+              triggerRef.current = trigger;
+              setViewer(collectLightboxItems(trigger, {
+                images: images.map((entry) => ({
+                  src: entry.src,
+                  alt: entry.name,
+                  ...(entry.caption ? { caption: entry.caption } : {}),
+                  ...(info.caption ? { groupCaption: info.caption } : {}),
+                })),
+                index,
+              }));
+            }}
+            openLabel={t("imagePreview.openWithAlt", { alt: image.name })}
+          />
+          {image.caption && <p className="shown-image-caption">{image.caption}</p>}
+        </div>
       ))}
       {info.caption && <p className="shown-image-caption">{info.caption}</p>}
       {viewer && typeof document !== "undefined" && createPortal(
@@ -75,7 +83,12 @@ export function ShownImage({ block, result }: { block: ToolCallContent; result?:
   );
 }
 
-function ShownImageFigure({ image, onOpen, openLabel }: { image: ShownImageEntry; onOpen: (trigger: HTMLButtonElement) => void; openLabel: string }) {
+function ShownImageFigure({ image, groupCaption, onOpen, openLabel }: {
+  image: ShownImageEntry;
+  groupCaption?: string;
+  onOpen: (trigger: HTMLButtonElement) => void;
+  openLabel: string;
+}) {
   // Reserve the box from the tool result's dimensions so the image does not jump the transcript when it loads.
   const style: CSSProperties = {
     aspectRatio: image.width && image.height ? `${image.width} / ${image.height}` : undefined,
@@ -87,6 +100,8 @@ function ShownImageFigure({ image, onOpen, openLabel }: { image: ShownImageEntry
       data-lightbox-item=""
       data-lightbox-src={image.src}
       data-lightbox-alt={image.name}
+      data-lightbox-caption={image.caption}
+      data-lightbox-group-caption={groupCaption}
       onClick={(event) => onOpen(event.currentTarget)}
       aria-label={openLabel}
     >

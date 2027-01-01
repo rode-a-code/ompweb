@@ -19,12 +19,12 @@ const COLLAPSED_STORAGE_KEY = "omp-web:host-resources-collapsed";
 const WARN_PERCENT = 90;
 /** The daemon reads its process table once per 10 s; asking more often gets the same answer. */
 const LOADED_SESSIONS_POLL_MS = 10_000;
-const NO_IDS: ReadonlySet<string> = new Set();
+const NO_RUNNING: RunningSession[] = [];
 
 type Translate = (key: string, vars?: Record<string, string | number>) => string;
 
 /** A session whose run is under way, as the sidebar's live running set has it (never the 10 s poll below): one row of
- * the section's Running group, which opens it as its row in the session list does. */
+ * its host's Running group, which opens it as its row in the session list does. */
 export interface RunningSession {
   id: string;
   /** As the sidebar's row names it; the workspace folder for a run whose file is not on disk yet. */
@@ -269,6 +269,7 @@ export function HostResourcesDialog({ hostId, onClose }: { hostId: string; onClo
 }
 
 const noteStyle = { fontSize: 10.5, color: "var(--text-dim)", fontVariantNumeric: "tabular-nums" } as const;
+const hostSessionsStyle = { display: "flex", flexDirection: "column", gap: 4, padding: "0 6px 6px", minWidth: 0 } as const;
 const unloadButtonStyle = { padding: "2px 8px", minHeight: 24, border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "transparent", color: "var(--text)", fontSize: 11, lineHeight: 1.2, flexShrink: 0 } as const;
 
 /** The memory of every omp the host runs that its daemon could read: the loaded sessions' process trees, omp's shared
@@ -298,18 +299,22 @@ function sessionTitle(listed: SessionInfo | undefined, session: LoadedSession): 
   return (listed && (listed.name || listed.firstMessage.slice(0, 50))) || folder;
 }
 
-/** One host's loaded omp sessions under its meters: the omp memory, a row per session (opening it as the session list
- * does) with its Unload button, and the omp memory outside those sessions. A session the section's Running group shows
- * stands there only. An unload asks first: the background commands stop with the session. */
-const HostLoadedSessions = memo(function HostLoadedSessions({ row, t, onUnloaded, onOpenSession, runningIds }: { row: HostLoadedSessionsRow; t: Translate; onUnloaded: () => void; onOpenSession: (session: SessionInfo) => void; runningIds: ReadonlySet<string> }) {
+/** One host's omp sessions under its meters: the omp memory, the sessions running right now, then the other loaded ones
+ * (a row opens its session as the session list does) with their Unload buttons and the omp memory outside them. `row` is
+ * null until the daemon's answer; the memory line already stands then, so the rows below it stay where they are. An
+ * unload asks first: the background commands stop with the session. */
+const HostSessions = memo(function HostSessions({ row, offline, running, t, onUnloaded, onOpenSession }: { row: HostLoadedSessionsRow | null; offline: boolean; running: RunningSession[]; t: Translate; onUnloaded: () => void; onOpenSession: (session: SessionInfo) => void }) {
   const { sessions } = useSessionList();
   const [confirm, setConfirm] = useState<LoadedSession | null>(null);
   const [posting, setPosting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const loaded = row.loaded;
-  // Offline is said by the host's own row; no answer yet is no news.
-  if (row.status === "offline" || (loaded === null && row.problem === null)) return null;
+  const loaded = row?.loaded ?? null;
+  const runningRows = running.length > 0 ? <RunningSessions running={running} loaded={loaded} t={t} onOpenSession={onOpenSession} /> : null;
+  // Offline is said by the host's own row.
+  if (offline || row?.status === "offline") return runningRows && <div style={hostSessionsStyle}>{runningRows}</div>;
+  if (row === null || (loaded === null && row.problem === null)) return <div style={hostSessionsStyle}><div style={noteStyle}>{t("hostResources.ompMemory")}: …</div>{runningRows}</div>;
   const now = Date.now();
+  const runningIds = new Set(running.map((item) => item.id));
   const total = loaded === null ? null : ompMemory(loaded);
   const others = loaded !== null && loaded.otherOmp !== null && loaded.otherOmp.count > 0 ? loaded.otherOmp : null;
   const shared = loaded?.sharedTools ?? null;
@@ -332,8 +337,13 @@ const HostLoadedSessions = memo(function HostLoadedSessions({ row, t, onUnloaded
     }
   };
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 4, padding: "0 6px 6px", minWidth: 0 }}>
-      {loaded === null ? <div style={noteStyle}>{t(row.problem === "unsupported" ? "hostResources.sessionsUnsupported" : "hostResources.sessionsUnavailable")}</div> : (
+    <div style={hostSessionsStyle}>
+      {loaded === null ? (
+        <>
+          <div style={noteStyle}>{t(row.problem === "unsupported" ? "hostResources.sessionsUnsupported" : "hostResources.sessionsUnavailable")}</div>
+          {runningRows}
+        </>
+      ) : (
         <>
           <div style={{ display: "flex", flexWrap: "wrap", columnGap: 6, ...noteStyle }}>
             <span>
@@ -341,7 +351,8 @@ const HostLoadedSessions = memo(function HostLoadedSessions({ row, t, onUnloaded
             </span>
             {loaded.daemonMemoryBytes !== null && <span>· {t("hostResources.daemonMemory", { memory: formatBytes(loaded.daemonMemoryBytes) })}</span>}
           </div>
-          {shown.length === 0 && others === null && shared === null ? (loaded.sessions.length === 0 ? <div style={noteStyle}>{t("hostResources.noLoadedSessions")}</div> : null) : (
+          {runningRows}
+          {shown.length === 0 && others === null && shared === null ? (loaded.sessions.length === 0 && running.length === 0 ? <div style={noteStyle}>{t("hostResources.noLoadedSessions")}</div> : null) : (
             <ul aria-label={t("hostResources.loadedSessions")} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 5 }}>
               {shown.map((session) => {
                 const listed = session.sessionId === null ? undefined : sessions.find((item) => item.id === session.sessionId && (item.hostId ?? LOCAL_HOST_ID) === row.id);
@@ -408,15 +419,15 @@ const HostLoadedSessions = memo(function HostLoadedSessions({ row, t, onUnloaded
   );
 });
 
-/** The Running group: every session whose run is under way, over all hosts, waiting ones first; a row opens the
- * session as the session list does. Memory comes from the loaded-sessions answer when it has one for the run. */
-const RunningSessions = memo(function RunningSessions({ running, loaded, t, onOpenSession }: { running: RunningSession[]; loaded: HostLoadedSessionsRow[] | null; t: Translate; onOpenSession: (session: SessionInfo) => void }) {
+/** A host's Running group: its sessions whose run is under way, waiting ones first; a row opens the session as the
+ * session list does. Memory comes from the loaded-sessions answer when it has one for the run. */
+function RunningSessions({ running, loaded, t, onOpenSession }: { running: RunningSession[]; loaded: LoadedSessions | null; t: Translate; onOpenSession: (session: SessionInfo) => void }) {
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 3, padding: "0 0 4px", minWidth: 0 }}>
-      <div style={{ padding: "2px 6px", fontSize: 10, fontWeight: 700, letterSpacing: "0.05em", textTransform: "uppercase", color: "var(--text-dim)" }}>{t("hostResources.running")}</div>
-      <ul aria-label={t("hostResources.running")} style={{ listStyle: "none", margin: 0, padding: "0 6px", display: "flex", flexDirection: "column", gap: 5 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 3, padding: "2px 0 4px", minWidth: 0 }}>
+      <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: "0.05em", textTransform: "uppercase", color: "var(--text-dim)" }}>{t("hostResources.running")}</div>
+      <ul aria-label={t("hostResources.running")} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 5 }}>
         {running.map((item) => {
-          const memory = loaded?.find((host) => host.id === (item.session.hostId ?? LOCAL_HOST_ID))?.loaded?.sessions.find((session) => session.sessionId === item.id)?.memoryBytes ?? null;
+          const memory = loaded?.sessions.find((session) => session.sessionId === item.id)?.memoryBytes ?? null;
           const details = [item.workspace, item.host, memory === null ? null : formatBytes(memory)].filter(Boolean).join(" · ");
           return (
             <li key={item.id} style={{ display: "flex", minWidth: 0 }}>
@@ -438,10 +449,10 @@ const RunningSessions = memo(function RunningSessions({ running, loaded, t, onOp
       </ul>
     </div>
   );
-});
+}
 
 /** The sidebar's Host resources section: a header with the count of sessions running right now (the sidebar's live
- * running set, which also fills the first group of the list), then a row per host with its meters and loaded sessions.
+ * running set), then per host its meters, its omp memory, its running sessions and its other loaded ones.
  * `running` and `onOpenSession` are stable between changes, so the section's polls and its scroll survive the
  * sidebar's frames. */
 export const HostResourcesBar = memo(function HostResourcesBar({ running, onOpenSession }: { running: RunningSession[]; onOpenSession: (session: SessionInfo) => void }) {
@@ -460,15 +471,18 @@ export const HostResourcesBar = memo(function HostResourcesBar({ running, onOpen
   const title = t("hostResources.title");
   const waiting = running.some((item) => item.awaitingInput);
   const runningByHost = useMemo(() => {
-    const byHost = new Map<string, Set<string>>();
+    const byHost = new Map<string, RunningSession[]>();
     for (const item of running) {
       const host = item.session.hostId ?? LOCAL_HOST_ID;
-      const ids = byHost.get(host) ?? new Set<string>();
-      ids.add(item.id);
-      byHost.set(host, ids);
+      const rows = byHost.get(host);
+      if (rows) rows.push(item);
+      else byHost.set(host, [item]);
     }
     return byHost;
   }, [running]);
+  // Runs of a host the resources answer does not name, and every run while that answer failed. None before the first
+  // answer: the meters then arrive above them and would push them down.
+  const unplaced = hosts || failed ? [...runningByHost].filter(([id]) => !hosts?.some((row) => row.id === id)).flatMap(([, rows]) => rows) : NO_RUNNING;
   return (
     <section aria-label={title} style={{ display: "flex", flexDirection: "column", gap: 2, padding: "8px 8px 6px", borderTop: "1px solid var(--border)", background: "var(--bg-panel)", flexShrink: 0, minHeight: 0, maxHeight: "30vh" }}>
       <button
@@ -496,18 +510,12 @@ export const HostResourcesBar = memo(function HostResourcesBar({ running, onOpen
         )}
         {(!hosts || failed) && <span style={{ flexShrink: 0, whiteSpace: "nowrap", fontSize: 10, fontFamily: "var(--font-mono)", color: "var(--text-dim)", fontWeight: 600 }}>{failed ? t("hostResources.unavailable") : t("hostResources.loading")}</span>}
       </button>
-      {(hosts || running.length > 0) && (
+      {(hosts || unplaced.length > 0) && (
         <div className={`accordion-flow${!collapsed ? " is-open" : ""}`} aria-hidden={collapsed} inert={collapsed} style={{ minHeight: 0, flexShrink: 1 }}>
           <div className="accordion-flow-inner" style={{ display: "flex", flexDirection: "column", maxHeight: "calc(30vh - 40px)" }}>
             <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 2, minHeight: 0, overflowY: "auto" }}>
-              {!collapsed && running.length > 0 && (
-                <li>
-                  <RunningSessions running={running} loaded={loaded.data?.hosts ?? null} t={t} onOpenSession={onOpenSession} />
-                </li>
-              )}
               {hosts?.map((row) => {
                 const name = hostName(t, row);
-                // Until the first answer each host shows nothing; a failed one says so.
                 const sessions = loaded.data?.hosts.find((host) => host.id === row.id)
                   ?? (loaded.failed ? { id: row.id, label: row.label, status: row.status, loaded: null, problem: "failed" as const } : null);
                 return (
@@ -525,10 +533,15 @@ export const HostResourcesBar = memo(function HostResourcesBar({ running, onOpen
                       {row.resources ? <SummaryMeters resources={row.resources} t={t} />
                         : <span style={{ fontSize: 10.5, color: "var(--text-dim)" }}>{unavailableText(t, row)}</span>}
                     </button>
-                    {!collapsed && sessions && <HostLoadedSessions row={sessions} t={t} onUnloaded={loaded.reload} onOpenSession={onOpenSession} runningIds={runningByHost.get(row.id) ?? NO_IDS} />}
+                    {!collapsed && <HostSessions row={sessions} offline={row.status === "offline"} running={runningByHost.get(row.id) ?? NO_RUNNING} t={t} onUnloaded={loaded.reload} onOpenSession={onOpenSession} />}
                   </li>
                 );
               })}
+              {!collapsed && unplaced.length > 0 && (
+                <li style={hostSessionsStyle}>
+                  <RunningSessions running={unplaced} loaded={null} t={t} onOpenSession={onOpenSession} />
+                </li>
+              )}
             </ul>
             {!collapsed && loaded.data?.serverMemoryBytes != null && (
               <div style={{ ...noteStyle, padding: "2px 6px 4px" }}>{t("hostResources.serverMemory", { memory: formatBytes(loaded.data.serverMemoryBytes) })}</div>

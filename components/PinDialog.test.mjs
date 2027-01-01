@@ -33,6 +33,7 @@ test("Change PIN on a locked browser asks for the PIN and then gives a form that
 
   act(() => { withUnlocked(() => openPinDialog("change")); });
   await user.type(screen.getByLabelText("PIN"), "1234");
+  assert.equal(document.querySelector("input[type=password]"), null, "browsers offer to save what a password field sends");
   await user.click(screen.getByRole("button", { name: "Unlock" }));
 
   await user.type(await screen.findByLabelText("Current PIN"), "1234");

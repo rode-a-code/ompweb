@@ -4,6 +4,7 @@ import { createServerTiming, withServerTiming } from "@/lib/load-timing";
 import { invalidateHostSessionList, listSessionsAllHosts } from "@/lib/hosts/session-index";
 import type { SessionReadValue } from "@/lib/hosts/session-ops";
 import { invalidateSessionCaches } from "@/lib/session-reader";
+import { parseSavedParam } from "@/lib/saved-check";
 import { parseJsonWithinLimit, RequestBodyTooLargeError } from "@/lib/bounded-form-data";
 import { clearExitedRpcSession, getLiveRpcSessionIds, getRpcSession, getRunningRpcSessions, WebRpcError } from "@/lib/rpc-manager";
 import { forgetSessionReplacementMappings, outboxScope, outboxSnapshot } from "@/lib/message-outbox";
@@ -101,16 +102,25 @@ export async function GET(
     // `?includeState=alive` opts into the split liveness shape; every other
     // value (including bare `?includeState`) keeps the historical meaning.
     const stateAlive = searchParams.get("includeState") === "alive";
+    // `?saved=<count>.<rows hash>.<tree hash>` names the copy the browser holds; the session's host leaves its rows
+    // out of the answer. Anything but that exact form is no copy: a whole answer, as with `?meta=1`, which has no
+    // transcript to leave out.
+    const saved = parseSavedParam(searchParams.get("saved"));
     const read = await timing.timeAsync("host-read", () => resolved.host.sessionOps.readSession(id, {
       deferThinking: searchParams.has("deferThinking"),
       deferMedia: searchParams.has("deferMedia"),
       deferBodies: searchParams.has("deferBodies"),
       meta,
+      // `?tree=slim`: tree entries cut to what the branch navigator reads.
+      slimTree: searchParams.get("tree") === "slim",
+      ...(saved && !meta ? { saved } : {}),
     }));
     if (!read.ok) return withServerTiming(opErrorResponse(read), timing);
     // A daemon that predates `meta` ignores the option and answers the full
     // transcript; derive the navigation shape here so the client never gets it.
     const value = meta ? navigationShape(read.value) : read.value;
+    // The saved copy was used: a zero-length span, so a load timing tells that answer from a whole one.
+    if (value.savedCount !== undefined) timing.add("saved-used", 0);
 
     // ?includeState=1 inlines the wrapper's live agent state (same shape as
     // GET /api/agent/[id]) so the client's post-turn refresh is one request
@@ -172,7 +182,10 @@ export async function GET(
       ...(outbox ?? {}),
     }));
     // X-Body-Bytes: the answer goes out compressed, so the loading screen gets its full size from here.
-    return withServerTiming(new Response(bodyJson, { headers: { "Content-Type": "application/json", "X-Body-Bytes": String(Buffer.byteLength(bodyJson)) } }), timing);
+    const headers: Record<string, string> = { "Content-Type": "application/json", "X-Body-Bytes": String(Buffer.byteLength(bodyJson)) };
+    // An answer to a `saved` request depends on that copy: it is that request's alone.
+    if (saved) headers["Cache-Control"] = "no-store";
+    return withServerTiming(new Response(bodyJson, { headers }), timing);
   } catch (error) {
     return sessionsErrorResponse(error);
   }

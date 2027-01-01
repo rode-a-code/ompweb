@@ -66,11 +66,12 @@ export function PinDialogHost() {
 
 const DIGITS_ONLY = /\D/g;
 
+// Not a password field: browsers offer to save one at every unlock, `autoComplete="off"` or not. CSS masks the digits.
 function PinField({ label, value, onChange, autoFocus }: { label: string; value: string; onChange: (value: string) => void; autoFocus?: boolean }) {
   return (
     <Field label={label}>
       <input
-        type="password"
+        type="text"
         inputMode="numeric"
         autoComplete="off"
         className="pin-input"

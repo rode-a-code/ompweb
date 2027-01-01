@@ -22,8 +22,15 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 
-function item({ id, name, src, timestamp, caption, width = 100, height = 50 }) {
-  return { src, name, width, height, ...(caption ? { caption } : {}), entryId: `${id}-call`, toolCallId: id, timestamp };
+function item({ id, name, src, timestamp, caption, groupCaption, width = 100, height = 50 }) {
+  return {
+    src, name, width, height,
+    ...(caption ? { caption } : {}),
+    ...(groupCaption ? { groupCaption } : {}),
+    entryId: `${id}-call`,
+    toolCallId: id,
+    timestamp,
+  };
 }
 
 function contextFor(entries) {
@@ -33,7 +40,12 @@ function contextFor(entries) {
     messages.push({
       role: "assistant",
       timestamp: entry.timestamp,
-      content: [{ type: "toolCall", toolCallId: entry.toolCallId, toolName: "show_image", input: { path: entry.name, ...(entry.caption ? { caption: entry.caption } : {}) } }],
+      content: [{
+        type: "toolCall",
+        toolCallId: entry.toolCallId,
+        toolName: "show_image",
+        input: { path: entry.name, ...(entry.caption ? { captions: [entry.caption] } : {}), ...(entry.groupCaption ? { caption: entry.groupCaption } : {}) },
+      }],
     });
     entryIds.push(`${entry.toolCallId}-call`);
     messages.push({
@@ -54,10 +66,20 @@ function contextFor(entries) {
   });
 }
 
-const first = item({ id: "c1", name: "first.png", src: "/api/media/first", timestamp: Date.UTC(2026, 0, 1, 9, 15), caption: "First" });
-const second = item({ id: "c2", name: "second.png", src: "/api/media/second", timestamp: Date.UTC(2026, 0, 2, 10, 30), caption: "Second image", width: 640, height: 480 });
+// An older call with a shared caption only, one with its own caption for the image, and one without any.
+const first = item({ id: "c1", name: "first.png", src: "/api/media/first", timestamp: Date.UTC(2026, 0, 1, 9, 15), groupCaption: "First" });
+const second = item({ id: "c2", name: "second.png", src: "/api/media/second", timestamp: Date.UTC(2026, 0, 2, 10, 30), caption: "Second image", groupCaption: "Both charts", width: 640, height: 480 });
 const older = item({ id: "c0", name: "older.png", src: "/api/media/older", timestamp: Date.UTC(2025, 11, 30, 8, 0) });
 const live = item({ id: "c3", name: "live.png", src: "/api/media/live", timestamp: Date.UTC(2026, 0, 3, 11, 0) });
+
+test("the grid names an image by its own caption, else the shared one, else its file name", async () => {
+  globalThis.fetch = async () => contextFor([]);
+  render(React.createElement(ShownImagesGallery, { open: true, sessionId: "session-1", loadedImages: [second, first, live], onClose: () => {} }));
+  const dialog = screen.getByRole("dialog", { name: "Shown images" });
+  assert.deepEqual([...dialog.querySelectorAll(".shown-gallery-caption")].map((node) => node.textContent), ["Second image", "First", "live.png"]);
+  assert.deepEqual([...dialog.querySelectorAll("img")].map((img) => img.getAttribute("alt")), ["second.png", "first.png", "live.png"], "the picture's name stays its alt text");
+  await waitFor(() => assert.equal(screen.queryByRole("status"), null));
+});
 
 test("the gallery lists images with captions and times and opens the lightbox through all of them", async () => {
   const requests = [];
@@ -94,6 +116,10 @@ test("the gallery lists images with captions and times and opens the lightbox th
   const viewer = await screen.findByRole("dialog", { name: "Image preview" });
   assert.equal(viewer.querySelector("img.image-lightbox-img").getAttribute("src"), "/api/media/first");
   assert.equal(viewer.querySelector(".image-lightbox-counter").textContent, "2 / 2");
+  // The captions travel with the gallery's items: the toolbar names the picture, the bar under it carries the captions.
+  assert.equal(viewer.querySelector(".image-lightbox-title").textContent, "first.png");
+  assert.equal(viewer.querySelector(".image-lightbox-caption-own"), null);
+  assert.equal(viewer.querySelector(".image-lightbox-caption-group").textContent, "First");
   const next = screen.getByRole("button", { name: "Next image" });
   assert.equal(next.getAttribute("aria-disabled"), "true", "no wrap at the last image");
   fireEvent.click(next);
@@ -102,6 +128,8 @@ test("the gallery lists images with captions and times and opens the lightbox th
   fireEvent.click(screen.getByRole("button", { name: "Previous image" }));
   assert.equal(viewer.querySelector("img.image-lightbox-img").getAttribute("src"), "/api/media/second");
   assert.equal(viewer.querySelector(".image-lightbox-counter").textContent, "1 / 2");
+  assert.equal(viewer.querySelector(".image-lightbox-caption-own").textContent, "Second image");
+  assert.equal(viewer.querySelector(".image-lightbox-caption-group").textContent, "Both charts");
 
   fireEvent.keyDown(viewer, { key: "Escape" });
   assert.equal(screen.queryByRole("dialog", { name: "Image preview" }), null);

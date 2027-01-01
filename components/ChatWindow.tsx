@@ -945,7 +945,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
   // The gallery fetches the full session history once when it opens.
   const shownImages = useMemo(() => collectShownImageGallery(messages, entryIds), [messages, entryIds]);
   const shownImagesKey = shownImages
-    .map((image) => `${image.toolCallId}:${image.src}:${image.name}:${image.caption ?? ""}`)
+    .map((image) => `${image.toolCallId}:${image.src}:${image.name}:${image.caption ?? ""}:${image.groupCaption ?? ""}`)
     .join("|");
   const shownImagesRef = useRef(shownImages);
   shownImagesRef.current = shownImages;

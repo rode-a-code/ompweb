@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, copyFileSync, createReadStream, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
 import packageJson from "../../package.json";
@@ -55,6 +55,32 @@ async function fileSha256(file: string): Promise<string> {
   return hash.digest("hex");
 }
 
+/**
+ * Hard-links the runner of `tag` another ompweb version installed to `copy` when its SHA-256 matches `sha256`; false
+ * when there is none, its SHA-256 differs, or a link cannot be made (another volume, a file system without links,
+ * permissions, the file vanished), and the caller downloads it. `ownVersion` is the directory of the version being
+ * installed: its own runner is not reused. The link is hashed once, streaming, like a downloaded file.
+ */
+async function linkOtherVersionRunner(tag: string, name: string, ownVersion: string, sha256: string, copy: string): Promise<boolean> {
+  const versions = dirname(ompRunnerRoot());
+  let entries: string[];
+  try { entries = readdirSync(versions); } catch { return false; }
+  for (const version of entries) {
+    const versionDir = join(versions, version);
+    if (versionDir === ownVersion) continue;
+    const source = join(versionDir, tag, name);
+    let linked = false;
+    try {
+      if (!lstatSync(source).isFile()) continue;
+      linkSync(source, copy);
+      linked = true;
+      if (await fileSha256(copy) === sha256) return true;
+    } catch { /* another volume, a file system without hard links, permissions, or the file vanished: download it */ }
+    if (linked) rmSync(copy, { force: true });
+  }
+  return false;
+}
+
 /** Downloads `asset` of the fork release `pin` to `target` (atomically, executable) once its SHA-256 matches the one the
  * release's OMP_RUNNER_CHECKSUMS lists; returns that SHA-256. A failure names the file it was fetching. The download
  * goes to `.partial-<sha256 prefix>-<asset>.<pid>` in this version's runner directory (a stable place: a compiled
@@ -86,16 +112,21 @@ export async function downloadRunner(pin: Pin, asset: string, target: string): P
       rmSync(placed, { force: true });
       // Else this process's own partial (an earlier call's), or one claimed from a gone process: complete, or continued.
       if (!ready) ready = (existsSync(mine) || claimPartial(kept, mine)) && await fileSha256(mine) === sha256;
-      if (!ready) {
-        const digest = await downloadHostUpdateFile(url, mine, HOST_RELEASE_MAX_MEMBER, undefined, true);
-        if (digest !== `sha256:${sha256}`) { rmSync(mine, { force: true }); throw new Error(`its SHA-256 is not the one ${OMP_RUNNER_CHECKSUMS} lists`); }
-      }
-      // Installed as a checked copy, never as the partial itself: a partial that was ever claimed may still be open in a
-      // process that reused its owner's pid, and nothing written to it afterwards may reach the installed runner.
       const copy = `${target}.${process.pid}.${Date.now()}.partial`;
       try {
-        copyFileSync(mine, copy);
-        if (await fileSha256(copy) !== sha256) throw new Error("its SHA-256 changed while it was installed; retry");
+        // Another ompweb version already has this tag: a hard link shares its bytes, so nothing is downloaded or copied
+        // twice. Any failure falls through to the download below.
+        const linked = !ready && await linkOtherVersionRunner(pin.tag, basename(target), dirname(dirname(target)), sha256, copy);
+        if (!linked) {
+          if (!ready) {
+            const digest = await downloadHostUpdateFile(url, mine, HOST_RELEASE_MAX_MEMBER, undefined, true);
+            if (digest !== `sha256:${sha256}`) { rmSync(mine, { force: true }); throw new Error(`its SHA-256 is not the one ${OMP_RUNNER_CHECKSUMS} lists`); }
+          }
+          // Installed as a checked copy, never as the partial itself: a partial that was ever claimed may still be open in a
+          // process that reused its owner's pid, and nothing written to it afterwards may reach the installed runner.
+          copyFileSync(mine, copy);
+          if (await fileSha256(copy) !== sha256) throw new Error("its SHA-256 changed while it was installed; retry");
+        }
         chmodSync(copy, 0o755);
         renameSync(copy, target);
       } finally { rmSync(copy, { force: true }); }

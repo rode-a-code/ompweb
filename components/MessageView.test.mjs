@@ -101,14 +101,25 @@ test("a held message has the same bubble as its saved copy from the first frame,
     const toggle = [...view.querySelectorAll("button")].some((button) => /Show full input/.test(button.textContent));
     return { toggle, text: body.textContent.includes("line one") };
   };
-  for (const [message, toggle] of [["line one", false], ["line one\nline two\nline three", true], [`line one ${"word ".repeat(30)}`, true]]) {
+  // Five lines are expected to fit the fold; a sixth, or the files line under five lines, does not.
+  const five = "line one\nline two\nline three\nline four\nline five";
+  for (const [message, toggle] of [
+    ["line one", false],
+    ["line one\nline two\nline three", false],
+    [five, false],
+    [`${five}\nline six`, true],
+    [`line one ${"word ".repeat(30)}`, false],
+    [`line one ${"word ".repeat(40)}`, true],
+  ]) {
     const held = bubble(React.createElement(HeldMessageView, { held: { id: "h", mode: "prompt", message, createdAt: 1, local: true, state: "sending" } }));
     const saved = bubble(React.createElement(MessageView, { message: { role: "user", content: message, timestamp: 1 } }));
     assert.deepEqual(held, { toggle, text: true }, message.slice(0, 20));
     assert.deepEqual(saved, held, message.slice(0, 20));
   }
   const files = bubble(React.createElement(HeldMessageView, { held: { id: "h", mode: "prompt", message: "line one", uploads: ["u1"], createdAt: 1, local: true, state: "sending" } }));
-  assert.equal(files.toggle, true, "the line that counts its files is below the fold");
+  assert.equal(files.toggle, false, "the files line is the second of five lines");
+  const full = bubble(React.createElement(HeldMessageView, { held: { id: "h", mode: "prompt", message: five, uploads: ["u1"], createdAt: 1, local: true, state: "sending" } }));
+  assert.equal(full.toggle, true, "the files line is the sixth line, below the fold");
 });
 
 test("a picture's box has its final size before it loads; only an unknown size holds the full height", () => {
@@ -434,8 +445,10 @@ test("plain Copy keeps full oversized message source instead of the reveal contr
   }
 });
 
-test("expanded oversized user message can be collapsed again", (t) => {
-  // Layout stub: capped bubbles overflow; an uncapped bubble fits its content.
+/** Layout stub for a fold test: the folded text (`chat-user-bubble-fold`) overflows, an unfolded one fits, and a
+ * capped bubble (pictures, a header) overflows. The observers are kept so a test can fire them like a browser
+ * would. Returns them and the restore function. */
+function stubFoldLayout() {
   const observers = [];
   const originalResizeObserver = globalThis.ResizeObserver;
   globalThis.ResizeObserver = class {
@@ -449,16 +462,21 @@ test("expanded oversized user message can be collapsed again", (t) => {
   Object.defineProperty(proto, "scrollHeight", { configurable: true, get() { return 1000; } });
   Object.defineProperty(proto, "clientHeight", {
     configurable: true,
-    get() { return this.style.maxHeight === "none" ? 1000 : 300; },
+    get() { return this.classList.contains("chat-user-bubble-fold") || this.style.maxHeight === "300px" ? 300 : 1000; },
   });
-  t.after(() => {
+  const restore = () => {
     globalThis.ResizeObserver = originalResizeObserver;
     for (const [name, descriptor] of [["scrollHeight", scrollHeight], ["clientHeight", clientHeight]]) {
       if (descriptor) Object.defineProperty(proto, name, descriptor);
       else delete proto[name];
     }
-  });
+  };
+  return { observers, restore };
+}
 
+test("expanded oversized user message can be collapsed again", (t) => {
+  const { observers, restore } = stubFoldLayout();
+  t.after(restore);
   const view = render(React.createElement(MessageView, { message: { role: "user", content: "long\n\n".repeat(200) } }));
   const resize = () => act(() => { for (const observer of observers) observer.callback([]); });
   resize(); // A browser reports once right after observe().
@@ -472,6 +490,72 @@ test("expanded oversized user message can be collapsed again", (t) => {
   resize();
   assert.equal(view.getByRole("button", { name: "Show full input" }), toggle);
   assert.equal(document.activeElement, toggle);
+});
+
+test("a text-only user message folds inside the bubble at five lines, and the clamp goes with the toggle", (t) => {
+  const { restore } = stubFoldLayout();
+  t.after(restore);
+  // The estimate says five lines fit; the measured layout says they do not: the toggle is there from the first frame.
+  const view = render(React.createElement(MessageView, { message: { role: "user", content: "one\n-two\n-three\n-four\n-five", timestamp: 1 } }));
+  assert.ok(view.getByRole("button", { name: "Show full input" }), "measured overflow shows the toggle");
+  const fold = view.container.querySelector(".chat-user-bubble-fold");
+  assert.ok(fold?.querySelector("[data-message-text]"), "the text folds inside the bubble");
+  const bubble = view.container.querySelector(".chat-user-bubble");
+  assert.equal(bubble.style.maxHeight, "none", "no cap on the bubble itself");
+  assert.equal(bubble.style.overflowY, "visible", "nothing scrolls inside the bubble");
+  assert.equal(bubble.getAttribute("data-overflow"), "true");
+  fireEvent.click(view.getByRole("button", { name: "Show full input" }));
+  assert.equal(view.container.querySelector(".chat-user-bubble-fold"), null, "unfolded: no clamp");
+  assert.equal(bubble.getAttribute("data-overflow"), null);
+  fireEvent.click(view.getByRole("button", { name: "Collapse input" }));
+  assert.ok(view.container.querySelector(".chat-user-bubble-fold"));
+});
+
+test("a jump that scrolls the folded text to a hidden line unfolds the message and resets the fold's scroll", (t) => {
+  const { restore } = stubFoldLayout();
+  t.after(restore);
+  const view = render(React.createElement(MessageView, { message: { role: "user", content: "one\n-two\n-three\n-four\n-five\n-six", timestamp: 1 } }));
+  const fold = view.container.querySelector(".chat-user-bubble-fold");
+  assert.ok(fold);
+  // A search jump or the browser's find scrolls the overflow: hidden box to a line the fold hides.
+  Object.defineProperty(fold, "scrollTop", { value: 48, writable: true, configurable: true });
+  fireEvent.scroll(fold);
+  assert.equal(view.container.querySelector(".chat-user-bubble-fold"), null, "the message is whole again");
+  assert.equal(view.getByRole("button", { name: "Collapse input" }).getAttribute("aria-expanded"), "true");
+  assert.equal(fold.scrollTop, 0, "the fold's scroll is reset");
+});
+
+test("a compaction entry is one row until tapped, and its summary Markdown is built only once opened", () => {
+  const view = render(React.createElement(MessageView, {
+    message: {
+      role: "custom",
+      customType: "compaction",
+      display: true,
+      timestamp: Date.UTC(2026, 0, 2, 9, 30),
+      content: "## Summary\n\n- Did A\n- Did B",
+      details: { tokensBefore: 120000, tokensAfter: 30000, method: "summarize" },
+    },
+  }));
+  const row = view.getByRole("button", { name: /Conversation compacted/ });
+  assert.equal(row.getAttribute("aria-expanded"), "false");
+  assert.equal(row.getAttribute("aria-controls"), null, "closed: nothing to control yet");
+  assert.match(row.textContent, /summarize/);
+  assert.match(row.textContent, /120k → 30k tokens/);
+  assert.equal(view.container.querySelector(".markdown-compaction-message"), null, "no summary Markdown before the first opening");
+  assert.equal(view.queryByText(/Did A/), null);
+
+  fireEvent.click(row);
+  assert.equal(row.getAttribute("aria-expanded"), "true");
+  const body = document.getElementById(row.getAttribute("aria-controls"));
+  assert.ok(body, "the control names the opened body");
+  assert.equal(body.getAttribute("data-selection-scope"), "message");
+  assert.ok(body.querySelector(".markdown-compaction-message"));
+  assert.match(body.textContent, /Did A/);
+  assert.match(body.textContent, /compact(ed)? into the following summary/);
+
+  fireEvent.click(row);
+  assert.equal(row.getAttribute("aria-expanded"), "false");
+  assert.equal(view.container.querySelector(".markdown-compaction-message"), null);
 });
 
 test("expanded tool inputs follow streaming arguments without toggling output", () => {
@@ -1972,12 +2056,19 @@ test("a successful shell card exposes its outcome in its accessible name", () =>
   assert.ok(view.getByRole("button", { name: /true.*succeeded/i }));
 });
 
-test("a long text-only user message collapses to a one-line preview", () => {
+test("a long text-only user message folds to five lines inside the bubble, not through the 300px cap", (t) => {
+  const { restore } = stubFoldLayout();
+  t.after(restore);
   const view = render(React.createElement(MessageView, { message: { role: "user", content: "first line\nsecond line\nthird line\n".repeat(50) } }));
   const bubble = view.container.querySelector(".chat-message-card");
   assert.ok(bubble, "no user bubble rendered");
-  assert.match(bubble.style.maxHeight, /calc\(/, "a long user message must collapse to one line, not the old 300px cap");
-  assert.ok(bubble.style.maxHeight.includes("--chat-user-font-size"), bubble.style.maxHeight);
+  // The clamp (`.chat-user-bubble-fold`, five lines in CSS) sits on an inner element; the bubble itself is uncapped
+  // so a wheel over the folded text reaches the chat instead of a bubble that scrolls inside.
+  const fold = bubble.querySelector(".chat-user-bubble-fold");
+  assert.ok(fold?.querySelector("[data-message-text]"), "the text is inside the folding element");
+  assert.equal(bubble.style.maxHeight, "none");
+  assert.equal(bubble.style.overflowY, "visible");
+  assert.ok(view.getByRole("button", { name: "Show full input" }), "more than five lines fold, with the toggle");
 });
 
 test("a user message with images keeps the taller collapsed cap", () => {

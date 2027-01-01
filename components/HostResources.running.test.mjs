@@ -188,7 +188,9 @@ test("a click opens the session; a run the list lacks yet is named after its wor
   );
   assert.equal(count(), "3");
   await expand();
-  assert.deepEqual(groupTitles(), ["Alpha task", "gamma", "web"], "the listed one first, then the placeholders");
+  const titles = (list) => within(list).getAllByRole("button").map((button) => button.querySelector("[title]").getAttribute("title"));
+  assert.deepEqual(screen.getAllByRole("list", { name: "Running" }).map(titles), [["Alpha task", "gamma"], ["web"]],
+    "each under its own host, the listed one before the placeholder");
 
   await act(async () => { row("Alpha task").click(); });
   assert.equal(opened.at(-1)?.id, "s-a");
@@ -213,6 +215,11 @@ test("a session of the Running group stands there only, with the memory the load
   assert.equal(screen.getAllByRole("button", { name: "Open Alpha task" }).length, 1);
   assert.equal(screen.getAllByRole("button", { name: "Open Beta task" }).length, 1);
   assert.match(row("Alpha task").textContent, /^Alpha taskalpha · 512 MiB$/, "the second line: workspace folder, then the memory the loaded answer knows");
+  const order = [screen.getByRole("button", { name: "Resources of This machine" }), screen.getAllByText(/^omp memory/)[0], group(), screen.getByRole("list", { name: "Loaded sessions" })];
+  order.reduce((above, below) => {
+    assert.ok(above.compareDocumentPosition(below) & Node.DOCUMENT_POSITION_FOLLOWING, "machine, its memory, what runs, the rest");
+    return below;
+  });
 
   // The daemon's answer lags behind the live set: every child it lists now runs.
   await deliverRunning({ id: "s-a", cwd: PROJECT }, { id: "s-b", cwd: OTHER }, { id: "s-idle", cwd: PROJECT });

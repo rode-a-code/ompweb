@@ -18,7 +18,7 @@ globalThis.ResizeObserver ??= class ResizeObserver { observe() {} unobserve() {}
 
 const { MessageView } = await import("./MessageView.tsx");
 const { MarkdownBody } = await import("./MarkdownBody.tsx");
-const { ClickableImage, fitZoom, stepZoom } = await import("./ImageLightbox.tsx");
+const { ClickableImage, ImageLightbox, collectLightboxItems, fitZoom, stepZoom } = await import("./ImageLightbox.tsx");
 
 afterEach(cleanup);
 
@@ -174,6 +174,57 @@ function renderTranscript() {
     React.createElement(MarkdownBody, null, "![diagram](https://example.com/diagram.png)"),
   ));
 }
+
+test("collectLightboxItems carries each trigger's captions with it; an empty attribute is none", () => {
+  const log = document.createElement("div");
+  log.setAttribute("role", "log");
+  log.innerHTML = [
+    '<button data-lightbox-item="" data-lightbox-src="/a" data-lightbox-alt="a.png"></button>',
+    '<button data-lightbox-item="" data-lightbox-src="/b" data-lightbox-alt="b.png" data-lightbox-caption="Own" data-lightbox-group-caption="Shared"></button>',
+    '<button data-lightbox-item="" data-lightbox-src="/c" data-lightbox-alt="c.png" data-lightbox-caption="" data-lightbox-group-caption="Shared only"></button>',
+  ].join("");
+  document.body.appendChild(log);
+  try {
+    const collected = collectLightboxItems(log.querySelectorAll("[data-lightbox-item]")[1], { images: [], index: 0 });
+    assert.equal(collected.index, 1);
+    assert.deepEqual(collected.images, [
+      { src: "/a", alt: "a.png" },
+      { src: "/b", alt: "b.png", caption: "Own", groupCaption: "Shared" },
+      { src: "/c", alt: "c.png", groupCaption: "Shared only" },
+    ]);
+  } finally {
+    log.remove();
+  }
+});
+
+test("a caption stands under the picture, never in the toolbar, and a tap on it closes nothing", () => {
+  let closed = 0;
+  render(React.createElement(ImageLightbox, {
+    images: [
+      { src: "/api/media/one", alt: "one.png", caption: "Own caption", groupCaption: "Shared caption" },
+      { src: "/api/media/two", alt: "two.png" },
+    ],
+    onClose: () => { closed += 1; },
+  }));
+  const dialog = screen.getByRole("dialog", { name: "Image preview" });
+  // The toolbar names the picture only, with the full name as its tooltip.
+  const title = dialog.querySelector(".image-lightbox-title");
+  assert.equal(title.textContent, "one.png");
+  assert.equal(title.getAttribute("title"), "one.png");
+  const caption = dialog.querySelector(".image-lightbox-caption");
+  assert.equal(caption.querySelector(".image-lightbox-caption-own").textContent, "Own caption");
+  assert.equal(caption.querySelector(".image-lightbox-caption-group").textContent, "Shared caption");
+  fireEvent.click(caption.querySelector(".image-lightbox-caption-own"));
+  assert.equal(closed, 0);
+
+  // Arrow keys keep stepping; a picture without captions shows no bar.
+  fireEvent.keyDown(dialog, { key: "ArrowRight" });
+  assert.equal(dialog.querySelector("img.image-lightbox-img").getAttribute("src"), "/api/media/two");
+  assert.equal(dialog.querySelector(".image-lightbox-caption"), null);
+  fireEvent.keyDown(dialog, { key: "ArrowLeft" });
+  assert.ok(dialog.querySelector(".image-lightbox-caption"));
+  assert.equal(closed, 0);
+});
 
 test("the lightbox steps through every loaded transcript picture in reading order", () => {
   renderTranscript();

@@ -12,8 +12,9 @@ export type LoadKind = (typeof LOAD_KINDS)[number];
 export const LOAD_ROUTES = ["sessions", "projects", "session", "session-context", "session-state"] as const;
 export type LoadRoute = (typeof LOAD_ROUTES)[number];
 
-/** Server-Timing span names. */
-export const LOAD_SPANS = ["host-list", "running", "pins", "serialise", "host-lookup", "host-read", "agent-state"] as const;
+/** Server-Timing span names. `saved-used` has no length: it marks a session answer that left out the rows the
+ *  browser's saved copy already held. */
+export const LOAD_SPANS = ["host-list", "running", "pins", "serialise", "host-lookup", "host-read", "agent-state", "saved-used"] as const;
 export type LoadSpan = (typeof LOAD_SPANS)[number];
 
 /** Marks placed by the sidebar and the session hook. `transcript-live`: the server's answer is parsed;

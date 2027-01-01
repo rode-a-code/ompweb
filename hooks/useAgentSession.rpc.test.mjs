@@ -183,7 +183,7 @@ function safeParse(text) {
 }
 
 function jsonResponse(status, value) {
-  return { ok: status >= 200 && status < 300, status, headers: new Headers(), json: async () => value };
+  return { ok: status >= 200 && status < 300, status, headers: new Headers(), json: async () => value, text: async () => JSON.stringify(value) };
 }
 
 // Backend snapshot the router serves. Tests mutate these between phases.
@@ -2179,7 +2179,7 @@ for (const recovered of ["answer", "empty", "absent wrapper"]) {
       produce: async () => ({ status: 503, value: {} }),
     });
     world.holds.push({
-      match: (method, url) => method === "GET" && url === "/api/sessions/s1?meta=1&includeState=1",
+      match: (method, url) => method === "GET" && url === "/api/sessions/s1?meta=1&tree=slim&includeState=1",
       produce: async () => ({ status: 503, value: {} }),
     });
     await act(async () => { window.dispatchEvent(new Event("online")); });
@@ -2217,7 +2217,7 @@ for (const result of ["visible answer", "provider failure"]) {
       produce: async () => ({ status: 503, value: {} }),
     });
     world.holds.push({
-      match: (method, url) => method === "GET" && url === "/api/sessions/s1?meta=1&includeState=1",
+      match: (method, url) => method === "GET" && url === "/api/sessions/s1?meta=1&tree=slim&includeState=1",
       produce: async () => ({ status: 503, value: {} }),
     });
     await act(async () => { window.dispatchEvent(new Event("online")); });
@@ -3495,7 +3495,7 @@ test("state polls ask for no system prompt; the terminal read keeps it", async (
     await sleep(60);
   });
   await settle();
-  assert.equal(world.calls.filter((call) => call.method === "GET" && call.url === "/api/sessions/s1?meta=1&includeState=1").length, 1,
+  assert.equal(world.calls.filter((call) => call.method === "GET" && call.url === "/api/sessions/s1?meta=1&tree=slim&includeState=1").length, 1,
     "the terminal state read keeps the full state");
   assert.equal(world.calls.filter((call) => call.method === "GET" && call.url === "/api/agent/s1").length, 0,
     "the end-of-turn state no longer needs a second agent read");
@@ -6064,7 +6064,7 @@ test("terminal full refresh updates branch metadata as well as cursor-owned hist
 const fullSessionReads = (sid) => world.calls.filter((call) => call.method === "GET"
   && call.url.startsWith(`/api/sessions/${sid}?`) && !call.url.includes("meta=1")).length;
 const metaStateReads = (sid) => world.calls.filter((call) => call.method === "GET"
-  && call.url === `/api/sessions/${sid}?meta=1&includeState=1`).length;
+  && call.url === `/api/sessions/${sid}?meta=1&tree=slim&includeState=1`).length;
 const syncReads = (sid) => world.calls.filter((call) => call.method === "GET"
   && call.url.startsWith(`/api/sessions/${sid}/context?`) && call.url.includes("sync=1")).length;
 
@@ -6134,7 +6134,7 @@ test("turn end falls back to the full session read for an older host answer", as
   primeSession("s1", [userMsg("u0", "q")]);
   const { w, es } = await startStreamingRun("s1");
   const fullBefore = fullSessionReads("s1");
-  world.respond = (method, url) => method === "GET" && url === "/api/sessions/s1?meta=1&includeState=1"
+  world.respond = (method, url) => method === "GET" && url === "/api/sessions/s1?meta=1&tree=slim&includeState=1"
     ? jsonResponse(200, {
       sessionId: "s1", filePath: "/fixture/session.jsonl", tree: [], leafId: "e1",
       context: { todoPhases: [], thinkingLevel: "off", model: null, messages: [userMsg("u0", "q")], entryIds: ["e0"] },
@@ -6152,7 +6152,7 @@ test("turn end keeps the catch-up delta without a full download when get_state f
   const { w, es } = await startStreamingRun("s1");
   const fullBefore = fullSessionReads("s1");
   const tree = [{ id: "nav-tree", children: [] }];
-  world.respond = (method, url) => method === "GET" && url === "/api/sessions/s1?meta=1&includeState=1"
+  world.respond = (method, url) => method === "GET" && url === "/api/sessions/s1?meta=1&tree=slim&includeState=1"
     ? jsonResponse(200, {
       sessionId: "s1", filePath: "/fixture/session.jsonl", tree, leafId: "e2",
       info: { model: null, thinkingLevel: "off" },
@@ -6200,7 +6200,7 @@ test("concurrent terminal recovery calls for one session coalesce into one read 
   const metaBefore = metaStateReads("s1");
   const syncBefore = syncReads("s1");
   const fullBefore = fullSessionReads("s1");
-  const meta = holdNext((method, url) => method === "GET" && url === "/api/sessions/s1?meta=1&includeState=1");
+  const meta = holdNext((method, url) => method === "GET" && url === "/api/sessions/s1?meta=1&tree=slim&includeState=1");
   await act(async () => {
     es.emit({ type: "prompt_error", errorMessage: "Provider refused" });
     es.emit({ type: "prompt_error", errorMessage: "Provider refused" });
@@ -6228,7 +6228,7 @@ test("a sync landing during the metadata read keeps the delta without a full dow
   const fullBefore = fullSessionReads("s1");
   saveSession("s1", [userMsg("u0", "q"), userMsg("u1", "q1"), assistantMsg("a1", "first")], ["e0", "e1", "e2"]);
   const tree = [{ id: "tree-snapshot", children: [] }];
-  const meta = holdNext((method, url) => method === "GET" && url === "/api/sessions/s1?meta=1&includeState=1");
+  const meta = holdNext((method, url) => method === "GET" && url === "/api/sessions/s1?meta=1&tree=slim&includeState=1");
   await act(async () => {
     es.emit({ type: "agent_end", isTerminal: true });
     await sleep(20);
@@ -6264,7 +6264,7 @@ test("a second turn's end during the first turn's read refreshes tree, usage and
   resetWorld();
   primeSession("s1", [userMsg("u0", "q")]);
   const { w, es } = await startRun("s1", "first");
-  const firstMeta = holdNext((method, url) => method === "GET" && url === "/api/sessions/s1?meta=1&includeState=1");
+  const firstMeta = holdNext((method, url) => method === "GET" && url === "/api/sessions/s1?meta=1&tree=slim&includeState=1");
   await act(async () => {
     es.emit({ type: "prompt_result", agentInvoked: false });
     await sleep(20);
@@ -6317,7 +6317,7 @@ test("the terminal metadata state read applies its outbox snapshot", async () =>
   primeSession("s1", [userMsg("u0", "q")]);
   const { w, es } = await startStreamingRun("s1");
   const entry = { id: "meta-held", sessionId: "s1", mode: "prompt", message: "held via meta", state: "held", createdAt: 1 };
-  world.respond = (method, url) => method === "GET" && url === "/api/sessions/s1?meta=1&includeState=1"
+  world.respond = (method, url) => method === "GET" && url === "/api/sessions/s1?meta=1&tree=slim&includeState=1"
     ? jsonResponse(200, {
       sessionId: "s1", filePath: "/fixture/session.jsonl", tree: [], leafId: "e1",
       info: { model: null, thinkingLevel: "off" },
@@ -6335,7 +6335,7 @@ test("a turn-end read cannot flip a session mode the user changed while it waite
   resetWorld();
   primeSession("s1", [userMsg("u0", "q")]);
   const { w, es } = await startStreamingRun("s1");
-  const meta = holdNext((method, url) => method === "GET" && url === "/api/sessions/s1?meta=1&includeState=1");
+  const meta = holdNext((method, url) => method === "GET" && url === "/api/sessions/s1?meta=1&tree=slim&includeState=1");
   saveSession("s1", [userMsg("u0", "q"), userMsg("u1", "q1"), assistantMsg("a1", "finished")]);
   await act(async () => {
     es.emit({ type: "agent_end", isTerminal: true });

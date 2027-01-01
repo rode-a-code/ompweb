@@ -2,6 +2,7 @@ import { base64ImageDimensions } from "./image-dimensions";
 import type { SessionData } from "@/hooks/useAgentSession-stream";
 import { splitTurns } from "./chat-transcript-plan";
 import { parseCategoryAssignments, parseCategoryList, type SessionCategories } from "./session-categories";
+import { savedRowsText, savedTreeText, type SavedCheck } from "./saved-check";
 import type { SubagentInfo } from "./subagent-types";
 import { isRecord } from "./type-guards";
 import type { AgentMessage, ManagedProject, SessionInfo } from "./types";
@@ -9,11 +10,13 @@ import type { AgentMessage, ManagedProject, SessionInfo } from "./types";
 /**
  * This browser's copy of what the server answered last: the session list, the
  * workspaces and the newest tip view of recently opened transcripts, in
- * IndexedDB (unencrypted, this device only). It only paints a screen before the
- * server answers; a live answer replaces it wholesale. No running state is
- * stored except the subagent roster beside a transcript, which only keeps the
- * composer's cards in place until omp confirms it. A cached validator is never
- * sent, so omp stays the only authority.
+ * IndexedDB (unencrypted, this device only). It paints a screen before the
+ * server answers, and omp stays the only authority: a saved copy counts as
+ * current only when the server says so for exactly it (the list's validator
+ * with a 304, a transcript's content check with `savedCount`). Painting never
+ * takes running state from it: the stored list answer holds some but only a 304
+ * to it applies that, and the subagent roster beside a transcript only keeps the
+ * composer's cards in place until omp confirms it.
  *
  * Every call is a no-op when IndexedDB or storage is unavailable.
  */
@@ -36,6 +39,13 @@ export interface CachedSessionList {
   pinnedSessionIds: string[];
   categories: SessionCategories;
   savedAt: number;
+  /** The server's answer these rows came from, as received, with its validator; only while no lock hides sessions. */
+  answer?: CachedListAnswer;
+}
+
+export interface CachedListAnswer {
+  body: string;
+  etag: string;
 }
 
 /** The tip view the chat hook holds after a successful read: the session document with its reconciled context. */
@@ -48,6 +58,8 @@ export interface CachedSessionContext {
   savedAt: number;
   /** Display-only trimmed tip (newest whole turns; inline images placeholders): never a sync base or input. */
   partial?: boolean;
+  /** The fingerprint of `data`, sent with the next read so the server may leave out what it holds (never for a partial view). */
+  check?: SavedCheck;
 }
 
 export interface SessionCacheEntryMeta {
@@ -65,6 +77,7 @@ type StoredSession = Omit<SessionCacheEntryMeta, "key"> & {
   json: string;
   subagents: SubagentInfo[];
   partial?: true;
+  check?: SavedCheck;
 };
 
 type StoredIndex = { id: typeof INDEX_KEY; sessions: SessionCacheEntryMeta[] };
@@ -201,7 +214,8 @@ const READ_TIMEOUT_MS = 3_000;
 /** Signing out must not wait on a cache that cannot be emptied. */
 const CLEAR_TIMEOUT_MS = 1_500;
 
-function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+/** `promise`, or `fallback` once `ms` passed without it. */
+export function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
   const { promise: expired, resolve } = Promise.withResolvers<T>();
   const timer = setTimeout(resolve, ms, fallback);
   return Promise.race([promise, expired]).finally(() => clearTimeout(timer));
@@ -215,15 +229,34 @@ function serialized<T>(task: () => Promise<T>): Promise<T> {
   return run;
 }
 
+/** Reads both stored forms: the server's answer with its validator, or the rows alone. */
 function parseCachedList(raw: unknown): CachedSessionList | null {
-  if (!isRecord(raw) || !Array.isArray(raw.sessions) || typeof raw.savedAt !== "number") return null;
-  const sessions = raw.sessions.filter((session): session is SessionInfo => isRecord(session) && typeof session.id === "string");
-  const pinnedSessionIds = Array.isArray(raw.pinnedSessionIds)
-    ? raw.pinnedSessionIds.filter((id): id is string => typeof id === "string")
+  if (!isRecord(raw) || typeof raw.savedAt !== "number") return null;
+  let rows = raw;
+  let cached = isRecord(raw.categories) ? raw.categories : {};
+  let answer: CachedListAnswer | undefined;
+  if (typeof raw.body === "string" && typeof raw.etag === "string") {
+    let body: unknown;
+    try {
+      body = JSON.parse(raw.body);
+    } catch {
+      return null;
+    }
+    if (!isRecord(body)) return null;
+    rows = body;
+    cached = { categories: body.categories, sessions: body.sessionCategories };
+    answer = { body: raw.body, etag: raw.etag };
+  }
+  if (!Array.isArray(rows.sessions)) return null;
+  const sessions = rows.sessions.filter((session): session is SessionInfo => isRecord(session) && typeof session.id === "string");
+  const pinnedSessionIds = Array.isArray(rows.pinnedSessionIds)
+    ? rows.pinnedSessionIds.filter((id): id is string => typeof id === "string")
     : [];
-  const cached = isRecord(raw.categories) ? raw.categories : {};
   const list = parseCategoryList(cached.categories) ?? [];
-  return { sessions, pinnedSessionIds, categories: { categories: list, sessions: parseCategoryAssignments(cached.sessions, list) }, savedAt: raw.savedAt };
+  return {
+    sessions, pinnedSessionIds, categories: { categories: list, sessions: parseCategoryAssignments(cached.sessions, list) }, savedAt: raw.savedAt,
+    ...(answer ? { answer } : {}),
+  };
 }
 
 /** The session list this browser last received from the server, or null without one. */
@@ -231,16 +264,23 @@ export async function getCachedList(): Promise<CachedSessionList | null> {
   if (!sessionCacheEnabled()) return null;
   try {
     const list = parseCachedList(await withTimeout(transact<unknown>("readonly", (store) => store.get(LIST_KEY)), READ_TIMEOUT_MS, undefined));
+    // The answer's text is unfiltered: while locked only the filtered rows come out.
+    if (list && hidden) delete list.answer;
     return list && withoutHidden(list);
   } catch {
     return null;
   }
 }
 
-export async function putCachedList(value: { sessions: SessionInfo[]; pinnedSessionIds: string[]; categories: SessionCategories }): Promise<void> {
+export async function putCachedList(value: { sessions: SessionInfo[]; pinnedSessionIds: string[]; categories: SessionCategories; answer?: CachedListAnswer }): Promise<void> {
   if (!sessionCacheEnabled()) return;
   try {
     await serialized(() => transact("readwrite", (store) => {
+      const { answer } = value;
+      if (answer && !hidden) {
+        store.put({ id: LIST_KEY, body: answer.body, etag: answer.etag, savedAt: Date.now() });
+        return;
+      }
       const { sessions, pinnedSessionIds, categories } = withoutHidden(value);
       store.put({ id: LIST_KEY, sessions, pinnedSessionIds, categories, savedAt: Date.now() });
     }));
@@ -282,7 +322,7 @@ function parseCachedContext(sessionId: string, hostId: string | undefined, raw: 
     return {
       sessionId, hostId: hostId ?? "local", data: data as unknown as SessionData, savedAt: raw.savedAt,
       subagents: Array.isArray(raw.subagents) ? raw.subagents.filter((entry): entry is SubagentInfo => isRecord(entry) && typeof entry.id === "string") : [],
-      ...(raw.partial === true ? { partial: true } : {}),
+      ...(raw.partial === true ? { partial: true } : isRecord(raw.check) ? { check: raw.check as unknown as SavedCheck } : {}),
     };
   } catch {
     return null;
@@ -424,6 +464,27 @@ function rosterForCache(subagents: SubagentInfo[]): SubagentInfo[] {
   }));
 }
 
+async function sha256Hex(subtle: SubtleCrypto, text: string): Promise<string> {
+  return Array.from(new Uint8Array(await subtle.digest("SHA-256", utf8.encode(text))), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * The fingerprint of a whole view (lib/saved-check.ts); none without `crypto.subtle` (outside a secure context). Both
+ * texts are built before the first await, so a caller that changes the object later cannot make the check disagree with
+ * the copy stringified in the same call.
+ */
+function savedCheck(data: SessionData): Promise<SavedCheck | undefined> | undefined {
+  const subtle = globalThis.crypto?.subtle;
+  const { messages, entryIds } = data.context;
+  const count = messages.length;
+  if (!subtle || count === 0 || entryIds.length !== count) return undefined;
+  return Promise.all([sha256Hex(subtle, savedRowsText(entryIds, messages, count)), sha256Hex(subtle, savedTreeText(data.tree))])
+    .then(([rows, tree]) => ({ count, rows, tree }), () => undefined);
+}
+
+/** Resolved as the page is hidden or closes: it may not come back, so the writes that wait then do not wait for a digest. */
+let pageLeft = Promise.withResolvers<null>();
+
 async function storeContext(value: ContextWrite): Promise<void> {
   const subagents = rosterForCache(value.subagents ?? []);
   const rosterBytes = subagents.length > 0 ? new Blob([JSON.stringify(subagents)]).size : 0;
@@ -455,7 +516,7 @@ async function storeContext(value: ContextWrite): Promise<void> {
   bytes += rosterBytes;
   const key = sessionCacheKey(value.hostId, value.sessionId);
   const now = Date.now();
-  await mutateIndex((current, store) => {
+  const write = (check: SavedCheck | undefined) => mutateIndex((current, store) => {
     const others = current.filter((entry) => entry.key !== key);
     const self: SessionCacheEntryMeta = { key, lastOpenedAt: now, bytes };
     const evicted = new Set(planEviction([...others, self]));
@@ -464,6 +525,7 @@ async function storeContext(value: ContextWrite): Promise<void> {
       const record: StoredSession = {
         id: sessionRecordId(key), key, sessionId: value.sessionId, hostId: value.hostId ?? "local",
         lastOpenedAt: now, bytes, savedAt: now, ...(partial ? { partial: true as const } : {}), json, subagents,
+        ...(check ? { check } : {}),
       };
       store.put(record);
     }
@@ -472,6 +534,16 @@ async function storeContext(value: ContextWrite): Promise<void> {
     }
     return [...others, self].filter((entry) => !evicted.has(entry.key));
   });
+  // Taken here, in the same tick as `json`; a partial view is never a base for the server, so it has none.
+  const digest = json !== "" && !partial ? savedCheck(value.data) : undefined;
+  let check = digest && await Promise.race([digest, pageLeft.promise]);
+  // The page is going: the copy is stored now, and again with its check if there is still time for that.
+  if (check === null) {
+    await write(undefined);
+    check = await digest;
+    if (!check) return;
+  }
+  await write(check);
 }
 
 /** Stores the view, evicting the least recently opened transcripts to stay within the caps; one over the per-entry cap is not stored. */
@@ -503,22 +575,31 @@ const scheduledContexts = new Map<string, ContextWrite>();
 let scheduleTimer: ReturnType<typeof setTimeout> | undefined;
 let listeningForPageHide = false;
 
-/** Writes every scheduled view now. */
+/** Writes every scheduled view now; resolves once those and every earlier write are done. */
 export function flushScheduledContexts(): Promise<void> {
   clearTimeout(scheduleTimer);
   scheduleTimer = undefined;
   const writes = [...scheduledContexts.values()];
   scheduledContexts.clear();
-  return Promise.all(writes.map((value) => putCachedContext(value))).then(() => undefined);
+  for (const value of writes) void putCachedContext(value);
+  return writeChain.then(() => undefined);
 }
 
 function listenForPageHide(): void {
   if (listeningForPageHide || typeof window === "undefined") return;
   listeningForPageHide = true;
   // The page may not come back: whatever is waiting goes now.
-  window.addEventListener("pagehide", () => void flushScheduledContexts());
+  const leave = () => {
+    const left = pageLeft;
+    left.resolve(null);
+    // A later write (a run that goes on while the page is hidden) has time for its digest again.
+    void flushScheduledContexts().finally(() => {
+      if (pageLeft === left) pageLeft = Promise.withResolvers<null>();
+    });
+  };
+  window.addEventListener("pagehide", leave);
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden") void flushScheduledContexts();
+    if (document.visibilityState === "hidden") leave();
   });
 }
 
@@ -569,6 +650,15 @@ export async function dropCachedContext(sessionId: string, hostId?: string): Pro
   }
 }
 
+/** Whether the stored list names one of `ids`: anywhere in an answer's text (rows, running, pins), else in its rows. */
+function namesHidden(raw: unknown, ids: ReadonlySet<string>): boolean {
+  if (isRecord(raw) && typeof raw.body === "string") {
+    const { body } = raw;
+    return [...ids].some((id) => body.includes(id));
+  }
+  return parseCachedList(raw)?.sessions.some((session) => ids.has(session.id)) ?? false;
+}
+
 function withoutHidden<T extends { sessions: SessionInfo[]; pinnedSessionIds: string[] }>(list: T): T {
   if (!hidden) return list;
   const ids = hidden;
@@ -599,7 +689,7 @@ export async function setSessionCacheHidden(ids: ReadonlySet<string> | null, dro
       else {
         const read = store.get(LIST_KEY);
         read.onsuccess = () => {
-          if (parseCachedList(read.result)?.sessions.some((session) => ids.has(session.id))) drop();
+          if (namesHidden(read.result, ids)) drop();
         };
       }
       for (const entry of current) if (isHiddenKey(entry.key)) store.delete(sessionRecordId(entry.key));

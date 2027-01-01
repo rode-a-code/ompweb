@@ -75,8 +75,53 @@ test("MessageView renders a show_image call through the card hook, with reserved
   assert.match(html, /alt="chart\.png"/);
   assert.match(html, /aspect-ratio:640 \/ 480/);
   assert.match(html, /Quarterly revenue/);
+  // Old history without `captions` renders as it did: one caption after the image, none under it.
+  assert.equal(html.split("shown-image-caption").length - 1, 1);
+  assert.doesNotMatch(html, /data-lightbox-caption=/);
   // No generic tool-card chrome around it.
   assert.doesNotMatch(html, /tool-call-card|tool-call-row/);
+});
+
+test("each image shows its own caption under it, the shared one after the last, and both travel to the viewer", () => {
+  const result = {
+    ...shownResult([
+      ["one.png", 100, 50, "/api/media/one"],
+      ["two.png", 200, 100, "/api/media/two"],
+    ]),
+    // Live details carry the captions until history strips them; the input wins where it has them.
+    details: { captions: ["From details", "Second"], caption: "Both" },
+  };
+  render(React.createElement(ShownImage, { block: block({ paths: ["one.png", "two.png"], captions: ["First", ""] }), result }));
+  const card = document.querySelector(".shown-image-card");
+  const figures = card.querySelectorAll(".shown-image-figure");
+  assert.equal(figures.length, 2);
+  assert.equal(figures[0].querySelector(".shown-image-caption").textContent, "First", "the input's caption for the first image");
+  assert.equal(figures[1].querySelector(".shown-image-caption").textContent, "Second", "an empty input entry falls back to the details");
+  assert.deepEqual(
+    [...card.children].filter((node) => node.classList.contains("shown-image-caption")).map((node) => node.textContent),
+    ["Both"],
+    "the shared caption closes the card once",
+  );
+  const triggers = card.querySelectorAll("[data-lightbox-item]");
+  assert.equal(triggers[0].getAttribute("data-lightbox-caption"), "First");
+  assert.equal(triggers[0].getAttribute("data-lightbox-group-caption"), "Both");
+
+  fireEvent.click(screen.getByRole("button", { name: "Open image preview: two.png" }));
+  const dialog = screen.getByRole("dialog", { name: "Image preview" });
+  // The toolbar names the picture; the captions stand under it.
+  assert.equal(dialog.querySelector(".image-lightbox-title").textContent, "two.png");
+  assert.equal(dialog.querySelector(".image-lightbox-caption-own").textContent, "Second");
+  assert.equal(dialog.querySelector(".image-lightbox-caption-group").textContent, "Both");
+  fireEvent.keyDown(dialog, { key: "ArrowLeft" });
+  assert.equal(dialog.querySelector(".image-lightbox-caption-own").textContent, "First");
+  assert.equal(dialog.querySelector("img.image-lightbox-img").getAttribute("src"), "/api/media/one");
+});
+
+test("a single image given only `captions` shows that caption under it and no shared one", () => {
+  render(React.createElement(ShownImage, { block: block({ path: "chart.png", captions: ["Only one"] }), result: shownResult([["chart.png", 640, 480, "/api/media/abc"]]) }));
+  const captions = document.querySelectorAll(".shown-image-caption");
+  assert.deepEqual([...captions].map((node) => node.textContent), ["Only one"]);
+  assert.ok(captions[0].closest(".shown-image-figure"), "under its image");
 });
 
 test("tapping a shown image opens the lightbox and steps through the call's images", () => {

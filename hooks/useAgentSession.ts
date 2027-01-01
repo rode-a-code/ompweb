@@ -26,10 +26,11 @@ import { useFollowBottom } from "@/hooks/useFollowBottom";
 import { captureScrollDistance } from "@/lib/chat-lazy-load";
 import { resolveAvailableThinkingLevels, selectableThinkingLevels, type ThinkingModelMeta } from "@/lib/thinking-levels";
 import { HostOfflineError, TransportLostError, getOutboxScope, rememberOutboxScope, sendAgentCommand, setSessionAdvisorSpawn } from "@/lib/agent-client";
-import type { HostStatus } from "@/lib/hosts/host";
+import { isLinkUp, type HostStatus } from "@/lib/hosts/host";
+import type { HostRow } from "@/lib/hosts/hub";
 import type { SessionReadValue } from "@/lib/hosts/session-ops";
 import type { WorkspaceFileSource } from "@/lib/workspace-types";
-import { newChatDraftKey, remoteHostId } from "@/lib/project-ordering";
+import { LOCAL_HOST_ID, newChatDraftKey, remoteHostId } from "@/lib/project-ordering";
 import { clearDraft, getDraft, mergeRecoveredText, recoverDraft, setDraft, toDraftImages, type ChatDraft, type ChatDraftImage } from "@/lib/draft-store";
 import { formatExitedSessionNotice, translate } from "@/lib/i18n";
 import { formatApiError } from "@/lib/i18n/api-error";
@@ -52,7 +53,9 @@ import { formatGoalElapsed, type ActivePlan } from "@/lib/web-mode-state";
 import type { HostToolDefinition, HostUriSchemeDefinition, RpcAvailableSlashCommand, ScheduledPromptInfo, SessionStatsInfo, SlowModeScope, TodoPhase, UsageLimitState } from "@/lib/pi-types";
 import { isRecord } from "@/lib/type-guards";
 import { subscribeSessionsChanged } from "@/lib/session-change-bus";
-import { dropCachedContext, getCachedContext, handlePasswordRequired, scheduleCachedContext } from "@/lib/session-cache";
+import { dropCachedContext, getCachedContext, handlePasswordRequired, scheduleCachedContext, withTimeout } from "@/lib/session-cache";
+import { completeSavedAnswer, type SavedAnswer, type SavedCopy } from "@/lib/saved-session";
+import { formatSavedParam } from "@/lib/saved-check";
 import { isHidden, refreshLockStatus } from "@/lib/lock-store";
 import { markLoad, startSessionLoad } from "@/lib/load-timing-client";
 import { trackSessionLoad } from "@/lib/session-load-progress";
@@ -255,6 +258,10 @@ export type SessionCacheState = "live" | "cached" | "stale";
 
 /** How long the first load may take while a saved view is on screen before that view is kept read-only. */
 const CACHED_LOAD_TIMEOUT_MS = 15_000;
+/** How long a load waits for the saved view's read before asking without its check. */
+const HYDRATION_WAIT_MS = 250;
+/** Between two automatic retries of a chat whose host is up: longer than one may take to fail. */
+const AUTO_RETRY_GAP_MS = 60_000;
 
 type SessionStatePayload = {
   running?: boolean;
@@ -483,8 +490,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const cachedViewRef = useRef(false);
   // The server answered (a page, or a 404): a saved view read after that must not be shown.
   const serverAnsweredRef = useRef(false);
-  // The read of the saved view; a failed first load waits for it before choosing between "stale" and the error screen.
+  // The read of the saved view: a load waits a moment for it, to send its check, and a failed first load waits for it
+  // before choosing between "stale" and the error screen.
   const hydrationRef = useRef<Promise<void> | null>(null);
+  // The saved view on screen, until the server has answered: what a read may leave to it.
+  const savedCopyRef = useRef<(SavedCopy & { sid: string }) | null>(null);
   // The first server answer was handed to React and is not on the screen yet (the end of a session-open timing).
   const paintingRef = useRef(false);
   const sessionHostRef = useRef(session?.hostId);
@@ -990,6 +1000,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         // The server's own answer replaces a saved view wholesale and ends any read-only state.
         cachedViewRef.current = false;
         serverAnsweredRef.current = true;
+        savedCopyRef.current = null;
         setCacheState("live");
         setCachedAt(null);
         confirmedViewRef.current = { ...(catchUpRef.current?.view() ?? { leafId: null, includePreCompaction: false }), activeLeafId: leafId };
@@ -1505,7 +1516,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [catchUp, refreshLiveModelState]);
 
-  const loadSessionFull = useCallback(async (sid: string, showLoading = false, includeState = false, fenceRunId?: number): Promise<SessionLoadResult> => {
+  const loadSessionFull = useCallback(async (sid: string, showLoading = false, includeState = false, fenceRunId?: number, automatic = false): Promise<SessionLoadResult> => {
     const requestSeq = ++contextRequestSeqRef.current;
     catchUp.invalidate();
     const requestRun = promptRunIdRef.current;
@@ -1547,45 +1558,73 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     try {
       if (showLoading) {
         // A saved view stays on screen, read-only, while the server answers; only an empty screen shows the loading state.
+        // An automatic retry leaves the error on screen: nobody asked, and there may be a message being written under it.
         if (cachedViewRef.current) setCacheState("cached");
-        else setLoading(true);
+        else if (!automatic) setLoading(true);
       }
-      const params = new URLSearchParams({ deferThinking: "1", deferMedia: "1", deferBodies: "1" });
-      let res = await fetch(`/api/sessions/${encodeURIComponent(sid)}?${params}`, showLoading ? { signal: loadAbort.signal } : undefined);
-      if (!hookAliveRef.current || sessionIdRef.current !== sid || contextRequestSeqRef.current !== requestSeq || promptRunIdRef.current !== requestRun) return null;
-      // The proxy answers a signed-out browser's API call with this 401: what this device saved goes before the login page loads.
-      if (res.status === 401 && await handlePasswordRequired(res)) return null;
-      // Hidden by the session lock: learn the lock state, which closes this chat. Nothing to report or retry.
-      if (res.status === 423) {
-        void refreshLockStatus();
-        return null;
+      const params = new URLSearchParams({ deferThinking: "1", deferMedia: "1", deferBodies: "1", tree: "slim" });
+      const superseded = () => !hookAliveRef.current || sessionIdRef.current !== sid
+        || contextRequestSeqRef.current !== requestSeq || promptRunIdRef.current !== requestRun;
+      let saved: SavedCopy | null = null;
+      if (showLoading && hydrationRef.current) {
+        await withTimeout(hydrationRef.current, HYDRATION_WAIT_MS, undefined);
+        if (superseded()) return null;
+        if (savedCopyRef.current?.sid === sid && savedCopyRef.current.check) saved = savedCopyRef.current;
       }
-      if (res.status === 404) {
-        // The session is gone, and so is any saved copy of it.
-        serverAnsweredRef.current = true;
-        void dropCachedContext(sid, sessionHostRef.current);
-        if (showLoading) {
-          setData(null);
-          setActiveLeafId(null);
-          setMessages([]);
-          setError(null);
-          if (cachedViewRef.current) {
-            cachedViewRef.current = false;
-            setEntryIds([]);
-            setTodoPhases([]);
-            setSubagents([]);
-            setCacheState("live");
-            setCachedAt(null);
-          }
-          onSessionGoneRef.current?.(sid);
+      /** One read, naming `copy` so the server may leave out what it holds. Null when there is nothing left to do with it. */
+      const read = async (copy: SavedCopy | null): Promise<SavedAnswer | null> => {
+        if (copy?.check) params.set("saved", formatSavedParam(copy.check));
+        else params.delete("saved");
+        let res = await fetch(`/api/sessions/${encodeURIComponent(sid)}?${params}`, showLoading ? { signal: loadAbort.signal } : undefined);
+        if (superseded()) return null;
+        // The proxy answers a signed-out browser's API call with this 401: what this device saved goes before the login page loads.
+        if (res.status === 401 && await handlePasswordRequired(res)) return null;
+        // Hidden by the session lock: learn the lock state, which closes this chat. Nothing to report or retry.
+        if (res.status === 423) {
+          void refreshLockStatus();
+          return null;
         }
-        return null;
+        if (res.status === 404) {
+          // The session is gone, and so is any saved copy of it.
+          serverAnsweredRef.current = true;
+          savedCopyRef.current = null;
+          void dropCachedContext(sid, sessionHostRef.current);
+          if (showLoading) {
+            setData(null);
+            setActiveLeafId(null);
+            setMessages([]);
+            setError(null);
+            if (cachedViewRef.current) {
+              cachedViewRef.current = false;
+              setEntryIds([]);
+              setTodoPhases([]);
+              setSubagents([]);
+              setCacheState("live");
+              setCachedAt(null);
+            }
+            onSessionGoneRef.current?.(sid);
+          }
+          return null;
+        }
+        if (!res.ok) {
+          // An unreachable host is named: without a saved view this is all the screen says.
+          const body = res.status === 503 ? await res.json().catch(() => null) as { error?: string; code?: string; hostOffline?: boolean } | null : null;
+          throw new Error(body?.hostOffline ? formatApiError(body) : `HTTP ${res.status}`);
+        }
+        if (progress) res = progress.response(res);
+        const answer = await res.json() as SavedAnswer;
+        return superseded() ? null : answer;
+      };
+      const answer = await read(saved);
+      if (!answer) return null;
+      let d = completeSavedAnswer(answer, saved);
+      if (!d) {
+        // The answer and the copy do not fit together: ask for the whole.
+        const whole = await read(null);
+        if (!whole) return null;
+        d = completeSavedAnswer(whole, null);
+        if (!d) throw new Error("The server left out parts of the session that no saved copy holds");
       }
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      if (progress) res = progress.response(res);
-      const d = await res.json() as SessionData;
-      if (!hookAliveRef.current || contextRequestSeqRef.current !== requestSeq || promptRunIdRef.current !== requestRun) return null;
-      if (sessionIdRef.current !== sid) return null;
       // A terminal reload for a finished run must not overwrite the messages
       // of a run that started while this fetch was in flight (it would delete
       // the new run's optimistic user bubble).
@@ -1610,6 +1649,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       setData(d);
       cachedViewRef.current = false;
       serverAnsweredRef.current = true;
+      savedCopyRef.current = null;
       setCacheState("live");
       setCachedAt(null);
       if (isInitialHydration) {
@@ -1736,7 +1776,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       goalRead: goalView.beginRead(),
       modeSeqs: { ...modeChangeSeqRef.current },
     } : null;
-    const params = new URLSearchParams({ meta: "1" });
+    const params = new URLSearchParams({ meta: "1", tree: "slim" });
     if (includeState) params.set("includeState", "1");
     const current = () => hookAliveRef.current && sessionIdRef.current === sid
       && contextRequestSeqRef.current === requestSeq && promptRunIdRef.current === requestRun
@@ -1760,6 +1800,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (metaResult.kind === "auth" || metaResult.kind === "locked") return null;
     if (metaResult.kind === "gone") {
       serverAnsweredRef.current = true;
+      savedCopyRef.current = null;
       void dropCachedContext(sid, sessionHostRef.current);
       return null;
     }
@@ -1803,6 +1844,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     setData(nextData);
     cachedViewRef.current = false;
     serverAnsweredRef.current = true;
+    savedCopyRef.current = null;
     setCacheState("live");
     setCachedAt(null);
     void refreshSubagentHistory(sid);
@@ -1859,7 +1901,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     return { context: latest, agentState };
   }, [catchUp, refreshSubagentHistory, refreshSubagentRoster, settleSavedRoster, applyAuthoritativeModel, applyLiveModes, applyLiveThinking, beginAuthoritativeModelSync, applyQueueStateSnapshot, goalView, updateGoal, applyFileGoal, setHistoryViewLoad]);
 
-  const loadSession = useCallback((sid: string, showLoading = false, includeState = false, fenceRunId?: number): Promise<SessionLoadResult> => {
+  const loadSession = useCallback((sid: string, showLoading = false, includeState = false, fenceRunId?: number, automatic = false): Promise<SessionLoadResult> => {
     // Only terminal reads (a turn ending for a known run) coalesce, and only
     // with a read for this same run and request sequence: every other trigger
     // must start a read that began after its change.
@@ -1897,7 +1939,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         const fast = await loadSessionFast(sid, includeState, fenceRunId);
         if (fast !== LOAD_FULL_FALLBACK) return fast;
       }
-      const full = loadSessionFull(sid, showLoading, includeState, fenceRunId);
+      const full = loadSessionFull(sid, showLoading, includeState, fenceRunId, automatic);
       // The full read bumped the request sequence synchronously; keep joins keyed to the read now in flight.
       track();
       return full;
@@ -1936,6 +1978,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     setCacheState("cached");
     setLoading(false);
     markLoad("transcript-cached");
+    savedCopyRef.current = { sid, data: view, check: cached.check };
   }, [applyFileGoal]);
 
   // Every server answer the screen holds (a successful load, a history commit) is saved for the next open. Only the
@@ -1956,16 +1999,41 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     });
   }, [data, cacheState, catchUp, cardsKey]);
 
-  // A read-only saved view tries the server again once the browser reports the network is back.
+  // A chat the server could not give (a read-only saved view, or the error screen without one) is asked for again once
+  // the browser reports the network is back, or the server or the chat's host is.
+  const unreached = cacheState === "stale" || error !== null;
+  const lastAutoRetryRef = useRef(0);
   useEffect(() => {
-    if (cacheState !== "stale") return;
+    if (!unreached) return;
     const retry = () => {
       const sid = sessionIdRef.current;
-      if (sid && hookAliveRef.current) void loadSession(sid, true, true);
+      lastAutoRetryRef.current = Date.now();
+      if (sid && hookAliveRef.current) void loadSession(sid, true, true, undefined, true);
     };
     window.addEventListener("online", retry);
-    return () => window.removeEventListener("online", retry);
-  }, [cacheState, loadSession]);
+    const host = sessionHostRef.current ?? LOCAL_HOST_ID;
+    // The channel sends the hosts as they are on every connect, then on every change.
+    const hosts = openEventStream({ kind: "hosts" });
+    // Asked again when the host goes from unreachable to reachable, and when it is up at the first sight of it: it came
+    // back between the failed read and this channel, or the channel itself had to wait for the server. Not twice in a
+    // row then: a host that is up and still fails the read must not be asked in a loop.
+    let down = false;
+    hosts.onerror = () => { down = true; };
+    hosts.onmessage = (event) => {
+      const snapshot: { hosts?: Pick<HostRow, "id" | "status">[] } = JSON.parse(event.data);
+      const row = snapshot.hosts?.find((entry) => entry.id === host);
+      if (!row) return;
+      if (!isLinkUp(row.status)) down = true;
+      else if (down || Date.now() - lastAutoRetryRef.current > AUTO_RETRY_GAP_MS) {
+        down = false;
+        retry();
+      }
+    };
+    return () => {
+      window.removeEventListener("online", retry);
+      hosts.close();
+    };
+  }, [unreached, loadSession]);
 
   const loadContext = useCallback(async (sid: string, leafId: string | null, includePreCompaction = false, verifyTip = false, historySwitch = false): Promise<"loaded" | "failed" | "superseded"> => {
     // A saved view is display-only: nothing may reload or branch from it until the server has answered.
@@ -5793,7 +5861,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       setHistoryViewLoad(null);
       const compactionGen = compactionGenRef.current;
       mountLoadingRef.current = session.id;
-      hydrationRef.current = hydrateFromCache(session.id, session.hostId);
+      // A saved record that cannot be shown must not fail the load: it then reads the whole session.
+      hydrationRef.current = hydrateFromCache(session.id, session.hostId).catch((e) => console.warn("Saved view not shown:", e));
       loadSession(session.id, true, true).then((loaded) => {
         if (mountLoadingRef.current === session.id) mountLoadingRef.current = null;
         if (!hookAliveRef.current || sessionIdRef.current !== session.id) return;

@@ -28,26 +28,34 @@ export const SHOW_IMAGE_TOOL_DEFINITION: HostToolDefinition = {
     "Show one or more images to the user directly in the chat (screenshot, chart, diagram, mock-up or photo). "
     + "Use this whenever the user should see an image: show a screenshot after changing the UI, a chart or diagram you made, or any picture you want the user to look at, instead of only describing it or pasting a path. "
     + "Accepts PNG, JPEG, GIF and WebP up to 20 MB; large images are scaled down to 2048 px on the long side and compressed, and an animated GIF over 1 MB is shown as its first frame. "
-    + "An optional caption is shown under the images. The images stay in the session history so the user can open them again later.",
-  parameters: {
-    type: "object",
-    properties: {
-      path: {
-        type: "string",
-        description: "Absolute file path, workspace-relative path, or a local:// URL of an image on this session's host.",
-      },
-      paths: {
-        type: "array",
-        items: { type: "string" },
-        maxItems: MAX_SHOW_IMAGE_PATHS,
-        description: `Several images to show at once (up to ${MAX_SHOW_IMAGE_PATHS}).`,
-      },
-      caption: {
-        type: "string",
-        description: "Optional caption shown under the images.",
+    + "Captions are shown under the images. The images stay in the session history so the user can open them again later.",
+    parameters: {
+      type: "object",
+      properties: {
+        path: {
+          type: "string",
+          description: "Absolute file path, workspace-relative path, or a local:// URL of an image on this session's host.",
+        },
+        paths: {
+          type: "array",
+          items: { type: "string" },
+          maxItems: MAX_SHOW_IMAGE_PATHS,
+          description: `Several images to show at once (up to ${MAX_SHOW_IMAGE_PATHS}).`,
+        },
+        captions: {
+          type: "array",
+          items: { type: "string" },
+          maxItems: MAX_SHOW_IMAGE_PATHS,
+          description:
+            "One short caption per image, in the order of the images (path first when both path and paths are given; "
+            + "an empty string leaves that image without one). Give each image its own caption through this when several are shown.",
+        },
+        caption: {
+          type: "string",
+          description: "Optional caption for what concerns all the shown images, shown under them.",
+        },
       },
     },
-  },
 };
 
 /** An image the agent showed on purpose: it stays visible in the transcript, never folded with the tool activity. */
@@ -64,6 +72,8 @@ export function conflictingHostToolName(error: unknown): string | null {
 
 export interface ShowImageRequest {
   paths: string[];
+  /** One per image (empty = none for that image); only when at least one is not empty. */
+  captions?: string[];
   caption?: string;
 }
 
@@ -97,7 +107,23 @@ export function parseShowImageArgs(args: unknown): ShowImageRequest {
     }
     if (!caption) caption = undefined;
   }
-  return { paths, ...(caption ? { caption } : {}) };
+  let captions: string[] | undefined;
+  if (args.captions !== undefined && args.captions !== null) {
+    if (!Array.isArray(args.captions)) throw new Error('show_image argument "captions" must be an array of strings.');
+    if (args.captions.length > paths.length) {
+      throw new Error(`show_image got ${args.captions.length} captions for ${paths.length} image(s): at most one per image, in their order.`);
+    }
+    captions = args.captions.map((entry, index) => {
+      if (typeof entry !== "string") throw new Error(`show_image argument "captions[${index}]" must be a string.`);
+      const caption = entry.trim();
+      if (caption.length > MAX_SHOW_IMAGE_CAPTION_CHARS) {
+        throw new Error(`show_image argument "captions[${index}]" exceeds ${MAX_SHOW_IMAGE_CAPTION_CHARS} characters.`);
+      }
+      return caption;
+    });
+    if (!captions.some(Boolean)) captions = undefined;
+  }
+  return { paths, ...(captions ? { captions } : {}), ...(caption ? { caption } : {}) };
 }
 
 /** Display name of a path (the file's last segment; `local://` URLs and both separators work). */
@@ -171,6 +197,8 @@ export interface ShownImageEntry {
   name: string;
   width: number | null;
   height: number | null;
+  /** This image's own caption (`captions[i]`). */
+  caption?: string;
 }
 
 export interface ShownImageResultInfo {
@@ -187,6 +215,16 @@ export function readShownImageResult(result: ToolResultMessage | undefined, inpu
   const details = result && isRecord(result.details) ? result.details : null;
   const captionFromDetails = details && typeof details.caption === "string" && details.caption.trim() ? details.caption.trim() : undefined;
   const caption = captionFromInput ?? captionFromDetails;
+  const captionsFromInput = input && Array.isArray(input.captions) ? input.captions : null;
+  const captionsFromDetails = details && Array.isArray(details.captions) ? details.captions : null;
+  /** This image's own caption: the call's input first, then the result's details; empty means none. */
+  const ownCaption = (index: number): string | undefined => {
+    for (const captions of [captionsFromInput, captionsFromDetails]) {
+      const entry = captions?.[index];
+      if (typeof entry === "string" && entry.trim()) return entry.trim();
+    }
+    return undefined;
+  };
   if (!result) return { images: [], ...(caption ? { caption } : {}) };
   const text = resultText(result.content);
   if (result.isError) return { images: [], ...(caption ? { caption } : {}), error: text.trim() || "show_image failed." };
@@ -206,7 +244,8 @@ export function readShownImageResult(result: ToolResultMessage | undefined, inpu
         ?? `Image ${index + 1}`;
       const width = fromLine?.width ?? (fromDetails && typeof fromDetails.width === "number" ? fromDetails.width : null);
       const height = fromLine?.height ?? (fromDetails && typeof fromDetails.height === "number" ? fromDetails.height : null);
-      images.push({ src, name, width: width ?? null, height: height ?? null });
+      const own = ownCaption(index);
+      images.push({ src, name, width: width ?? null, height: height ?? null, ...(own ? { caption: own } : {}) });
     }
   }
   if (images.length === 0) return { images: [], ...(caption ? { caption } : {}), error: text.trim() || "No image was shown." };
@@ -218,7 +257,10 @@ export interface ShownImageGalleryItem {
   name: string;
   width: number | null;
   height: number | null;
+  /** This image's own caption. */
   caption?: string;
+  /** The caption its call gave all its images together. */
+  groupCaption?: string;
   /** The transcript entry of the assistant message that called show_image. */
   entryId: string | null;
   toolCallId: string;
@@ -254,7 +296,7 @@ export function collectShownImageGallery(messages: readonly AgentMessage[], entr
       for (const image of info.images) {
         items.push({
           ...image,
-          ...(info.caption ? { caption: info.caption } : {}),
+          ...(info.caption ? { groupCaption: info.caption } : {}),
           entryId: entryIds[index] ?? null,
           toolCallId: block.toolCallId,
           timestamp,

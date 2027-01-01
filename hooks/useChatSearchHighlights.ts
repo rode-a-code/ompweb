@@ -145,6 +145,13 @@ export function useChatSearchHighlights({ container, query: rawQuery, target, re
     // the range itself: a paragraph taller than the viewport holds hits far from its centre.
     (range?.startContainer.parentElement ?? message)?.scrollIntoView({ block: "center", behavior: "instant" });
     if (range) {
+      // A folded own message: its box goes to the hit, which unfolds it there (UserBubble), not to the paragraph's middle.
+      const fold = range.startContainer.parentElement?.closest(".chat-user-bubble-fold");
+      if (fold) {
+        const hit = range.getBoundingClientRect();
+        const box = fold.getBoundingClientRect();
+        fold.scrollTop += hit.top + hit.height / 2 - (box.top + box.height / 2);
+      }
       const rect = range.getBoundingClientRect();
       const view = element.getBoundingClientRect();
       element.scrollTo({ top: element.scrollTop + rect.top + rect.height / 2 - (view.top + view.height / 2), behavior: "instant" });

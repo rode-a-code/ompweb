@@ -1161,6 +1161,11 @@ function validResult(op: keyof SessionOps, result: unknown, args: unknown[]): bo
     case "readSession": {
       const options = isRecord(args[1]) ? args[1] : {};
       if (!isRecord(value) || !isRecord(value.info)) return false;
+      // The saved-copy markers (`?saved=`) belong to the request that sent `saved`: the count it sent, the tree
+      // only with it. A daemon that predates the option answers without them, whole.
+      const sent = options.saved;
+      if (value.savedCount !== undefined && (!isRecord(sent) || value.savedCount !== sent.count)) return false;
+      if (value.savedTree !== undefined && (value.savedCount === undefined || value.savedTree !== true)) return false;
       // A daemon that predates `?meta=1` ignores the option and answers the
       // full transcript; the route derives the navigation shape from it.
       if (isRecord(value.context)) return true;

@@ -164,11 +164,17 @@ export function ClickableImage({ src, fullSrc, alt, ...imgProps }: ClickableImag
 export interface ImageLightboxItem {
   src: string;
   alt: string;
+  /** The image's own caption (a show_image call's `captions[i]`). */
+  caption?: string;
+  /** What the call said about all its images together. */
+  groupCaption?: string;
 }
 
 const LIGHTBOX_ITEM_SELECTOR = "[data-lightbox-item]";
 const LIGHTBOX_SRC_ATTR = "data-lightbox-src";
 const LIGHTBOX_ALT_ATTR = "data-lightbox-alt";
+const LIGHTBOX_CAPTION_ATTR = "data-lightbox-caption";
+const LIGHTBOX_GROUP_CAPTION_ATTR = "data-lightbox-group-caption";
 
 /**
  * Pictures to step through when a trigger is clicked: every image trigger in
@@ -183,7 +189,17 @@ export function collectLightboxItems(trigger: Element, fallback: { images: Image
   for (const element of scope.querySelectorAll(LIGHTBOX_ITEM_SELECTOR)) {
     const src = element.getAttribute(LIGHTBOX_SRC_ATTR);
     if (!src) continue;
-    entries.push({ element, item: { src, alt: element.getAttribute(LIGHTBOX_ALT_ATTR) ?? "" } });
+    const caption = element.getAttribute(LIGHTBOX_CAPTION_ATTR);
+    const groupCaption = element.getAttribute(LIGHTBOX_GROUP_CAPTION_ATTR);
+    entries.push({
+      element,
+      item: {
+        src,
+        alt: element.getAttribute(LIGHTBOX_ALT_ATTR) ?? "",
+        ...(caption ? { caption } : {}),
+        ...(groupCaption ? { groupCaption } : {}),
+      },
+    });
   }
   const index = entries.findIndex((entry) => entry.element === trigger);
   if (index < 0) return fallback;
@@ -201,7 +217,7 @@ const DISABLED_ARROW_STYLE = { opacity: 0.35, cursor: "default" } as const;
 export function ImageLightbox({ images, initialIndex = 0, onClose, returnFocus }: { images: ImageLightboxItem[]; initialIndex?: number; onClose: () => void; returnFocus?: HTMLElement | null }) {
   const [index, setIndex] = useState(() => Math.max(0, Math.min(images.length - 1, initialIndex)));
   const current = images[Math.max(0, Math.min(images.length - 1, index))] ?? { src: "", alt: "" };
-  const { src, alt } = current;
+  const { src, alt, caption, groupCaption } = current;
   const hasMany = images.length > 1;
   const canPrev = hasMany && index > 0;
   const canNext = hasMany && index < images.length - 1;
@@ -222,6 +238,8 @@ export function ImageLightbox({ images, initialIndex = 0, onClose, returnFocus }
   const anchorRef = useRef<{ x: number; y: number } | null>(null);
   const [uiScale, setUiScale] = useState(1);
   const { t } = useI18n();
+  // The name only: a caption belongs under the picture, not in the toolbar.
+  const title = alt || t("imagePreview.imageTitle");
 
   // A different image starts fresh: fit again and forget the previous natural size.
   useEffect(() => {
@@ -286,6 +304,18 @@ export function ImageLightbox({ images, initialIndex = 0, onClose, returnFocus }
     return () => observer.disconnect();
   }, []);
 
+  // The caption bar takes its height from the viewport, and a step to an image with another caption changes that
+  // before the observer reports it: measure here, so the next image is first drawn at its own fit.
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport || !viewport.clientWidth) return;
+    const style = getComputedStyle(viewport);
+    setBox({
+      width: (viewport.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)) * uiScale,
+      height: (viewport.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)) * uiScale,
+    });
+  }, [caption, groupCaption, uiScale]);
+
   const ready = natural !== null && box !== null;
   const fit = ready ? fitZoom(natural, box) : 1;
   const scale = zoom === "fit" ? fit : zoom;
@@ -346,7 +376,7 @@ export function ImageLightbox({ images, initialIndex = 0, onClose, returnFocus }
     >
       <div className="image-lightbox-layout">
         <div className="image-lightbox-toolbar">
-          <span className="image-lightbox-title">{alt || t("imagePreview.imageTitle")}</span>
+          <span className="image-lightbox-title" title={title}>{title}</span>
           <div className="image-lightbox-actions">
             {hasMany && (
               <>
@@ -494,6 +524,14 @@ export function ImageLightbox({ images, initialIndex = 0, onClose, returnFocus }
               : settled ? undefined : { visibility: "hidden" }}
           />
         </div>
+        {(caption || groupCaption) && (
+          <div className="image-lightbox-caption">
+            <div className="image-lightbox-caption-text">
+              {caption && <p className="image-lightbox-caption-own">{caption}</p>}
+              {groupCaption && <p className="image-lightbox-caption-group">{groupCaption}</p>}
+            </div>
+          </div>
+        )}
       </div>
     </dialog>
   );

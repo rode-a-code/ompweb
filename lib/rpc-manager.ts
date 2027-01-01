@@ -2343,6 +2343,7 @@ export class AgentSessionWrapper {
             ...result.images.map((image) => ({ type: "image", data: image.data, mimeType: image.mimeType })),
           ],
           details: {
+            ...(result.captions ? { captions: result.captions } : {}),
             ...(result.caption ? { caption: result.caption } : {}),
             images: result.images.map(({ name, width, height, mimeType }) => ({ name, width, height, mimeType })),
           },

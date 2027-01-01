@@ -315,6 +315,43 @@ test("a workspace pin shows before the server answered, a second pin is not drop
   }
 });
 
+test("a session of an offline host opens from its row, so its saved copy can be read", async () => {
+  const original = { fetch: globalThis.fetch, Worker: globalThis.Worker, SharedWorker: globalThis.SharedWorker, matchMedia: window.matchMedia };
+  globalThis.Worker = FakeWorker;
+  globalThis.SharedWorker = undefined;
+  window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  const far = { id: "far", hostId: "h1", cwd: "/srv/app", path: "/srv/app/far.jsonl", name: "far chat", created: "2026-01-01T00:00:00.000Z", modified: "2026-01-01T00:00:00.000Z", messageCount: 1, firstMessage: "q" };
+  globalThis.fetch = async (input) => {
+    const url = new URL(String(input), "http://localhost");
+    if (url.pathname === "/api/hosts") return Response.json({ hosts: [{ id: "local", label: "", status: "online" }, { id: "h1", label: "Build box", status: "offline" }], pools: [] });
+    if (url.pathname === "/api/projects") return Response.json({ projects: [{ path: "/srv/app", hostId: "h1" }] });
+    if (url.pathname === "/api/sessions") return Response.json({ sessions: [far], pinnedSessionIds: ["far"] });
+    return Response.json({});
+  };
+  const opened = [];
+  try {
+    const { container } = render(React.createElement(SessionSidebar, {
+      selectedSessionId: null, skipInitialProjectSelection: true,
+      onSelectSession: (session) => opened.push(session.id), addProjectOpen: false, setAddProjectOpen() {}, usageVisible: false,
+    }));
+    const row = await waitFor(() => {
+      const button = container.querySelector(".sidebar-pinned-sessions .session-item-button");
+      assert.ok(button);
+      return button;
+    });
+    await waitFor(() => assert.ok(container.textContent.includes(translate("hostsConfig.statusOffline")), "the host is known to be offline"));
+    fireEvent.click(row);
+    assert.deepEqual(opened, ["far"]);
+  } finally {
+    cleanup();
+    localStorage.clear();
+    globalThis.fetch = original.fetch;
+    globalThis.Worker = original.Worker;
+    globalThis.SharedWorker = original.SharedWorker;
+    window.matchMedia = original.matchMedia;
+  }
+});
+
 test("the sidebar refetches its projects and sessions when the loaded pools change, not on their first load or an unchanged frame", async () => {
   const original = { fetch: globalThis.fetch, Worker: globalThis.Worker, SharedWorker: globalThis.SharedWorker, matchMedia: window.matchMedia };
   globalThis.Worker = FakeWorker;

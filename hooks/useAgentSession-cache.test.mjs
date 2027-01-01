@@ -14,6 +14,8 @@ const { act, cleanup, fireEvent, render, renderHook, within } = await import("@t
 /** The tab<->worker protocol, minus any stream: `posted` records what the hook asked the worker for. */
 class FakeSharedWorker {
   constructor() {
+    // The transport keeps its first worker for the whole file: tests push channel frames through this port.
+    queueMicrotask(() => { world.port = this.port; });
     this.port = {
       onmessage: null,
       start() {},
@@ -626,6 +628,8 @@ test("a live answer that beats the saved view's read is never replaced by it", a
   idb.hold = true; // the read of the saved view waits behind the store
   serve("s1", [user("fresh"), reply("fresh answer")]);
   const { result } = await mountEarly();
+  await settle(300); // the load stops waiting for the saved view after 250 ms
+  assert.deepEqual(fullReads().map((read) => [read.get("tree"), read.has("saved")]), [["slim", false]], "asked without the check of a copy it never saw");
   assert.equal(result.current.cacheState, "live");
   assert.deepEqual(texts(result.current.messages), ["fresh", "fresh answer"]);
   idb.hold = false;
@@ -633,6 +637,153 @@ test("a live answer that beats the saved view's read is never replaced by it", a
   assert.equal(result.current.cacheState, "live");
   assert.equal(result.current.cachedAt, null);
   assert.deepEqual(texts(result.current.messages), ["fresh", "fresh answer"], "the late read is dropped, not shown over the server's page");
+});
+
+// ---------------------------------------------------------------------------
+// The saved copy's check: the server leaves out what the copy holds, the hook puts it back.
+// ---------------------------------------------------------------------------
+/** The query of every transcript read of `s1`, oldest first. */
+const fullReads = () => world.calls.filter((call) => call.method === "GET" && call.url.startsWith("/api/sessions/s1?")).map((call) => new URL(call.url, "https://omp.test").searchParams);
+/** An answer that left the first `savedCount` rows and the tree to the sent copy. */
+const completedBy = (savedCount, ids = [], messages = []) => Response.json({
+  ...sessionBody("s1", { leafId: ids.at(-1) ?? `e${savedCount}`, messages, entryIds: ids }), savedCount, savedTree: true,
+});
+
+test("an unchanged session is completed from the saved copy in one read, and the rows on screen stay the same objects", async () => {
+  await saved("s1", [user("q"), reply("a")]);
+  const held = Promise.withResolvers();
+  world.loadAnswer = () => held.promise;
+  const { result } = await mountEarly();
+  const painted = result.current.messages;
+  assert.equal(result.current.cacheState, "cached");
+  const [read] = fullReads();
+  assert.match(read.get("saved"), /^2\.[0-9a-f]{64}\.[0-9a-f]{64}$/);
+  assert.equal(read.get("tree"), "slim");
+
+  await act(async () => { held.resolve(completedBy(2)); await sleep(60); });
+  assert.equal(result.current.cacheState, "live");
+  assert.deepEqual(result.current.entryIds, ["e1", "e2"]);
+  assert.equal(result.current.messages[0], painted[0]);
+  assert.equal(result.current.messages[1], painted[1]);
+  assert.equal(fullReads().length, 1);
+});
+
+test("a grown session appends what the server sent to the saved copy", async () => {
+  await saved("s1", [user("q"), reply("a")]);
+  world.loadAnswer = () => completedBy(2, ["e3", "e4"], [user("later"), reply("answer")]);
+  const { result } = await mount();
+  assert.equal(result.current.cacheState, "live");
+  assert.deepEqual(texts(result.current.messages), ["q", "a", "later", "answer"]);
+  assert.deepEqual(result.current.entryIds, ["e1", "e2", "e3", "e4"]);
+  assert.equal(fullReads().length, 1);
+});
+
+test("an answer that does not fit the saved copy is read again whole", async () => {
+  await saved("s1", [user("q"), reply("a")]);
+  serve("s1", [user("edited"), reply("new answer")]);
+  let reads = 0;
+  world.loadAnswer = () => reads++ === 0 ? completedBy(1) : Response.json(sessionBody("s1", world.sessions.get("s1")));
+  const { result } = await mount();
+  assert.equal(result.current.cacheState, "live");
+  assert.deepEqual(texts(result.current.messages), ["edited", "new answer"]);
+  assert.deepEqual(fullReads().map((read) => [read.get("tree"), read.has("saved")]), [["slim", true], ["slim", false]]);
+});
+
+test("reads after the first carry the slim tree and no check", async () => {
+  await saved("s1", [user("q"), reply("a")]);
+  serve("s1", [user("q"), reply("a")]);
+  const { result } = await mount();
+  assert.equal(result.current.cacheState, "live");
+  await act(async () => { await result.current.handleHandoff(); await sleep(60); });
+  const later = fullReads().slice(1);
+  assert.ok(later.some((read) => read.get("meta") !== "1"), "a whole read without a loading screen happened");
+  assert.deepEqual(later.map((read) => [read.get("tree"), read.has("saved")]), later.map(() => ["slim", false]));
+});
+
+test("a locked answer to a read with a check leaves the saved view and asks once", async () => {
+  await saved("s1", [user("q"), reply("a")]);
+  world.loadAnswer = () => Response.json({ error: "Locked", code: "session_locked" }, { status: 423 });
+  const { result } = await mount();
+  assert.equal(result.current.error, null);
+  assert.equal(fullReads().length, 1);
+  assert.equal(fullReads()[0].has("saved"), true);
+});
+
+const hostDown = () => Response.json({ error: "Build box is offline", code: "host_offline", hostOffline: true, delivery: "refused" }, { status: 503 });
+/** A frame of the `hosts` channel the hook opened. */
+async function hostFrame(status, host = "h1") {
+  const { id } = world.posted.findLast((message) => message.op === "open" && message.channel.kind === "hosts");
+  await act(async () => {
+    world.port.onmessage({ data: { id, type: "message", data: JSON.stringify({ hosts: [{ id: host, label: "Build box", status }] }) } });
+    await sleep(60);
+  });
+}
+
+test("an offline host's saved chat stays read-only and turns live once the host is back", async () => {
+  await saved("s1", [user("q"), reply("a")], "h1");
+  world.loadAnswer = hostDown;
+  const { result } = await mount("s1", { hostId: "h1" });
+  assert.equal(result.current.cacheState, "stale");
+  assert.equal(result.current.error, null);
+  assert.deepEqual(texts(result.current.messages), ["q", "a"]);
+  assert.equal(fullReads()[0].has("saved"), true);
+
+  await hostFrame("online");
+  assert.equal(fullReads().length, 2, "a host already up at the first sight of it is asked once more");
+  await hostFrame("online");
+  assert.equal(fullReads().length, 2, "up and still failing: no loop");
+  await hostFrame("offline");
+  assert.equal(fullReads().length, 2);
+  world.loadAnswer = null;
+  serve("s1", [user("q"), reply("a"), reply("back", 3)]);
+  await hostFrame("online");
+  assert.equal(result.current.cacheState, "live");
+  assert.deepEqual(texts(result.current.messages), ["q", "a", "back"]);
+});
+
+test("an offline host's chat without a saved copy says so once, and Retry opens it later", async () => {
+  world.loadAnswer = hostDown;
+  const { result } = await mount("s1", { hostId: "h1" });
+  await settle(300);
+  assert.match(result.current.error, /Build box is offline/);
+  assert.equal(result.current.loading, false);
+  assert.equal(fullReads().length, 1, "a failed read is not repeated by itself");
+
+  world.loadAnswer = null;
+  serve("s1", [user("q"), reply("a")]);
+  await act(async () => { result.current.retrySession(); await sleep(60); });
+  assert.equal(result.current.error, null);
+  assert.deepEqual(texts(result.current.messages), ["q", "a"]);
+});
+
+test("this machine's chat without a saved copy opens by itself once the daemon is back", async () => {
+  world.loadAnswer = hostDown;
+  const { result } = await mount();
+  assert.match(result.current.error, /offline/);
+  await hostFrame("offline", "local");
+  const answer = Promise.withResolvers();
+  world.loadAnswer = () => answer.promise;
+  await hostFrame("online", "local");
+  assert.equal(result.current.loading, false, "nobody asked: the error stays until there is an answer");
+  assert.match(result.current.error, /offline/);
+  serve("s1", [user("q"), reply("a")]);
+  world.loadAnswer = null;
+  await act(async () => { answer.resolve(await fetch("/api/sessions/s1?deferBodies=1")); await sleep(60); });
+  assert.equal(result.current.error, null);
+  assert.deepEqual(texts(result.current.messages), ["q", "a"]);
+});
+
+test("a load overtaken while it waits for the saved view sends nothing", async () => {
+  await saved("s1", [user("old"), reply("old answer")]);
+  const idb = globalThis.indexedDB;
+  idb.hold = true;
+  serve("s1", [user("fresh"), reply("fresh answer")]);
+  const { result } = await mountEarly();
+  assert.equal(fullReads().length, 0, "the read waits for the saved view");
+  await act(async () => { result.current.retrySession(); await sleep(330); });
+  assert.equal(fullReads().length, 1, "only the retry reads");
+  idb.hold = false;
+  await act(async () => { idb.release(); await sleep(40); });
 });
 
 test("a saved view is keyed by host: the same session id on another host does not borrow it", async () => {
