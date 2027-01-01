@@ -82,25 +82,34 @@ export function pushNavigationEntry(history: NavigationHistory, entry: Navigatio
   return { entries, index: entries.length - 1 };
 }
 
-export function canGoNavigationBack(history: NavigationHistory): boolean {
-  return history.index > 0;
+/** Entries to pass over without dropping them, such as views the session lock hides for now. */
+export type SkipNavigationEntry = (entry: NavigationEntry) => boolean;
+
+/** Where a step in `direction` lands: the nearest entry not skipped, or -1. */
+export function navigationStepIndex(history: NavigationHistory, direction: -1 | 1, skip?: SkipNavigationEntry): number {
+  for (let index = history.index + direction; index >= 0 && index < history.entries.length; index += direction) {
+    if (!skip?.(history.entries[index])) return index;
+  }
+  return -1;
 }
 
-export function canGoNavigationForward(history: NavigationHistory): boolean {
-  return history.index >= 0 && history.index < history.entries.length - 1;
+export function canGoNavigationBack(history: NavigationHistory, skip?: SkipNavigationEntry): boolean {
+  return navigationStepIndex(history, -1, skip) >= 0;
+}
+
+export function canGoNavigationForward(history: NavigationHistory, skip?: SkipNavigationEntry): boolean {
+  return history.index >= 0 && navigationStepIndex(history, 1, skip) >= 0;
 }
 
 /** The entry a step in `direction` would display, without moving. */
-export function peekNavigationEntry(history: NavigationHistory, direction: -1 | 1): NavigationEntry | null {
-  const next = history.index + direction;
-  return next >= 0 && next < history.entries.length ? history.entries[next] : null;
+export function peekNavigationEntry(history: NavigationHistory, direction: -1 | 1, skip?: SkipNavigationEntry): NavigationEntry | null {
+  return history.entries[navigationStepIndex(history, direction, skip)] ?? null;
 }
 
-/** Move one entry in `direction`; out-of-bounds steps return the input. */
-export function stepNavigationHistory(history: NavigationHistory, direction: -1 | 1): NavigationHistory {
-  const next = history.index + direction;
-  if (next < 0 || next >= history.entries.length) return history;
-  return { entries: history.entries, index: next };
+/** Move one step in `direction`; with nowhere to go, returns the input. */
+export function stepNavigationHistory(history: NavigationHistory, direction: -1 | 1, skip?: SkipNavigationEntry): NavigationHistory {
+  const next = navigationStepIndex(history, direction, skip);
+  return next < 0 ? history : { entries: history.entries, index: next };
 }
 
 /**

@@ -11,6 +11,9 @@ import {
   type RenderedNotification,
 } from "./notification-events";
 import { dropDeviceSubscription, getDevice, getVapidKeys, listDevices, markHistoryRead, recordHistory, type NotificationDevice } from "./notification-store";
+import { levelAllows, levelSilences, type NotificationLevel } from "./notification-levels";
+import { isOwnerUnlocked, unlockRemainingMs } from "./session-lock";
+import { protectsSession } from "./session-lock-view";
 
 /**
  * Server side of notifications: presence of open tabs, per-device preferences
@@ -76,6 +79,8 @@ interface HubState {
    * that request id again lifts it (see `publishNotification`).
    */
   temporaryRetractions: Map<string, number>;
+  /** Browser owner of each device, remembered from its presence and device requests. */
+  deviceOwners: Map<string, string>;
 }
 
 declare global {
@@ -83,12 +88,19 @@ declare global {
 }
 
 function hub(): HubState {
-  const state = (globalThis.__ompNotificationHub ??= { presence: new Map(), streams: new Map(), retractions: new Map(), temporaryRetractions: new Map() });
+  const state = (globalThis.__ompNotificationHub ??= { presence: new Map(), streams: new Map(), retractions: new Map(), temporaryRetractions: new Map(), deviceOwners: new Map() });
   // `bun --hot` keeps this object across a re-evaluation: a state created by
   // the previous module instance may predate a field added here.
   state.retractions ??= new Map();
   state.temporaryRetractions ??= new Map();
+  state.deviceOwners ??= new Map();
   return state;
+}
+
+/** Remember which browser owner a device belongs to: a protected session is
+ *  only notified to devices whose owner is unlocked. */
+export function rememberDeviceOwner(deviceId: string, owner: string): void {
+  hub().deviceOwners.set(deviceId, owner);
 }
 
 export function getVapidPublicKey(): string {
@@ -132,6 +144,12 @@ function isOnScreen(event: NotificationEvent, presence: NotificationPresence[]):
   return presence.some((tab) => tab.visible && tab.sessionId !== null && viewedAs.has(tab.sessionId));
 }
 
+/** A protected session may only reach devices whose browser owner is unlocked. */
+function isProtectedEvent(event: NotificationEvent): boolean {
+  if (!event.sessionId || event.type === "test" || event.type === "resetUsed") return false;
+  return protectsSession(event.sessionId) || (event.aliases ?? []).some((id) => protectsSession(id));
+}
+
 /**
  * Decide where one event goes. `reachable` holds the tabs with an open stream.
  * 1. A visible tab is showing the session: nothing, for every device.
@@ -140,19 +158,22 @@ function isOnScreen(event: NotificationEvent, presence: NotificationPresence[]):
  * 3. Otherwise a system notification: push when the device has a
  *    subscription, else in-page on each of its reachable tabs.
  */
-export function routeNotification(event: NotificationEvent, presence: NotificationPresence[], reachable: ReadonlySet<string>, devices: NotificationDevice[]): Delivery[] {
+export function routeNotification(event: NotificationEvent, presence: NotificationPresence[], reachable: ReadonlySet<string>, devices: NotificationDevice[], level: NotificationLevel | null = null): Delivery[] {
   if (event.type === "test") return [];
-  if (isOnScreen(event, presence)) return [];
-  const active = presence.filter((tab) => tab.visible && reachable.has(tab.clientId));
+  const protectedSession = isProtectedEvent(event);
+  const eligiblePresence = protectedSession ? presence.filter((tab) => isOwnerUnlocked(hub().deviceOwners.get(tab.deviceId))) : presence;
+  const eligibleDevices = protectedSession ? devices.filter((device) => isOwnerUnlocked(hub().deviceOwners.get(device.deviceId))) : devices;
+  if (isOnScreen(event, eligiblePresence)) return [];
+  const active = eligiblePresence.filter((tab) => tab.visible && reachable.has(tab.clientId));
   const deliveries: Delivery[] = [];
-  for (const device of devices) {
-    if (!device.prefs.enabled || !device.prefs.types[event.type]) continue;
+  for (const device of eligibleDevices) {
+    if (!device.prefs.enabled || !levelAllows(level, event.type, device.prefs.types)) continue;
     if (active.length > 0 && device.prefs.whenActive === "toast") {
       for (const tab of active) if (tab.deviceId === device.deviceId) deliveries.push({ kind: "toast", clientId: tab.clientId });
     } else if (device.subscription) {
       deliveries.push({ kind: "push", deviceId: device.deviceId });
     } else {
-      for (const tab of presence) if (tab.deviceId === device.deviceId && reachable.has(tab.clientId)) deliveries.push({ kind: "os", clientId: tab.clientId });
+      for (const tab of eligiblePresence) if (tab.deviceId === device.deviceId && reachable.has(tab.clientId)) deliveries.push({ kind: "os", clientId: tab.clientId });
     }
   }
   return deliveries;
@@ -209,6 +230,16 @@ async function sendPush(device: NotificationDevice, event: NotificationEvent, re
     if (event.type === "input" && event.requestId && isRetracted(event.sessionId, event.requestId, Date.now())) {
       return { ok: false, error: "dialog settled" };
     }
+    // A retry can also wake after this browser locked: a protected session's
+    // question must not land on a locked device, and the push must not outlive
+    // the unlock.
+    let ttl = PUSH_TTL_SECONDS;
+    if (isProtectedEvent(event)) {
+      const owner = hub().deviceOwners.get(device.deviceId);
+      if (!isOwnerUnlocked(owner)) return { ok: false, error: "locked" };
+      const remaining = owner === undefined ? null : unlockRemainingMs(owner);
+      if (remaining !== null) ttl = Math.min(ttl, Math.ceil(remaining / 1000));
+    }
     try {
       const { publicKey, privateKey } = getVapidKeys(webpush.generateVAPIDKeys);
       // `type` lets the service worker tell open tabs which kind of entry to list;
@@ -219,7 +250,7 @@ async function sendPush(device: NotificationDevice, event: NotificationEvent, re
         ...(event.requestId ? { requestId: event.requestId } : {}),
         ...(event.dialog ? { dialog: event.dialog } : {}),
       }), {
-        TTL: PUSH_TTL_SECONDS,
+        TTL: ttl,
         urgency: event.type === "input" || event.type === "error" ? "high" : "normal",
         timeout: PUSH_TIMEOUT_MS,
         vapidDetails: { subject: VAPID_SUBJECT, publicKey, privateKey },
@@ -248,7 +279,7 @@ async function sendPush(device: NotificationDevice, event: NotificationEvent, re
 }
 
 /** Never throws: callers publish from the RPC frame path, and a store failure must not cost them the frame. */
-export function publishNotification(event: NotificationEvent): void {
+export function publishNotification(event: NotificationEvent, { level = null }: { level?: NotificationLevel | null } = {}): void {
   const state = hub();
   // A replayed dialog (resync after a lost link) restores a request a resync
   // had temporarily retracted: it is pending again, so its notification and
@@ -261,17 +292,20 @@ export function publishNotification(event: NotificationEvent): void {
     console.warn("[notifications] store unavailable:", error);
   }
   const presence = livePresence(Date.now());
-  // The Notifications tab lists what a device asked for, received or not; one the user watched happen is already read.
+  // A protected session is only seen by unlocked owners, including for "on screen".
+  const eligiblePresence = isProtectedEvent(event) ? presence.filter((tab) => isOwnerUnlocked(hub().deviceOwners.get(tab.deviceId))) : presence;
+  // The Notifications tab lists what a device or the level asked for, received or not; one the user watched happen is
+  // already read, and one the level silences stays in the list already read so it adds nothing to the count.
   const { type } = event;
-  if (type !== "test" && devices.some((device) => device.prefs.enabled && device.prefs.types[type])) {
+  if (type !== "test" && devices.some((device) => device.prefs.enabled && (device.prefs.types[type] || levelAllows(level, type, device.prefs.types)))) {
     try {
-      recordHistory(event, { read: isOnScreen(event, presence) });
+      recordHistory(event, { read: levelSilences(level, type) || isOnScreen(event, eligiblePresence) });
     } catch (error) {
       console.warn("[notifications] history write failed:", error);
     }
   }
   const reachable = new Set(state.streams.keys());
-  for (const delivery of routeNotification(event, presence, reachable, devices)) {
+  for (const delivery of routeNotification(event, presence, reachable, devices, level)) {
     if (delivery.kind === "push") {
       const device = devices.find((entry) => entry.deviceId === delivery.deviceId);
       if (device) void sendPush(device, event, PUSH_RETRY_DELAYS_MS);

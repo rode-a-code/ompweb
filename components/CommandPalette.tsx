@@ -9,6 +9,7 @@ import { useI18n } from "@/lib/i18n";
 import { ALL_THEMES, useTheme } from "@/hooks/useTheme";
 import { useModalDialog } from "@/hooks/useModalDialog";
 import { useSessionList } from "@/hooks/useSessionList";
+import { useLock } from "@/lib/lock-store";
 type Props = {
   onSelectSession: (session: SessionInfo) => void;
   onNewSession: () => void;
@@ -37,6 +38,11 @@ export const CommandPalette = memo(function CommandPalette({ onSelectSession, on
   // The sidebar fetches and publishes the list (lib/session-list-store.ts);
   // reading it here means one request per refresh instead of one per consumer.
   const { sessions, source } = useSessionList();
+  // A lock closes an open palette.
+  const { locked } = useLock();
+  useEffect(() => {
+    if (locked) setOpen(false);
+  }, [locked]);
   const lastFocusedElementRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {

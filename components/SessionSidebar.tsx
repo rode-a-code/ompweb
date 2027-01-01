@@ -24,6 +24,9 @@ import { initialSessionMatches } from "@/lib/initial-navigation";
 import { getCachedList, getCachedProjects, handlePasswordRequired, putCachedList, putCachedProjects } from "@/lib/session-cache";
 import { markLoad } from "@/lib/load-timing-client";
 import { publishSessionList, readSessionList } from "@/lib/session-list-store";
+import { applyLockFrame, isHidden, isHiddenFolder, isHiddenPlace, lockEpoch, matchLockAnswer, readLock, rereadLockedList, useLock } from "@/lib/lock-store";
+import type { LockStatus, LockSummary } from "@/lib/session-lock-types";
+import { LockButton } from "./LockButton";
 import type { SearchMatchTarget } from "./SessionSearchMatches";
 import { compileSearchQuery, scoreSearchFields, searchField, TITLE_WEIGHT } from "@/lib/session-search";
 import { Archive, ArrowDownUp, ArrowLeft, ArrowRight, Check, ChevronRight, FileUp, Loader2, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, X } from "lucide-react";
@@ -76,6 +79,8 @@ import { EditSessionCategoriesContext, SCROLLING_MENU_STYLE, SessionCategoryEdit
 import { useSessionCategories } from "@/hooks/useSessionCategories";
 import { activeCategoryFilter, filterByCategory, UNCATEGORIZED, type SessionCategory } from "@/lib/session-categories";
 import { publishServerSessionCategories, sessionCategoriesRevision, readSessionCategories } from "@/lib/session-category-store";
+import { notificationLevelsRevision, publishServerNotificationLevels } from "@/lib/notification-level-store";
+import type { NotificationLevels } from "@/lib/notification-levels";
 
 /** Deadline for one /api/sessions fetch. A wedged-but-listening server never
  * answers; without this the initial spinner would pend forever. */
@@ -84,6 +89,17 @@ const SESSIONS_FETCH_TIMEOUT_MS = 15_000;
 const FIRST_LOAD_RETRY_MS = 3_000;
 /** Stable empty list: sort modes that ignore sessions keep their memo inputs fixed. */
 const NO_SESSIONS: SessionInfo[] = [];
+const NO_IDS: ReadonlySet<string> = new Set();
+
+/** Applies `update` to the runs on screen only: those of sessions the lock hides stay, outside the limit. */
+function sparingLockedRuns(runs: RecentRunEntry[], update: (shown: RecentRunEntry[]) => RecentRunEntry[]): RecentRunEntry[] {
+  const { locked, ids } = readLock();
+  if (!locked) return update(runs);
+  const shown = runs.filter((run) => !ids.has(run.sessionId));
+  const next = update(shown);
+  if (next === shown) return runs;
+  return [...next, ...runs.filter((run) => ids.has(run.sessionId))].sort((a, b) => b.completedAt - a.completedAt);
+}
 
 declare global {
   interface Window {
@@ -266,6 +282,9 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   const awaitingInputIds = useMemo(() => new Set(Object.keys(runningSessionPlaces).filter((id) => runningSessionPlaces[id].awaitingInput)), [runningSessionPlaces]);
   const knownRunningPlacesRef = useRef<Map<string, LivePlace>>(new Map());
   const { limit: recentRunsLimit } = useRecentRunsLimit();
+  const lock = useLock();
+  /** Sessions the lock keeps off the screen. The marks kept for them (unread, recent runs, expansion) stay. */
+  const lockedIds = lock.locked ? lock.ids : NO_IDS;
   const [unreadSessionIds, setUnreadSessionIds] = useState<Set<string>>(() => loadUnreadSessionIds());
   const [recentCompletedRuns, setRecentCompletedRuns] = useState<RecentRunEntry[]>(() => loadRecentRuns());
   const effectiveRecentCompletedSet = useMemo(() => {
@@ -273,7 +292,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
 
     // 1. Live and persisted recent completed runs
     for (const r of recentCompletedRuns) {
-      if (!runningSessionIds.has(r.sessionId)) {
+      if (!runningSessionIds.has(r.sessionId) && !lockedIds.has(r.sessionId)) {
         timestampMap.set(r.sessionId, r.completedAt);
       }
     }
@@ -296,8 +315,12 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       .slice(0, recentRunsLimit);
 
     return new Set(sorted.map(([id]) => id));
-  }, [recentCompletedRuns, allSessions, runningSessionIds, recentRunsLimit]);
+  }, [recentCompletedRuns, allSessions, runningSessionIds, recentRunsLimit, lockedIds]);
   const previousRunningSessionIdsRef = useRef<Set<string>>(new Set());
+  /** Protected sessions that were running when the lock hid them: settled once unlocked. */
+  const heldRunningRef = useRef<Set<string>>(new Set());
+  /** The lock epoch the running set on screen arrived in. */
+  const runningEpochRef = useRef(lockEpoch());
   // Relative session times must age while the sidebar stays open; one shared
   // minute clock avoids a timer per session row.
   const [relativeTimeNow, setRelativeTimeNow] = useState(() => Date.now());
@@ -381,6 +404,8 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       const headers: Record<string, string> = {};
       if (sessionsEtagRef.current) headers["If-None-Match"] = sessionsEtagRef.current;
       const categoriesAt = sessionCategoriesRevision();
+      const levelsAt = notificationLevelsRevision();
+      const epoch = lockEpoch();
       const res = await fetch("/api/sessions", { headers, signal: controller.signal });
       controller.signal.throwIfAborted();
       if (res.status === 304) {
@@ -389,8 +414,12 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       }
       if (res.status === 401 && await handlePasswordRequired(res)) return;
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json() as { sessions: SessionInfo[]; runningSessionIds?: string[]; runningSessions?: RunningRpcSession[]; pinnedSessionIds?: string[]; workerSessionIds?: string[]; notWorkerSessionIds?: string[]; categories?: SessionCategory[]; sessionCategories?: Record<string, string>; wakeupsPaused?: true };
+      const data = await res.json() as { sessions: SessionInfo[]; runningSessionIds?: string[]; runningSessions?: RunningRpcSession[]; pinnedSessionIds?: string[]; workerSessionIds?: string[]; notWorkerSessionIds?: string[]; categories?: SessionCategory[]; sessionCategories?: Record<string, string>; notificationLevels?: NotificationLevels; wakeupsPaused?: true; lock?: LockSummary };
       controller.signal.throwIfAborted();
+      if (!matchLockAnswer(data.lock, epoch)) {
+        rereadLockedList("sessions", epoch, () => void loadSessions(false, true));
+        return;
+      }
       // A truncated body must not leave a validator for rows we never received.
       sessionsEtagRef.current = res.headers.get("ETag");
       if (!liveRowsRef.current) markLoad("list-live");
@@ -399,6 +428,8 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       // A category changed here during the read may be missing from it: keep
       // ours, and read the next list in full.
       if (!publishServerSessionCategories({ categories: data.categories ?? [], sessions: data.sessionCategories ?? {} }, categoriesAt)) sessionsEtagRef.current = null;
+      // A level changed here during the read may be missing from it: keep ours, and read the next list in full.
+      if (!publishServerNotificationLevels(data.notificationLevels ?? { sessions: {}, workspaces: {} }, levelsAt)) sessionsEtagRef.current = null;
       // Only the rows, pins and categories are cached, never running state (a
       // cached "running" would read as a run that finished once the server says
       // otherwise) and never the validator above; both stay live-only.
@@ -421,6 +452,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       // Treat the fetched running set as an initial fallback only. Once SSE is
       // live it owns this state, so a slow fetch can't revive a stale snapshot.
       if (!sseAuthoritativeRef.current) {
+        runningEpochRef.current = lockEpoch();
         setRunningSessionIds(new Set(data.runningSessionIds ?? []));
         if (data.runningSessions) {
           const nextPlaces: Record<string, LivePlace> = {};
@@ -433,9 +465,11 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       // A queued update may include a session that finished after this snapshot.
       if (!refreshQueuedRef.current) {
         const existingIds = new Set(data.sessions.map((s) => s.id));
+        // A protected session missing from a locked list still exists.
+        const protectedIds = readLock().ids;
         setUnreadSessionIds((prev) => {
           if (prev.size === 0) return prev;
-          const next = new Set([...prev].filter((id) => existingIds.has(id)));
+          const next = new Set([...prev].filter((id) => existingIds.has(id) || protectedIds.has(id)));
           return next.size === prev.size ? prev : next;
         });
       }
@@ -501,15 +535,25 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
 
   const projectsLoadSeqRef = useRef(0);
   const projectsLoadingRef = useRef(false);
-  const loadProjects = useCallback(async () => {
+  /** The lock epoch of the workspaces on screen: a locked list must never prune what an unlocked one has. */
+  const projectsEpochRef = useRef(lockEpoch());
+  const loadProjects = useCallback(async function loadProjects(): Promise<void> {
     const seq = ++projectsLoadSeqRef.current;
     projectsLoadingRef.current = true;
+    const epoch = lockEpoch();
     try {
       const res = await fetch("/api/projects");
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json() as { projects?: ManagedProject[] };
+      const data = await res.json() as { projects?: ManagedProject[]; lock?: LockSummary };
       // A newer request superseded this one — drop the stale response.
       if (seq !== projectsLoadSeqRef.current) return;
+      if (!matchLockAnswer(data.lock, epoch)) {
+        rereadLockedList("projects", epoch, () => {
+          if (seq === projectsLoadSeqRef.current) void loadProjects();
+        });
+        return;
+      }
+      projectsEpochRef.current = lockEpoch();
       const live = data.projects ?? [];
       if (!projectsLoadedRef.current) markLoad("projects-live");
       projectsLoadedRef.current = true;
@@ -556,21 +600,22 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     saveUnreadSessionIds(unreadSessionIds);
   }, [unreadSessionIds]);
   useEffect(() => {
-    saveRecentRuns(recentCompletedRuns, undefined, recentRunsLimit);
-  }, [recentCompletedRuns, recentRunsLimit]);
+    const kept = recentCompletedRuns.filter((run) => lockedIds.has(run.sessionId)).length;
+    saveRecentRuns(recentCompletedRuns, undefined, recentRunsLimit + kept);
+  }, [recentCompletedRuns, recentRunsLimit, lockedIds]);
 
   useEffect(() => {
     if (allSessions.length === 0) return;
-    setRecentCompletedRuns((prev) => {
+    setRecentCompletedRuns((prev) => sparingLockedRuns(prev, (shown) => {
       const seeded = seedRecentRuns(allSessions, recentRunsLimit);
-      if (prev.length === 0) return seeded;
-      const newestPrev = Math.max(...prev.map((p) => p.completedAt), 0);
+      if (shown.length === 0) return seeded;
+      const newestPrev = Math.max(...shown.map((p) => p.completedAt), 0);
       const newestSeeded = Math.max(...seeded.map((s) => s.completedAt), 0);
       if (newestSeeded > newestPrev) {
         return seeded;
       }
-      return prev;
-    });
+      return shown;
+    }));
   }, [allSessions, recentRunsLimit]);
 
 
@@ -628,10 +673,15 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
           runningSessions?: RunningRpcSession[];
           exitedSessions?: ExitedRpcSession[];
           refreshSessionList?: boolean;
+          refreshProjects?: boolean;
           sessionIds?: string[];
         };
-        if (data.type === "running") {
+        // The lock frame comes before the running frame it filtered.
+        if (data.type === "lock") {
+          applyLockFrame(data as unknown as LockStatus);
+        } else if (data.type === "running") {
           sseAuthoritativeRef.current = true;
+          runningEpochRef.current = lockEpoch();
           setRunningSessionIds(new Set(data.runningSessionIds ?? []));
           publishSessionList({ runningSessionIds: data.runningSessionIds ?? [], ...(data.runningSessions ? { runningSessions: data.runningSessions } : {}) });
           setExitedSessions(new Map((data.exitedSessions ?? []).map((session) => [session.id, session])));
@@ -648,6 +698,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
           if (data.refreshSessionList) scheduleRefresh();
         } else if (data.type === "sessions-changed") {
           if (data.refreshSessionList) scheduleRefresh();
+          if (data.refreshProjects) void loadProjects();
           publishSessionsChanged(data.sessionIds ?? []);
         }
       } catch {
@@ -664,7 +715,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       if (pendingRefreshRef.current) clearTimeout(pendingRefreshRef.current);
       source.close();
     };
-  }, [loadSessions, scheduleRefresh]);
+  }, [loadSessions, loadProjects, scheduleRefresh]);
   // Long-idle recovery: while the tab is hidden the SSE connection can die
   // (laptop sleep, network change, tab freeze) and its EventSource reconnect
   // carries no list invalidation. Refresh whenever the user actually comes
@@ -691,19 +742,32 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   //   read as finished here and its preserved file get a check. Telling a move
   //   from a finish needs the channel to carry the move, which it does not.
   useEffect(() => {
-    const previous = previousRunningSessionIdsRef.current;
-    const allCompleted = [...previous].filter((id) => !runningSessionIds.has(id));
+    let previous = previousRunningSessionIdsRef.current;
+    let running = runningSessionIds;
+    // A locked server no longer lists protected runs, which says nothing about their end: they leave the comparison
+    // and return to it with the first running set received unlocked again.
+    const { locked, ids, epoch } = readLock();
+    const held = heldRunningRef.current;
+    if (locked) {
+      for (const id of previous) if (ids.has(id)) held.add(id);
+      previous = new Set([...previous].filter((id) => !ids.has(id)));
+      running = new Set([...running].filter((id) => !ids.has(id)));
+    } else if (held.size > 0 && runningEpochRef.current === epoch) {
+      previous = new Set([...previous, ...held]);
+      held.clear();
+    }
+    const allCompleted = [...previous].filter((id) => !running.has(id));
     const completedInBackground = allCompleted.filter((id) => id !== viewedSessionId);
-    const newlyRunning = [...runningSessionIds].filter((id) => !previous.has(id));
+    const newlyRunning = [...running].filter((id) => !previous.has(id));
 
     if (allCompleted.length > 0 || newlyRunning.length > 0) {
       setRecentCompletedRuns((prev) => {
         let updated = prev;
         if (newlyRunning.length > 0) {
-          updated = removeActiveFromCompleted(updated, runningSessionIds);
+          updated = removeActiveFromCompleted(updated, running);
         }
-        for (const id of allCompleted) {
-          updated = recordCompletedRun(updated, id, undefined, recentRunsLimit);
+        if (allCompleted.length > 0) {
+          updated = sparingLockedRuns(updated, (shown) => allCompleted.reduce((runs, id) => recordCompletedRun(runs, id, undefined, recentRunsLimit), shown));
         }
         return updated;
       });
@@ -726,8 +790,8 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       loadSessions(false, true);
     }
 
-    previousRunningSessionIdsRef.current = runningSessionIds;
-  }, [runningSessionIds, viewedSessionId, loadSessions, recentRunsLimit]);
+    previousRunningSessionIdsRef.current = running;
+  }, [runningSessionIds, viewedSessionId, loadSessions, recentRunsLimit, lockedIds]);
 
   useEffect(() => {
     if (!viewedSessionId) return;
@@ -934,9 +998,9 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   }, [optimisticSession]);
   const visibleSessions = useMemo(() => {
     // Sessions omp opened but nobody wrote in (a launch that was closed again) are left out once they are old.
-    let base = allSessions.filter((session) => !sessionNeverUsed(session, relativeTimeNow)
-      || session.id === selectedSessionId || pinnedSessionIds.includes(session.id) || runningSessionIds.has(session.id));
-    if (optimisticSession && !base.some((session) => session.id === optimisticSession.id)) {
+    let base = allSessions.filter((session) => !lockedIds.has(session.id) && (!sessionNeverUsed(session, relativeTimeNow)
+      || session.id === selectedSessionId || pinnedSessionIds.includes(session.id) || runningSessionIds.has(session.id)));
+    if (optimisticSession && !lockedIds.has(optimisticSession.id) && !base.some((session) => session.id === optimisticSession.id)) {
       const stableRoot = optimisticProjectRoot ?? optimisticSession.cwd;
       const stableKey = optimisticSession.poolId ? workspaceKeyOf(optimisticSession) : stableRoot ? comparableProjectPath(stableRoot) : undefined;
       base = [...base, { ...optimisticSession, projectRoot: stableRoot ?? optimisticSession.cwd, ...(stableKey ? { projectKey: stableKey } : {}) }];
@@ -949,7 +1013,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     const visibleLiveIds = new Set(runningSessionIds);
     for (const id of exitedSessions.keys()) visibleLiveIds.add(id);
     for (const id of visibleLiveIds) {
-      if (known.has(id)) continue;
+      if (known.has(id) || lockedIds.has(id)) continue;
       let ts = placeholderTsRef.current.get(id);
       if (!ts) {
         ts = new Date().toISOString();
@@ -990,11 +1054,12 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       }
     }
     return placeholders.length ? [...base, ...placeholders] : base;
-  }, [allSessions, optimisticSession, optimisticProjectRoot, runningSessionIds, runningSessionPlaces, exitedSessions, projectRootFor, selectedCwd, selectedHostId, relativeTimeNow, selectedSessionId, pinnedSessionIds]);
+  }, [allSessions, optimisticSession, optimisticProjectRoot, runningSessionIds, runningSessionPlaces, exitedSessions, projectRootFor, selectedCwd, selectedHostId, relativeTimeNow, selectedSessionId, pinnedSessionIds, lockedIds]);
   const visibleProjects = useMemo(() => {
-    let base = projects;
+    // Until the locked list arrives, the workspaces on screen may still hold protected ones.
+    let base = lock.locked ? projects.filter((project) => !isHiddenPlace(project)) : projects;
     const hasOpt = optimisticSession ? base.some((p) => projectIdentity(p) === hostProjectKey(optimisticSession.hostId, workspaceKeyOf(optimisticSession))) : false;
-    if (optimisticProjectRoot && !hasOpt && !optimisticSession?.poolId) {
+    if (optimisticProjectRoot && !hasOpt && !optimisticSession?.poolId && !(optimisticSession && lockedIds.has(optimisticSession.id)) && !isHiddenFolder(optimisticSession?.hostId, optimisticProjectRoot)) {
       base = [...base, { path: optimisticProjectRoot, ...(optimisticSession?.hostId ? { hostId: optimisticSession.hostId } : {}) }];
     }
     // Running placeholders may belong to a project not yet in the managed list
@@ -1004,7 +1069,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     const visibleLiveIds = new Set(runningSessionIds);
     for (const id of exitedSessions.keys()) visibleLiveIds.add(id);
     for (const id of visibleLiveIds) {
-      if (allSessions.some((s) => s.id === id)) continue;
+      if (lockedIds.has(id) || allSessions.some((s) => s.id === id)) continue;
       const isOptimistic = optimisticSession?.id === id;
       const place = livePlace(id, optimisticSession, runningSessionPlaces, exitedSessions, knownRunningPlacesRef.current, { cwd: selectedCwd ?? "", hostId: selectedHostId });
       if (place.poolId) continue;
@@ -1020,7 +1085,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       }
     }
     return base;
-  }, [optimisticProjectRoot, projects, runningSessionIds, runningSessionPlaces, exitedSessions, allSessions, optimisticSession, projectRootFor, selectedCwd, selectedHostId]);
+  }, [optimisticProjectRoot, projects, runningSessionIds, runningSessionPlaces, exitedSessions, allSessions, optimisticSession, projectRootFor, selectedCwd, selectedHostId, lock.locked, lockedIds]);
 
   // ---- Derived project list ---------------------------------------------------
   const selectedProject = useMemo(() => selectedPoolKey ?? projectRootFor(selectedCwd, selectedHostId), [selectedPoolKey, projectRootFor, selectedCwd, selectedHostId]);
@@ -1031,7 +1096,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   // frozen rows still show the fresh project data.
   const hasPendingNewSession = Boolean(
     optimisticSession
-    || [...runningSessionIds, ...exitedSessions.keys()].some((id) => !allSessions.some((session) => session.id === id)),
+    || [...runningSessionIds, ...exitedSessions.keys()].some((id) => !lockedIds.has(id) && !allSessions.some((session) => session.id === id)),
   );
   // Only "Last updated" reads sessions; other modes must not re-sort on every session refresh.
   const orderingSessions = projectSortMode === "updated" ? visibleSessions : NO_SESSIONS;
@@ -1039,9 +1104,10 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     () => orderProjects(visibleProjects, projectSortMode, orderingSessions, (project) => project.alias ?? project.name ?? projectLabel(project.path)),
     [visibleProjects, projectSortMode, orderingSessions],
   );
+  // A lock or unlock ends the freeze: a frozen order would keep drawing a workspace the lock hid.
   const orderingKey = useMemo(
-    () => [projectSortMode, ...projects.map((p) => `${projectIdentity(p)}\t${p.sortOrder ?? ""}\t${p.pinOrder ?? ""}`)].join("\n"),
-    [projectSortMode, projects],
+    () => [lock.epoch, projectSortMode, ...projects.map((p) => `${projectIdentity(p)}\t${p.sortOrder ?? ""}\t${p.pinOrder ?? ""}`)].join("\n"),
+    [lock.epoch, projectSortMode, projects],
   );
   const sortedProjectsRef = useRef<{ key: string; list: ManagedProject[] } | null>(null);
   const sortedProjects = useMemo(() => {
@@ -1283,11 +1349,46 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     return m;
   }, [visibleProjectEntries]);
 
+  // A lock or unlock: what the lock hides leaves the screen, and the lists are read again.
+  const seenLockEpochRef = useRef(lock.epoch);
+  useEffect(() => {
+    if (seenLockEpochRef.current === lock.epoch) return;
+    seenLockEpochRef.current = lock.epoch;
+    // The validator and any read in flight belong to the other state.
+    sessionsEtagRef.current = null;
+    sessionsAbortRef.current?.abort();
+    sessionsAbortRef.current = null;
+    if (lock.locked) {
+      setSearchOpen(false);
+      setSearchQuery("");
+      setTranscriptSearch(null);
+      // Dialogs of the sidebar's own that show a workspace or folder. Row confirmations leave with their rows.
+      setLaunchConfigProject(null);
+      setAddProjectOpen(false);
+      setAddProjectError(null);
+      const shownRoots = projects.filter((project) => hostOf(project) === selectedHostId && !isHiddenPlace(project)).map((project) => project.path);
+      if (selectedPoolProject ? isHiddenPlace(selectedPoolProject) : isHiddenFolder(selectedHostId, selectedCwd, shownRoots)) {
+        setSelectedCwd(null);
+        setSelectedPoolKey(null);
+        setSelectedHostId(LOCAL_HOST_ID);
+        // The restore effect picks the top workspace that is left.
+        provisionalSelectionRef.current = true;
+      }
+    } else {
+      // The running set of the locked server lacks protected runs: let the list own it until the next frame.
+      sseAuthoritativeRef.current = false;
+    }
+    void loadSessions(false, true);
+    void loadProjects();
+  }, [lock.epoch, lock.locked, projects, selectedCwd, selectedHostId, selectedPoolProject, loadSessions, loadProjects, setAddProjectOpen]);
+
   // Drop persisted expansion keys whose project no longer exists (removed or
   // vanished), so the storage stays bounded to real projects. Only runs after
   // the first project fetch — an empty list mid-load must never wipe storage.
   useEffect(() => {
     if (expandedProjects === null || !projectsLoadedRef.current) return;
+    // A locked list lacks protected workspaces, whose expansion stays.
+    if (readLock().locked || projectsEpochRef.current !== lockEpoch()) return;
     const known = new Set(sortedProjects.map((p) => foldedHostProjectKey(p.hostId, workspaceKeyOf(p))));
     const stale = [...expandedProjects].filter((path) => !known.has(path.startsWith("pool:") ? path : comparableProjectPath(path)));
     if (stale.length === 0) return;
@@ -1318,6 +1419,12 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   // Auto-select cwd and restore session from URL on first load
   useEffect(() => {
     if (skipInitialProjectSelection) return;
+
+    // A link or a remembered session the lock hides goes to the start page at once.
+    if (initialSessionId && !restoredRef.current && isHidden(initialSessionId)) {
+      restoredRef.current = true;
+      onInitialRestoreDone?.({ live: false });
+    }
 
     // If restoring a session, set cwd to match that session
     if (initialSessionId && !restoredRef.current) {
@@ -1957,7 +2064,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
         }}
       >
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0 }}>
+          <div className="sidebar-brand" style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0 }}>
             {onClose && (
               <button
                 type="button"
@@ -1971,7 +2078,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
             )}
             <OmpWebTitle />
           </div>
-          <div style={{ display: "flex", gap: 2 }}>
+          <div style={{ display: "flex", gap: 1 }}>
             {navigation && (
               <span className="sidebar-nav-buttons">
                 <Tooltip content={`${t("sessionSidebar.navigateBack")} (${navigation.backShortcut})`} side="bottom">
@@ -1994,6 +2101,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
                 </Tooltip>
               </span>
             )}
+            <LockButton />
             {onOpenArchive && (
               <Tooltip content={t("sessionSidebar.archiveBrowserTitle")} side="bottom">
                 <SidebarIconButton
@@ -2462,7 +2570,8 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       {categoryEditorOpen && <SessionCategoryEditorDialog open onOpenChange={setCategoryEditorOpen} />}
 
       {/* Provider usage bar — pinned above Settings */}
-      {hostResourcesVisible && <HostResourcesBar onOpenSession={handleSelectSessionFromList} />}
+      {/* Remounted by a lock or unlock: what it polled before names sessions of the other state. */}
+      {hostResourcesVisible && <HostResourcesBar key={lock.locked ? "locked" : "open"} onOpenSession={handleSelectSessionFromList} />}
       {usageVisible && <ProviderUsageBar />}
       {/* Pinned footer: Settings */}
       <div style={{ borderTop: "1px solid var(--border)", flexShrink: 0 }}>

@@ -18,15 +18,20 @@ const forwardedServiceScripts = {
 };
 
 // `ompweb hash-password` reads the password on stdin and prints the value for
-// OMP_WEB_PASSWORD_HASH. Handled first so it works with no build artifacts, no
-// port, and no agent directory.
-if (process.argv[2] === "hash-password" || process.argv[2] === "hash_password") {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { runHashPasswordCommand } = require("./omp-web-hash-password");
-  runHashPasswordCommand()
+// OMP_WEB_PASSWORD_HASH; `ompweb reset-pin` replaces the session lock's PIN
+// hash. Handled first so they work with no build artifacts, no port, and no
+// running server.
+if (process.argv[2] === "hash-password" || process.argv[2] === "hash_password"
+  || process.argv[2] === "reset-pin" || process.argv[2] === "reset_pin") {
+  const resetPin = process.argv[2] === "reset-pin" || process.argv[2] === "reset_pin";
+  // module.require: bin/ files add no new eslint-disable comments (see bin/bun-runtime.js).
+  const run = resetPin
+    ? module.require("./omp-web-reset-pin").runResetPinCommand
+    : module.require("./omp-web-hash-password").runHashPasswordCommand;
+  run()
     .then((exitCode) => { process.exit(exitCode); })
     .catch((error) => {
-      console.error(`Could not hash the password: ${error instanceof Error ? error.message : String(error)}`);
+      console.error(`Could not ${resetPin ? "reset the PIN" : "hash the password"}: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     });
 } else {

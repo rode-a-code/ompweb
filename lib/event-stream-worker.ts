@@ -1362,7 +1362,7 @@ function deleteUpload(id: string, abort: Abort): void {
   const query = abort.host === undefined ? "" : `?host=${encodeURIComponent(abort.host)}`;
   // The deadline is above the server's 30 s host-op timeout: a request that hangs (half-open socket) would otherwise
   // keep `fetching` set and block every retry. A timeout counts as not settled.
-  withDeadline(ABORT_DELETE_TIMEOUT_MS, (signal) => fetch(`/api/uploads/${encodeURIComponent(id)}${query}`, { method: "DELETE", signal })).then((response) => response.status < 500 && response.status !== 408 && response.status !== 429, () => false).then((settled) => {
+  withDeadline(ABORT_DELETE_TIMEOUT_MS, (signal) => fetch(`/api/uploads/${encodeURIComponent(id)}${query}`, { method: "DELETE", signal })).then((response) => response.status < 500 && response.status !== 408 && response.status !== 423 && response.status !== 429, () => false).then((settled) => {
     abort.fetching = false;
     if (aborts.get(id) !== abort) return;
     if (settled) {
@@ -2240,8 +2240,8 @@ function acceptedOutboxEntry(body: unknown, id: string): unknown {
 }
 
 /**
- * Valid 2xx acceptance: stored, gone from here. Unconfirmed success, no answer, 401, 408, 429 or a 5xx: again after the entry's
- * delay. Any other refusal is final (O6): "failed" until a tab drops it, and the session's next entry goes.
+ * Valid 2xx acceptance: stored, gone from here. Unconfirmed success, no answer, 401, 408, 423 (locked), 429 or a 5xx: again
+ * after the entry's delay. Any other refusal is final (O6): "failed" until a tab drops it, and the session's next entry goes.
  */
 async function outboxAnswer(item: OutboxItem, status: number, body: unknown, override?: OutboxTryReason): Promise<void> {
   const { id, sessionId, replaces } = item.entry;
@@ -2301,7 +2301,7 @@ async function outboxAnswer(item: OutboxItem, status: number, body: unknown, ove
     for (const client of clients) post(client, {
       outboxStored: representedRoot && isRecord(stored) ? { ...stored, replaces: representedRoot } : stored,
     });
-  } else if (status === 0 || status === 401 || status === 408 || status === 429 || status >= 500) {
+  } else if (status === 0 || status === 401 || status === 408 || status === 423 || status === 429 || status >= 500) {
     item.inFlight = false;
     const now = Date.now();
     const { tries } = item.stage ?? { tries: 0 };

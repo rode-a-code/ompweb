@@ -1,3 +1,4 @@
+import { readLock, subscribeLock } from "./lock-store";
 import type { RunningRpcSession } from "./rpc-manager";
 import type { SessionInfo } from "./types";
 
@@ -26,15 +27,33 @@ const EMPTY: SessionListSnapshot = { sessions: [], runningSessionIds: [], runnin
 
 let current = EMPTY;
 const listeners = new Set<() => void>();
+/** `current` without the sessions the lock hides, kept so that readers see one object until either changes. */
+let shown: { from: SessionListSnapshot; ids: ReadonlySet<string>; list: SessionListSnapshot } | null = null;
 
 export function readSessionList(): SessionListSnapshot {
-  return current;
+  const { locked, ids } = readLock();
+  if (!locked) return current;
+  if (shown?.from !== current || shown.ids !== ids) {
+    shown = {
+      from: current,
+      ids,
+      list: {
+        ...current,
+        sessions: current.sessions.filter((session) => !ids.has(session.id)),
+        runningSessionIds: current.runningSessionIds.filter((id) => !ids.has(id)),
+        runningSessions: current.runningSessions.filter((session) => !ids.has(session.id)),
+      },
+    };
+  }
+  return shown.list;
 }
 
 export function subscribeSessionList(listener: () => void): () => void {
   listeners.add(listener);
+  const unsubscribeLock = subscribeLock(listener);
   return () => {
     listeners.delete(listener);
+    unsubscribeLock();
   };
 }
 

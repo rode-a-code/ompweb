@@ -53,10 +53,15 @@ import { freezeHostLinks, getHost, hostOwnsLifecycle, isNotifier, lastUplinkAt, 
 import { CREATION_ID_RE, HISTORY_MUTATING_COMMANDS, HostOpError, PEER_MESSAGE_FRAME, PEER_PROMPT_OUTCOME_FRAME } from "./hosts/link-protocol";
 import { LOCAL_HOST_ID } from "./hosts/registry";
 import type { OpResult } from "./hosts/session-ops";
-import { hostForSessionId, invalidateHostSessionList, listSessionsAllHosts, sessionSpawnTarget } from "./hosts/session-index";
-import { loadPools, poolProjectBindings } from "./hosts/pools";
+import { cachedSessionInfo, hostForSessionId, invalidateHostSessionList, listSessionsAllHosts, sessionSpawnTarget } from "./hosts/session-index";
+import { loadPools, poolProjectBindings, poolProjectKey, resolveWorkspacePlace } from "./hosts/pools";
 import { PoolStartError, startPooledSession } from "./hosts/pool-starts";
 import { comparableProjectPath } from "./comparable-path";
+import { effectiveLevel, type NotificationLevel } from "./notification-levels";
+import { loadNotificationLevels } from "./notification-level-registry";
+import { workspaceMarkKeys, type MarkedPlace } from "./workspace-mark";
+import { inheritSessionProtection, isAnyoneUnlocked, onLockChange, setSessionProtected } from "./session-lock";
+import { protectsSession } from "./session-lock-view";
 import type { SessionLiveSnapshot, SessionLiveToolEvent, SessionStreamCursor } from "./session-sync";
 
 // ============================================================================
@@ -715,6 +720,10 @@ export class AgentSessionWrapper {
   readonly launchAdvisor: boolean;
   /** Machine the child runs on; every machine-local action goes through it. */
   readonly host: Host;
+  /** The session's workspace from the start: the pool project, or the project
+   *  root/key its cwd validated to. Marks (notification level, lock) resolve
+   *  from the cached list entry first, then from here. */
+  readonly workspacePlace: MarkedPlace;
   /** The cwd recorded in the session file header; null for brand-new sessions
    * or when the header lacks one. A restart asks the host to start there again. */
   private readonly recordedCwd: string | null;
@@ -737,6 +746,7 @@ export class AgentSessionWrapper {
     host: Host = getHost(LOCAL_HOST_ID),
     launchAdvisor = false,
     fellBack = false,
+    workspacePlace?: MarkedPlace,
   ) {
     this.proc = proc;
     this.cwd = cwd;
@@ -748,6 +758,7 @@ export class AgentSessionWrapper {
     this.host = host;
     this.launchAdvisor = launchAdvisor;
     this.fellBack = fellBack;
+    this.workspacePlace = workspacePlace ?? resolveWorkspacePlace(host.id, cwd);
   }
 
   get sessionId(): string {
@@ -1395,6 +1406,24 @@ export class AgentSessionWrapper {
     if (resume && loadWebServerSettings().autoResumeSessions) void resumeSession(resume);
   }
 
+  /** The level in force for this conversation: its session ids (current and
+   *  moved-from), then its workspace keys from the cached list entry, else the
+   *  wrapper's own place. */
+  private notificationLevelForSession(ids: readonly string[]): NotificationLevel | null {
+    if (ids.length === 0) return null;
+    let place: MarkedPlace | null = null;
+    for (const id of ids) {
+      const info = cachedSessionInfo(id);
+      if (info) {
+        place = info;
+        break;
+      }
+    }
+    let keys = workspaceMarkKeys(place ?? this.workspacePlace);
+    if (keys.length === 0) keys = workspaceMarkKeys(resolveWorkspacePlace(this.host.id, this.cwd));
+    return effectiveLevel(loadNotificationLevels(), ids, keys);
+  }
+
   private publishNotifications(frame: Record<string, unknown>): void {
     const session = {
       sessionId: this._sessionId,
@@ -1402,13 +1431,16 @@ export class AgentSessionWrapper {
     };
     const notifications = this.detectNotification(frame, session);
     if (this.hostOwnedLifecycle && !isNotifier(this.host.id)) return;
+    if (notifications.length === 0) return;
+    const ids = this._sessionId ? [this._sessionId, ...this.movedFromIds] : [...this.movedFromIds];
+    const level = this.notificationLevelForSession(ids);
     for (const notification of notifications) {
       // Remember the id it is published under: a later move changes
       // `_sessionId`, and the retraction must still name the same tag.
       if (notification.type === "input" && notification.requestId) {
         this.inputNotificationSessions.set(notification.requestId, notification.sessionId);
       }
-      publishNotification(this.movedFromIds.length ? { ...notification, aliases: this.movedFromIds } : notification);
+      publishNotification(this.movedFromIds.length ? { ...notification, aliases: this.movedFromIds } : notification, { level });
     }
   }
 
@@ -1626,12 +1658,12 @@ export class AgentSessionWrapper {
             notifyRunningChange();
             return;
           }
-          const otherTabs = getHostToolListeners();
-          if (otherTabs.size > 0) {
+          const otherTabs = acceptingHostToolListeners(this.sessionId);
+          if (otherTabs.length > 0) {
             this.pendingHostTools.set(id, { event, crossSessionId: this.sessionId });
             const args = event.arguments && typeof event.arguments === "object" ? event.arguments as Record<string, unknown> : {};
             const call: CrossSessionHostToolCall = { sessionId: this.sessionId, hostId: this.host.id, cwd: this.cwd, id, toolName, arguments: args };
-            for (const listener of otherTabs) {
+            for (const { listener } of otherTabs) {
               try { listener(call); } catch { /* ignore listener errors */ }
             }
             notifyRunningChange();
@@ -1899,7 +1931,7 @@ export class AgentSessionWrapper {
     const event = { type: "host_tool_cancel", targetId: id };
     this.emit(event);
     if (pending.crossSessionId !== undefined) {
-      for (const listener of getHostToolListeners()) {
+      for (const { listener } of acceptingHostToolListeners(pending.crossSessionId)) {
         try { listener({ type: "host_tool_cancel", targetId: id, sessionId: pending.crossSessionId }); } catch { /* ignore listener errors */ }
       }
     }
@@ -1916,14 +1948,18 @@ export class AgentSessionWrapper {
       if ((which === "own" && cross) || (which === "cross" && !cross)) continue;
       // No tab ever received it: its own deadline settles it (see parkHostTool).
       if (which === "own" && this.parkedHostTools.has(id)) continue;
-      this.cancelPendingHostTool(id);
-      this.proc.sendFrame({
-        type: "host_tool_result",
-        id,
-        isError: true,
-        result: { content: [{ type: "text", text: message }] },
-      });
+      this.rejectHostToolCall(id, message);
     }
+  }
+
+  private rejectHostToolCall(id: string, message: string): void {
+    this.cancelPendingHostTool(id);
+    this.proc.sendFrame({
+      type: "host_tool_result",
+      id,
+      isError: true,
+      result: { content: [{ type: "text", text: message }] },
+    });
   }
 
   /**
@@ -1956,6 +1992,15 @@ export class AgentSessionWrapper {
   /** The last other tab left: settle calls routed to other tabs. */
   rejectCrossSessionHostTools(): void {
     this.rejectPendingHostTools("The web UI disconnected while the agent was waiting for this host tool", "cross");
+  }
+
+  /** A lock started: settle cross-session calls no open tab may accept any more. */
+  rejectUnacceptedCrossSessionHostTools(): void {
+    for (const [id, pending] of this.pendingHostTools) {
+      if (pending.crossSessionId === undefined) continue;
+      if (acceptingHostToolListeners(pending.crossSessionId).length > 0) continue;
+      this.rejectHostToolCall(id, "The web UI disconnected while the agent was waiting for this host tool");
+    }
   }
 
   /** Reject every outstanding host URI request (browser disconnected / destroy). */
@@ -2592,12 +2637,15 @@ export class AgentSessionWrapper {
   }
 
   /** After branch/new_session/switch_session the child is on a different
-   * session file — re-read identity and re-register in the registry. */
-  private async refreshIdentityAfterSessionChange(): Promise<string> {
+   * session file — re-read identity and re-register in the registry. A new
+   * session of a protected one inherits the mark before the running broadcast
+   * (switch_session targets an existing session and marks nothing). */
+  private async refreshIdentityAfterSessionChange(inherit = true): Promise<string> {
     const oldId = this._sessionId;
     const state = await this.getStateWithTimeout();
     this.applyIdentity(state);
     if (oldId && oldId !== this._sessionId) {
+      if (inherit) inheritProtection(oldId, this._sessionId);
       this.onIdentityChangeCallback?.(oldId, this._sessionId);
     }
     this.invalidateSessionLists();
@@ -3245,7 +3293,7 @@ export class AgentSessionWrapper {
       case "switch_session": {
         const result = await this.proc.sendCommand<{ cancelled: boolean }>(command as { type: string });
         if (!result.cancelled) {
-          const newSessionId = await this.refreshIdentityAfterSessionChange();
+          const newSessionId = await this.refreshIdentityAfterSessionChange(command.type !== "switch_session");
           return { cancelled: false, newSessionId };
         }
         return result;
@@ -3602,11 +3650,17 @@ export interface RunningSessionUpdate {
 }
 
 
+/** One tab's listener for cross-session host tool calls; `accepts` filters protected sessions while locked. */
+interface HostToolListener {
+  listener: (call: CrossSessionHostToolEvent) => void;
+  accepts?: (sessionId: string) => boolean;
+}
+
 declare global {
   var __ompSessions: Map<string, AgentSessionWrapper> | undefined;
   var __ompStartLocks: Map<string, Promise<{ session: AgentSessionWrapper; realSessionId: string }>> | undefined;
   var __ompRunningListeners: Set<(update: RunningSessionUpdate) => void> | undefined;
-  var __ompHostToolListeners: Set<(call: CrossSessionHostToolEvent) => void> | undefined;
+  var __ompHostToolListeners: Set<HostToolListener> | undefined;
   var __ompExitedSessions: Map<string, ExitedRpcSession> | undefined;
   var __ompFrameTaps: Set<(wrapper: AgentSessionWrapper, event: AgentEvent) => void> | undefined;
   var __ompSessionMoveListeners: Set<(from: string, to: string) => void> | undefined;
@@ -3762,18 +3816,32 @@ export function onSessionMove(listener: (from: string, to: string) => void): () 
 // open omp-web tab (over the `host-tools` event-stream channel) instead of being rejected.
 // ----------------------------------------------------------------------------
 
-function getHostToolListeners(): Set<(call: CrossSessionHostToolEvent) => void> {
+function getHostToolListeners(): Set<HostToolListener> {
   if (!globalThis.__ompHostToolListeners) globalThis.__ompHostToolListeners = new Set();
   return globalThis.__ompHostToolListeners;
 }
 
+/** Listeners that accept a call from `sessionId` (a lock-hidden session only reaches those that accept it). */
+function acceptingHostToolListeners(sessionId: string): HostToolListener[] {
+  return [...getHostToolListeners()].filter((entry) => !entry.accepts || entry.accepts(sessionId));
+}
+
+let releaseHostToolLockListener: (() => void) | null = null;
+
 /** Subscribe to host tool calls for sessions no tab is currently watching. */
-export function subscribeHostToolCalls(listener: (call: CrossSessionHostToolEvent) => void): () => void {
+export function subscribeHostToolCalls(listener: (call: CrossSessionHostToolEvent) => void, accepts?: (sessionId: string) => boolean): () => void {
   const listeners = getHostToolListeners();
-  listeners.add(listener);
+  const entry: HostToolListener = { listener, accepts };
+  listeners.add(entry);
+  // A lock can take a protected session away from every remaining listener.
+  releaseHostToolLockListener ??= onLockChange(() => {
+    for (const session of getRegistry().values()) session.rejectUnacceptedCrossSessionHostTools();
+  });
   return () => {
-    listeners.delete(listener);
+    listeners.delete(entry);
     if (listeners.size === 0) {
+      releaseHostToolLockListener?.();
+      releaseHostToolLockListener = null;
       for (const session of getRegistry().values()) session.rejectCrossSessionHostTools();
     }
   };
@@ -3867,6 +3935,18 @@ export function resetAgentToolChainDepth(...sessionIds: string[]): void {
 /** omp's command for each agent-tool delivery; the `Record` makes a new delivery fail to compile until it is mapped. */
 const DELIVERY_COMMAND: Record<AgentToolDeliverResult["delivery"], string> = { prompt: "prompt", steer: "steer", followUp: "follow_up" };
 
+/** A session created from a protected one stays protected, before any running frame or list refresh names it.
+ *  A lock-state failure must never break a fork, branch or start. */
+function inheritProtection(from: string, to: string): void {
+  if (!from || !to || from === to) return;
+  try {
+    inheritSessionProtection(from, to);
+    if (protectsSession(from)) setSessionProtected(to, true);
+  } catch (error) {
+    console.warn(`[omp-web] the lock protection of ${from} did not follow to ${to}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 /**
  * Real session operations behind lib/agent-tools executeAgentTool.
  * Reuses the existing spawn/resume and message-send paths (startRpcSession,
@@ -3929,7 +4009,7 @@ function createAgentToolOps(source: AgentToolContext, replaying: boolean): Agent
             projectId: binding.project.id,
             intent: { ...input, clientMessageId: undefined, origin: undefined },
           }, async (host, prepared, id, onStarted) => {
-            const started = await startNewRpcSession(host, prepared.cwd, undefined, false, true, id);
+            const started = await startNewRpcSession(host, prepared.cwd, undefined, false, true, id, source.sourceSessionId);
             if (!started.ok) throw new HostOpError(started.status, started.code, started.error);
             const { session, realSessionId } = started.value;
             await onStarted(realSessionId);
@@ -3956,7 +4036,7 @@ function createAgentToolOps(source: AgentToolContext, replaying: boolean): Agent
       if (!host) throw new Error(`Unknown host: ${input.hostId}`);
       if (!(await authorizeHost(host))) throw new Error(`The user declined to start a session on ${host.label}.`);
       const preparing = !!(input.prompt || input.name || (input.provider && input.modelId));
-      const started = await startNewRpcSession(host, input.cwd, undefined, undefined, preparing);
+      const started = await startNewRpcSession(host, input.cwd, undefined, undefined, preparing, undefined, source.sourceSessionId);
       if (!started.ok) throw new Error(started.error);
       const { session, realSessionId } = started.value;
       try {
@@ -3976,6 +4056,10 @@ function createAgentToolOps(source: AgentToolContext, replaying: boolean): Agent
     },
 
     async deliver(input): Promise<AgentToolDeliverResult> {
+      // Rechecked here so a protected target never starts or receives anything after the tool's own check.
+      if (!isAnyoneUnlocked() && !protectsSession(source.sourceSessionId) && protectsSession(input.sessionId)) {
+        throw new Error(`Session not found: ${input.sessionId}`);
+      }
       const live = getRpcSession(input.sessionId);
       let wrapper = live?.isAlive() ? live : undefined;
       let cold = false;
@@ -4056,6 +4140,7 @@ export async function startNewRpcSession(
   advisor?: boolean,
   preparingCommand = false,
   creationId?: string,
+  inheritProtectionFrom?: string,
 ): Promise<OpResult<{ session: AgentSessionWrapper; realSessionId: string }>> {
   if (creationId !== undefined && !CREATION_ID_RE.test(creationId)) {
     return { ok: false, status: 400, code: "invalid_creation_id", error: "Invalid creation identity" };
@@ -4076,8 +4161,15 @@ export async function startNewRpcSession(
   if (creationId !== undefined && spawnCwd !== cwd) {
     return { ok: false, status: 409, code: "prepared_cwd_changed", error: "The prepared worktree is no longer available" };
   }
+  const binding = poolProjectBindings(loadPools()).get(host.id)?.get(comparableProjectPath(validated.value.projectRoot));
+  const workspacePlace: MarkedPlace = binding
+    ? {
+      hostId: host.id, cwd: spawnCwd, projectRoot: validated.value.projectRoot,
+      projectKey: poolProjectKey(binding.pool.id, binding.project.id), poolId: binding.pool.id, projectId: binding.project.id,
+    }
+    : { hostId: host.id, cwd: spawnCwd, projectRoot: validated.value.projectRoot, ...(validated.value.projectKey ? { projectKey: validated.value.projectKey } : {}) };
   const tempKey = `__new__${creationId ?? randomUUID()}`;
-  const started = await startRpcSession(tempKey, "", spawnCwd, toolNames, advisor, undefined, undefined, host, preparingCommand, creationId);
+  const started = await startRpcSession(tempKey, "", spawnCwd, toolNames, advisor, undefined, undefined, host, preparingCommand, creationId, workspacePlace, inheritProtectionFrom);
   // Without this a file request under a brand-new cwd would 403 for up to the allowed-roots cache TTL.
   // Never for another host: its paths do not exist on this machine.
   if (host.id === LOCAL_HOST_ID) allowFileRoot(spawnCwd);
@@ -4110,6 +4202,10 @@ export async function startRpcSession(
   preparingCommand = false,
   /** Stable independent creation; never set for ordinary standalone starts or resumes. */
   creationId?: string,
+  /** Where the session's workspace is, when the caller already knows (a validated cwd or a pool binding). */
+  workspacePlace?: MarkedPlace,
+  /** Mark the created session as protected when this one is (an agent tool's new_session from a protected session). */
+  inheritProtectionFrom?: string,
 ): Promise<{ session: AgentSessionWrapper; realSessionId: string }> {
   const registry = getRegistry();
   const locks = getLocks();
@@ -4218,6 +4314,7 @@ export async function startRpcSession(
       host,
       spawned.launchAdvisor,
       spawned.fellBack,
+      workspacePlace ?? resolveWorkspacePlace(host.id, spawned.cwd),
     );
     holder.wrapper = created;
     created.start();
@@ -4273,6 +4370,7 @@ export async function startRpcSession(
     }
 
     const realSessionId = created.sessionId;
+    if (inheritProtectionFrom !== undefined) inheritProtection(inheritProtectionFrom, realSessionId);
     registerSession(created);
     if (creationId !== undefined) registry.set(`__new__${creationId}`, created);
     // omp can move a resumed session during startup, before identity is known; keep the requested id routable.
@@ -4343,7 +4441,7 @@ export async function adoptRpcSession({ host, transport, sessionId, cwd, replay,
   const holder: { wrapper?: AgentSessionWrapper } = {};
   const proc = new RpcProcess({ cwd, transport, adopted: true, onExit: (info) => holder.wrapper?.handleProcessExit(info, proc) });
   // Legacy adoption cannot recover spawn-time flags; a shared daemon returns the actual launch metadata.
-  const created = new AgentSessionWrapper(proc, cwd, cwd, advisorSpawned ?? false, sessionId, DISCONNECT_DESTROY_MS, host, launchAdvisor ?? false);
+  const created = new AgentSessionWrapper(proc, cwd, cwd, advisorSpawned ?? false, sessionId, DISCONNECT_DESTROY_MS, host, launchAdvisor ?? false, false, resolveWorkspacePlace(host.id, cwd));
   holder.wrapper = created;
   created.start();
   const adopting = (async () => {

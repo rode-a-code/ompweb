@@ -10,7 +10,9 @@ import { forgetSessionReplacementMappings, outboxScope, outboxSnapshot } from "@
 import { removeSessionWatches } from "@/lib/github/watch-store";
 import { removeSessionWakeups } from "@/lib/wakeups/store";
 import { RpcCommandError, RpcCommandTimeoutError } from "@/lib/omp/rpc-process";
+import { forgetNotificationLevels } from "@/lib/notification-level-registry";
 import { forgetSessionCategories, setSessionCategory, UnknownSessionCategoryError } from "@/lib/session-category-registry";
+import { forgetSessionProtection } from "@/lib/session-lock";
 import { forgetSessionPins, placeSessionPin, SessionPinLimitError, setSessionPinned } from "@/lib/session-pin-registry";
 import { forgetSessionWorkerMarks, setSessionWorkerMarked } from "@/lib/session-worker-registry";
 
@@ -326,6 +328,8 @@ export async function DELETE(
     forgetSessionPins([id]);
     forgetSessionWorkerMarks([id]);
     forgetSessionCategories([id]);
+    forgetNotificationLevels([id]);
+    forgetSessionProtection([id]);
     return Response.json({ ok: true, ...result.value });
   } catch (error) {
     return sessionsErrorResponse(error);

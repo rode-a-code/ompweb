@@ -159,6 +159,8 @@ async function transact<T = undefined>(mode: IDBTransactionMode, run: (store: ID
 }
 
 const sessionRecordId = (key: string) => `${SESSION_PREFIX}${key}`;
+/** Session ids this browser must neither keep nor show while its session lock is on; null while unlocked. */
+let hidden: ReadonlySet<string> | null = null;
 
 function parseIndex(raw: unknown): SessionCacheEntryMeta[] {
   return isRecord(raw) && Array.isArray(raw.sessions) ? raw.sessions.filter((entry): entry is SessionCacheEntryMeta => isRecord(entry) && typeof entry.key === "string") : [];
@@ -228,7 +230,8 @@ function parseCachedList(raw: unknown): CachedSessionList | null {
 export async function getCachedList(): Promise<CachedSessionList | null> {
   if (!sessionCacheEnabled()) return null;
   try {
-    return parseCachedList(await withTimeout(transact<unknown>("readonly", (store) => store.get(LIST_KEY)), READ_TIMEOUT_MS, undefined));
+    const list = parseCachedList(await withTimeout(transact<unknown>("readonly", (store) => store.get(LIST_KEY)), READ_TIMEOUT_MS, undefined));
+    return list && withoutHidden(list);
   } catch {
     return null;
   }
@@ -238,7 +241,8 @@ export async function putCachedList(value: { sessions: SessionInfo[]; pinnedSess
   if (!sessionCacheEnabled()) return;
   try {
     await serialized(() => transact("readwrite", (store) => {
-      store.put({ id: LIST_KEY, sessions: value.sessions, pinnedSessionIds: value.pinnedSessionIds, categories: value.categories, savedAt: Date.now() });
+      const { sessions, pinnedSessionIds, categories } = withoutHidden(value);
+      store.put({ id: LIST_KEY, sessions, pinnedSessionIds, categories, savedAt: Date.now() });
     }));
   } catch {
     // Quota or a missing store: the next live load paints without a cache.
@@ -247,7 +251,8 @@ export async function putCachedList(value: { sessions: SessionInfo[]; pinnedSess
 
 /** The workspaces this browser last received from the server, or null without any. Stored apart from the session list: the two come from separate requests. */
 export async function getCachedProjects(): Promise<ManagedProject[] | null> {
-  if (!sessionCacheEnabled()) return null;
+  // While locked the stored workspaces may still hold protected ones, which only the server can tell apart.
+  if (!sessionCacheEnabled() || hidden) return null;
   try {
     const raw = await withTimeout(transact<unknown>("readonly", (store) => store.get(PROJECTS_KEY)), READ_TIMEOUT_MS, undefined);
     if (!isRecord(raw) || !Array.isArray(raw.projects)) return null;
@@ -286,7 +291,7 @@ function parseCachedContext(sessionId: string, hostId: string | undefined, raw: 
 
 /** The tip view this browser last showed for the session, or null without one. */
 export async function getCachedContext(sessionId: string, hostId?: string): Promise<CachedSessionContext | null> {
-  if (!sessionCacheEnabled()) return null;
+  if (!sessionCacheEnabled() || hidden?.has(sessionId)) return null;
   try {
     const raw = await withTimeout(transact<unknown>("readonly", (store) => store.get(sessionRecordId(sessionCacheKey(hostId, sessionId)))), READ_TIMEOUT_MS, undefined);
     return parseCachedContext(sessionId, hostId, raw);
@@ -471,7 +476,7 @@ async function storeContext(value: ContextWrite): Promise<void> {
 
 /** Stores the view, evicting the least recently opened transcripts to stay within the caps; one over the per-entry cap is not stored. */
 export function putCachedContext(value: ContextWrite): Promise<void> {
-  if (!sessionCacheEnabled()) return Promise.resolve();
+  if (!sessionCacheEnabled() || hidden?.has(value.sessionId)) return Promise.resolve();
   const key = sessionCacheKey(value.hostId, value.sessionId);
   const queued = queuedContexts.get(key);
   if (queued) {
@@ -525,7 +530,7 @@ function listenForPageHide(): void {
  * flushes at once.
  */
 export function scheduleCachedContext(value: ContextWrite): void {
-  if (!sessionCacheEnabled()) return;
+  if (!sessionCacheEnabled() || hidden?.has(value.sessionId)) return;
   listenForPageHide();
   scheduledContexts.set(sessionCacheKey(value.hostId, value.sessionId), value);
   clearTimeout(scheduleTimer);
@@ -561,6 +566,47 @@ export async function dropCachedContext(sessionId: string, hostId?: string): Pro
     }));
   } catch {
     // Nothing to drop without a store.
+  }
+}
+
+function withoutHidden<T extends { sessions: SessionInfo[]; pinnedSessionIds: string[] }>(list: T): T {
+  if (!hidden) return list;
+  const ids = hidden;
+  return { ...list, sessions: list.sessions.filter((session) => !ids.has(session.id)), pinnedSessionIds: list.pinnedSessionIds.filter((id) => !ids.has(id)) };
+}
+
+/**
+ * The session lock (lib/lock-store.ts). Locking refuses `ids` from this call on and deletes their stored transcripts,
+ * waiting writes included; the stored list and workspaces go with them when `dropLists`, or when the list still names
+ * one of them. Null unlocks.
+ */
+export async function setSessionCacheHidden(ids: ReadonlySet<string> | null, dropLists = false): Promise<void> {
+  hidden = ids;
+  if (!ids) return;
+  // A key is `<host>:<session id>`.
+  const isHiddenKey = (key: string) => ids.has(key.slice(key.lastIndexOf(":") + 1));
+  for (const key of new Set([...queuedContexts.keys(), ...scheduledContexts.keys()])) {
+    if (isHiddenKey(key)) voidQueuedContexts(key);
+  }
+  if (typeof indexedDB === "undefined") return;
+  try {
+    await serialized(() => mutateIndex((current, store) => {
+      const drop = () => {
+        store.delete(LIST_KEY);
+        store.delete(PROJECTS_KEY);
+      };
+      if (dropLists) drop();
+      else {
+        const read = store.get(LIST_KEY);
+        read.onsuccess = () => {
+          if (parseCachedList(read.result)?.sessions.some((session) => ids.has(session.id))) drop();
+        };
+      }
+      for (const entry of current) if (isHiddenKey(entry.key)) store.delete(sessionRecordId(entry.key));
+      return current.filter((entry) => !isHiddenKey(entry.key));
+    }));
+  } catch {
+    // No usable storage: nothing is kept there either, and the reads above refuse these ids.
   }
 }
 

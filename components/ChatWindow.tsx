@@ -35,6 +35,8 @@ import { BtwHistoryDialog, type BtwPanelProps } from "./BtwPanel";
 import OmpWebLogo from "./OmpWebLogo";
 import { CHAT_COLUMN_MAX_WIDTH, MINIMAP_WIDTH } from "@/lib/chat-layout";
 import { promptCacheInfo } from "@/lib/prompt-cache";
+import { notificationLevelForSession } from "@/lib/notification-level-store";
+import type { MarkedPlace } from "@/lib/workspace-mark";
 import { WorkspaceState } from "./AppShell-layout";
 import { useAgentSession, type AgentPhase, type NoticeItem, type SubagentInfo } from "@/hooks/useAgentSession";
 import { useArrivingQueued } from "@/hooks/useArrivingQueued";
@@ -551,6 +553,13 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
   // checks the sound preference itself.
   const playDoneSoundRef = useRef(playDoneSound);
   playDoneSoundRef.current = playDoneSound;
+  // The completion sound follows the session's effective notification level
+  // (session, else workspace): off and attention keep it silent.
+  const completionPlaceRef = useRef<{ id: string | null; place: MarkedPlace }>({ id: null, place: {} });
+  completionPlaceRef.current = {
+    id: session?.id ?? null,
+    place: session ?? { hostId: newSessionHostId, cwd: newSessionCwd ?? undefined, poolId: newSessionPoolId, projectId: newSessionProjectId },
+  };
   const tts = useSpeechSynthesis();
   const ttsRef = useRef(tts);
   useEffect(() => {
@@ -562,7 +571,9 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
   const autoplayPendingRef = useRef(false);
 
   const wrappedOnAgentEnd = useCallback(() => {
-    playDoneSoundRef.current();
+    const { id, place } = completionPlaceRef.current;
+    const level = notificationLevelForSession(id, place);
+    if (level === null || level === "all") playDoneSoundRef.current();
     if (ttsRef.current.autoPlayEnabled) autoplayPendingRef.current = true;
     onAgentEnd?.();
   }, [onAgentEnd]);
@@ -598,6 +609,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
     onOpenFile: onOpenWorkspaceFile, onOpenUrl,
     onSessionGone,
   });
+  if (sessionIdRef.current) completionPlaceRef.current.id = sessionIdRef.current;
   useEffect(() => {
     if (!autoplayPendingRef.current) return;
     // A finished reply is about to become its saved row: speak that one, so the

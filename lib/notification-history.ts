@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { isHidden } from "./lock-store";
 import type { NotificationEvent, NotificationHistoryEntry } from "./notification-events";
 import { isRecord } from "./type-guards";
 
@@ -76,12 +77,16 @@ export const notificationHistory = {
       else void notificationHistory.load();
       return;
     }
-    if (isRecord(body) && Array.isArray(body.entries)) set(body.entries.filter(isEntry));
+    if (isRecord(body) && Array.isArray(body.entries)) set(body.entries.filter((value): value is NotificationHistoryEntry => isEntry(value) && !isHidden(value.event.sessionId)));
   },
   /** A notification delivered to this tab, already recorded by the server. */
   add(event: NotificationEvent) {
     const id = `${event.sessionId}:${event.type}`;
     change([{ id, event, at: Date.now(), read: false }, ...entries.filter((entry) => entry.id !== id)].slice(0, LIMIT));
+  },
+  /** The session lock: entries of hidden sessions leave this browser's list; the server keeps them. */
+  dropHidden() {
+    change(entries.filter((entry) => !isHidden(entry.event.sessionId)));
   },
   markRead(id: string) {
     if (!entries.some((entry) => entry.id === id && !entry.read)) return;

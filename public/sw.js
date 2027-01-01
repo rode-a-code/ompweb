@@ -388,7 +388,7 @@ async function flushOutbox() {
       if (status >= 200 && status < 300) {
         const confirmedReplaces = accepted?.replaces === replaces ? accepted.replaces : undefined;
         await deleteOutboxEntry(db, id, confirmedReplaces, sessionId, head);
-      } else if (status === 0 || status === 401 || status === 408 || status === 429 || status >= 500) waiting.add(sessionId);
+      } else if (status === 0 || status === 401 || status === 408 || status === 423 || status === 429 || status >= 500) waiting.add(sessionId);
       else await markOutboxFailed(db, id, error || `HTTP ${status}`);
     }
     if (waiting.size > 0) throw new Error("omp-outbox: entries left to send");

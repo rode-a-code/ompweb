@@ -53,6 +53,7 @@ import type { HostToolDefinition, HostUriSchemeDefinition, RpcAvailableSlashComm
 import { isRecord } from "@/lib/type-guards";
 import { subscribeSessionsChanged } from "@/lib/session-change-bus";
 import { dropCachedContext, getCachedContext, handlePasswordRequired, scheduleCachedContext } from "@/lib/session-cache";
+import { isHidden, refreshLockStatus } from "@/lib/lock-store";
 import { markLoad, startSessionLoad } from "@/lib/load-timing-client";
 import { trackSessionLoad } from "@/lib/session-load-progress";
 import { EVENT_STREAM_CLOSED, EVENT_STREAM_OPEN, addToOutbox, dropFromOutbox, newOutboxId, openEventStream, reconcileOutbox, subscribeOutbox, type EventStream, type LocalOutboxEntry, type OutboxStages } from "@/lib/event-stream";
@@ -1554,6 +1555,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (!hookAliveRef.current || sessionIdRef.current !== sid || contextRequestSeqRef.current !== requestSeq || promptRunIdRef.current !== requestRun) return null;
       // The proxy answers a signed-out browser's API call with this 401: what this device saved goes before the login page loads.
       if (res.status === 401 && await handlePasswordRequired(res)) return null;
+      // Hidden by the session lock: learn the lock state, which closes this chat. Nothing to report or retry.
+      if (res.status === 423) {
+        void refreshLockStatus();
+        return null;
+      }
       if (res.status === 404) {
         // The session is gone, and so is any saved copy of it.
         serverAnsweredRef.current = true;
@@ -1737,6 +1743,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       && (fenceRunId === undefined || promptRunIdRef.current === fenceRunId);
     const metaPromise = fetch(`/api/sessions/${encodeURIComponent(sid)}?${params}`).then(async (res) => {
       if (res.status === 401 && await handlePasswordRequired(res)) return { kind: "auth" as const };
+      if (res.status === 423) {
+        void refreshLockStatus();
+        return { kind: "locked" as const };
+      }
       if (res.status === 404) return { kind: "gone" as const };
       if (!res.ok) return { kind: "error" as const };
       try {
@@ -1747,7 +1757,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }).catch(() => ({ kind: "error" as const }));
     const [metaResult, context] = await Promise.all([metaPromise, catchUp.request()]);
     if (!current()) return null;
-    if (metaResult.kind === "auth") return null;
+    if (metaResult.kind === "auth" || metaResult.kind === "locked") return null;
     if (metaResult.kind === "gone") {
       serverAnsweredRef.current = true;
       void dropCachedContext(sid, sessionHostRef.current);
@@ -2507,7 +2517,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
             clearTimeout(reconnectTimerRef.current);
             reconnectTimerRef.current = setTimeout(() => {
               reconnectTimerRef.current = undefined;
-              if (hookAliveRef.current && sessionIdRef.current === sid) {
+              if (hookAliveRef.current && sessionIdRef.current === sid && !isHidden(sid)) {
                 // An open stream no longer proves a wrapper exists (held messages open it alone): restore on
                 // `connected`, never let cold-read recovery spawn one via registration commands.
                 void connectEvents(sid, "connected");
@@ -2671,12 +2681,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
             sessionId: owner ?? sid, hostId: createdOwnerRef.current?.hostId ?? session?.hostId ?? newSessionHostId ?? "local", cwd: createdOwnerRef.current?.cwd ?? session?.cwd ?? newSessionCwd,
           });
         } : undefined,
-      }, sid, controller.signal);
+      }, sid, controller.signal, session ?? { hostId: newSessionHostId, cwd: newSessionCwd ?? undefined, poolId: newSessionPoolId, projectId: newSessionProjectId });
       if (!controller.signal.aborted) await respondHostTool(sid, id, text, isError);
     } finally {
       pendingHostToolControllersRef.current.delete(id);
     }
-  }, [onOpenFile, onOpenUrl, respondHostTool, session?.hostId, session?.cwd, newSessionHostId, newSessionCwd]);
+  }, [onOpenFile, onOpenUrl, respondHostTool, session, newSessionHostId, newSessionCwd, newSessionPoolId, newSessionProjectId]);
 
   /** Answer a host_uri_request (agent read/write of a registered scheme). */
   const respondHostUri = useCallback(async (sid: string, id: string, frame: { content?: string; contentType?: "text/markdown" | "application/json" | "text/plain"; isError?: boolean; error?: string }) => {

@@ -9,6 +9,8 @@ import {
   SEARCH_MAX_QUERY_LENGTH,
   tryAcquireSearchSlot,
 } from "@/lib/session-message-search";
+import { lockViewFor } from "@/lib/session-lock-view";
+import { requestOwner } from "@/lib/web-auth";
 
 const NO_STORE = { "Cache-Control": "no-store" } as const;
 
@@ -75,16 +77,20 @@ export async function GET(req: Request): Promise<Response> {
   }
 
   try {
+    const view = lockViewFor(requestOwner(req));
     const page = await searchSessionMessages({
       query,
       limit,
       signal: req.signal,
       ...(rawCursor !== null ? { cursor: rawCursor } : {}),
     });
+    const results = view
+      ? page.results.filter((hit) => !view.session(hit.sessionId) && !view.path(undefined, hit.cwd))
+      : page.results;
     return Response.json({
       query,
       scope: "local",
-      results: page.results,
+      results,
       partial: page.partial,
       cursor: page.cursor,
       scannedFiles: page.scannedFiles,

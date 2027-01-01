@@ -39,6 +39,7 @@ import * as hostsIdCluster from "@/app/api/hosts/[id]/cluster/route";
 import * as hostsIdUpdates from "@/app/api/hosts/[id]/updates/route";
 import * as hostsIdMaintenance from "@/app/api/hosts/[id]/maintenance/route";
 import * as loadTimings from "@/app/api/load-timings/route";
+import * as lock from "@/app/api/lock/route";
 import * as manifest from "@/app/api/manifest/route";
 import * as mcp from "@/app/api/mcp/route";
 import * as mediaHash from "@/app/api/media/[hash]/route";
@@ -48,6 +49,7 @@ import * as modelsConfig from "@/app/api/models-config/route";
 import * as modelsConfigTest from "@/app/api/models-config/test/route";
 import * as models from "@/app/api/models/route";
 import * as modelsIntelligenceKey from "@/app/api/models/intelligence-key/route";
+import * as notificationLevels from "@/app/api/notification-levels/route";
 import * as notificationsAnswer from "@/app/api/notifications/answer/route";
 import * as notificationsDevices from "@/app/api/notifications/devices/route";
 import * as notificationsHistory from "@/app/api/notifications/history/route";
@@ -162,6 +164,7 @@ export const ROUTE_MODULES: Record<string, RouteModule> = {
   "hosts/[id]/maintenance": hostsIdMaintenance,
   "hosts/[id]/updates": hostsIdUpdates,
   "load-timings": loadTimings,
+  "lock": lock,
   "manifest": manifest,
   "mcp": mcp,
   "media/[hash]": mediaHash,
@@ -171,6 +174,7 @@ export const ROUTE_MODULES: Record<string, RouteModule> = {
   "models-config/test": modelsConfigTest,
   "models": models,
   "models/intelligence-key": modelsIntelligenceKey,
+  "notification-levels": notificationLevels,
   "notifications/answer": notificationsAnswer,
   "notifications/devices": notificationsDevices,
   "notifications/history": notificationsHistory,

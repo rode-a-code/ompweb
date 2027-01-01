@@ -91,8 +91,40 @@ session you are viewing. Clicking a notification opens its session.
 - Desktop browsers show notifications through the operating system's
   notification center. Push delivery needs the browser process running.
 
+The "…" menu of a session or a workspace sets how much it notifies: **Default**
+(the device's settings), **All**, **Only questions and errors**, or **Off**. The
+session's choice wins over its workspace's, and that one over the device's. It is
+stored on the server and counts for every device; a device with notifications
+switched off stays silent. **Off** stops push, pop-ups and sounds; the entry still
+appears in the notification list without counting as new.
+
 Completion notifications use the `ompweb-omp` channel's `prompt_result` and
 `session_settled` frames.
+
+## Lock
+
+**Protect** in the "…" menu of a session or a workspace hides it while omp-web is
+locked. The padlock at the top of the sidebar asks for a PIN (4 to 12 digits) the
+first time; after that one tap locks and the PIN unlocks. While a browser is
+locked, the server refuses protected sessions to it: they are missing from the
+list, tabs, search, archive, notifications and links, and the browser deletes its
+stored copies. They keep running; the padlock shows how many are working and
+whether one waits for you, without names, and no notification is sent for them.
+
+- Each signed-in browser locks and unlocks for itself, and locks after 30 minutes
+  without use (**Settings → System → Lock**, where the PIN is changed too). A
+  restart of omp-web locks every browser.
+- Without a sign-in password, or behind a proxy that does the sign-in, omp-web
+  cannot tell browsers apart: they all lock and unlock together.
+- Agents in unprotected sessions see protected ones only while some browser is
+  unlocked. Protected sessions always see each other. A fork of a protected
+  session is protected too.
+- After five wrong PINs you have to wait, from 30 seconds up to an hour. Forgotten
+  the PIN? Run `ompweb reset-pin` on the server; what is protected stays protected.
+
+This keeps protected sessions off the screen; it is not encryption. The session
+files on disk, `omp` in a terminal and agents that read files on the server still
+show everything.
 
 ## Wake-ups
 
@@ -164,6 +196,7 @@ Open [http://127.0.0.1:30177](http://127.0.0.1:30177) in your browser.
 ompweb --port 8080                         # Custom port
 ompweb --hostname 0.0.0.0                  # Listen on network
 ompweb hash-password                       # Print the value for OMP_WEB_PASSWORD_HASH
+ompweb reset-pin                           # Set a new PIN for the lock
 ompweb fetch-omp                           # Download the pinned ompweb-omp from its fork release (SHA-256-checked) if it is missing
 ompweb preflight                           # Start the session omp once (as a new session would) and wait for its hello; exit 1 says why it failed
 ompweb --no-open                           # Don't auto-open the browser
@@ -1037,7 +1070,8 @@ Stop it with `Stop-ScheduledTask ompweb-host`, then end the running host with
 - **Windows System Tray & Service**: Background service, tray icon, logon autostart, and Desktop/Start Menu shortcuts (Windows).
 - **macOS launchd Service**: LaunchAgent that starts at login, restarts on crash, and logs under `~/Library/Logs/ompweb`.
 - **Linux systemd Service & Tray**: User service that starts at login and restarts on crash, plus a StatusNotifierItem tray icon with service controls (KDE Plasma and compatible desktops).
-- **Notifications**: Desktop and mobile (PWA) notifications for finished tasks, questions waiting for an answer, failed runs, and automatic model switches, with Web Push when served over HTTPS. See [Notifications](#notifications).
+- **Notifications**: Desktop and mobile (PWA) notifications for finished tasks, questions waiting for an answer, failed runs, and automatic model switches, with Web Push when served over HTTPS, set per device, workspace and session. See [Notifications](#notifications).
+- **Lock**: Hide chosen sessions and workspaces behind a PIN, per browser, with an auto-lock. See [Lock](#lock).
 - **Web-based Settings** (11 tabs): Interface & Behavior, Safety & Approvals, AI Model Defaults, API Keys & Providers, Usage, Agent & Intelligence (advisor, memory, compaction), Agents, Extensions & Tools (MCP, skills, plugins), Hosts, Notifications, System.
 - **Slash Commands & Shortcuts**: Quick prompts (`/plan`, `/review`, `/fix`, `/test`, etc.), `⌘K` / `Ctrl+K` palette, and model/reasoning cycling.
 - **UI Themes & Localization**: Warm paper light/dark themes plus an omp.sh-inspired midnight (`omp`) theme, chat font size & interface scale, with full English, Chinese (简体中文), and Japanese (日本語) translations.

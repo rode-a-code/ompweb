@@ -1,5 +1,7 @@
 import { MAX_SESSION_SEARCH_QUERY_LENGTH } from "@/lib/session-content-search";
 import { searchSessionsAllHosts } from "@/lib/hosts/session-index";
+import { lockViewFor } from "@/lib/session-lock-view";
+import { requestOwner } from "@/lib/web-auth";
 
 // GET /api/sessions/search?q= — NDJSON, one `{ scores }` line per batch of
 // scanned sessions (empty batches too, so the scan keeps reaching the reader).
@@ -9,6 +11,7 @@ export async function GET(req: Request, { disableIdleTimeout }: { disableIdleTim
   if (q.length > MAX_SESSION_SEARCH_QUERY_LENGTH) {
     return Response.json({ error: "Query too long", code: "query_too_long" }, { status: 400 });
   }
+  const view = lockViewFor(requestOwner(req));
   const batches = searchSessionsAllHosts(q);
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
@@ -16,7 +19,12 @@ export async function GET(req: Request, { disableIdleTimeout }: { disableIdleTim
     async pull(controller) {
       const next = await batches.next();
       if (next.done) controller.close();
-      else controller.enqueue(encoder.encode(`${JSON.stringify({ scores: next.value })}\n`));
+      else {
+        const scores = view
+          ? Object.fromEntries(Object.entries(next.value).filter(([id]) => !view.session(id)))
+          : next.value;
+        controller.enqueue(encoder.encode(`${JSON.stringify({ scores })}\n`));
+      }
     },
     async cancel() {
       await batches.return(undefined);

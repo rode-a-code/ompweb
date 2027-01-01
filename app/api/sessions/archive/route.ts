@@ -10,6 +10,8 @@ import { invalidateSessionListCache } from "@/lib/session-reader";
 import type { ArchivedSessionInfo } from "@/lib/types";
 import { isValidSessionId } from "@/lib/session-file-references-core";
 import { withArchiveRestoreLock, type HeldRestore } from "@/lib/archive-restore-lock";
+import { lockViewFor } from "@/lib/session-lock-view";
+import { requestOwner } from "@/lib/web-auth";
 
 /** A registered host is offline, so restore cannot prove the session is not active there. */
 class RestoreHostOfflineError extends HostOpError {
@@ -85,7 +87,7 @@ async function linkedHostArchives(): Promise<{ archives: ArchivedSessionInfo[]; 
   };
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     const [local, linked] = await Promise.allSettled([
       listArchivedSessionInfos(),
@@ -94,10 +96,14 @@ export async function GET() {
     if (linked.status === "rejected") throw linked.reason;
     // Local corruption/unreadability is one host's failure, just like a linked daemon that cannot list its archive. Keep the
     // healthy hosts visible; direct archive discovery still throws, so outbox callers cannot mistake this for proven absence.
-    const archives = [
+    const all = [
       ...(local.status === "fulfilled" ? local.value.map((archive) => ({ ...archive, hostId: LOCAL_HOST_ID })) : []),
       ...linked.value.archives,
     ].sort((a, b) => b.archivedAt.localeCompare(a.archivedAt));
+    const view = lockViewFor(requestOwner(request));
+    const archives = view
+      ? all.filter((archive) => !view.session(archive.id) && !view.path(archive.hostId, archive.cwd))
+      : all;
     const unavailableHosts = [
       ...(local.status === "rejected" ? [{ id: LOCAL_HOST_ID, label: getHost(LOCAL_HOST_ID).label }] : []),
       ...linked.value.unavailableHosts,

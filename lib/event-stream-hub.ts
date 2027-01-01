@@ -6,6 +6,9 @@ import { isLinkUp } from "./hosts/host";
 import { HostOpError } from "./hosts/link-protocol";
 import type { WorkspaceFileEvent } from "./workspace-types";
 import { attachNotificationClient } from "./notification-hub";
+import { onLockChange } from "./session-lock";
+import { lockStatusFor, lockViewFor, SESSION_LOCKED_MESSAGE, withoutHiddenProjects, type LockView } from "./session-lock-view";
+import { SESSION_LOCKED_CODE, type LockFrame } from "./session-lock-types";
 import { getExitedRpcSessions, getRpcSession, getRunningRpcSessions, subscribeHostToolCalls, subscribeRunningSessions, type AgentSessionWrapper } from "./rpc-manager";
 import { onOutboxChange, outboxEntries, outboxSnapshot } from "./message-outbox";
 import { subscribeSessionFileChanges } from "./session-watcher";
@@ -86,6 +89,10 @@ class Subscription {
   drainTimer: NodeJS.Timeout | undefined = undefined;
   /** Deadline of `drainTimer`; a newer frame may pull it forward. */
   drainAt = 0;
+  /** A lock change can hide this subscription's session or file: true ends it. */
+  hiddenCheck: ((view: LockView) => boolean) | undefined = undefined;
+  /** Lock-filtered channels refresh their frames on a lock change (running, hosts). */
+  lockListener: (() => void) | undefined = undefined;
 
   constructor(readonly id: string, readonly throttlesAgentUpdates: boolean) {}
 
@@ -110,6 +117,10 @@ interface SubscriptionHandle {
   end(): void;
   /** Register teardown. Runs immediately if the subscription already ended. */
   setDetach(detach: () => void): void;
+  /** Whether a lock view hides this session/file (session and file channels only). */
+  setHiddenCheck(check: (view: LockView) => boolean): void;
+  /** Called on every lock change (running and hosts channels). */
+  setLockListener(listener: () => void): void;
 }
 
 declare global {
@@ -195,27 +206,39 @@ function runDetach(detach: (() => void) | null): void {
   try { detach(); } catch { /* a failing unsubscribe must not block teardown */ }
 }
 
+export interface EventStreamConnectionOptions {
+  /** Overrides the keep-alive for this connection's SSE sink. */
+  heartbeatMs?: number;
+  /** The browser that owns this connection (lib/web-auth.ts `requestOwner`); undefined is locked whenever a PIN is set. */
+  owner?: string;
+}
+
 export class EventStreamConnection {
   readonly id = randomUUID();
   /** The SSE response body; null when the caller supplied its own sink. */
   readonly stream: ReadableStream<Uint8Array> | null;
+  /** The browser that owns this connection; undefined counts as locked whenever a PIN is set. */
+  readonly owner: string | undefined;
   private heartbeat: NodeJS.Timeout | undefined;
   private readonly sink: FrameSink;
   private closed = false;
   private readonly subscriptions = new Map<string, Subscription>();
   private readonly signal: AbortSignal | undefined;
+  private readonly detachLock: () => void;
 
-  /** `options.heartbeatMs` overrides the keep-alive for this connection's SSE sink. */
-  constructor(signal?: AbortSignal, sink?: FrameSink | { heartbeatMs?: number }) {
+  constructor(signal?: AbortSignal, sink?: FrameSink | EventStreamConnectionOptions, owner?: string) {
     this.signal = signal;
+    const options = sink && !("write" in sink) ? sink : undefined;
+    this.owner = owner ?? options?.owner;
     if (sink && "write" in sink) {
       this.sink = sink;
       this.stream = null;
     } else {
-      const sse = new SseSink(() => this.resume(), () => this.close(), sink?.heartbeatMs ?? HEARTBEAT_MS);
+      const sse = new SseSink(() => this.resume(), () => this.close(), options?.heartbeatMs ?? HEARTBEAT_MS);
       this.sink = sse;
       this.stream = sse.stream;
     }
+    this.detachLock = onLockChange(() => this.handleLockChange());
     connections().set(this.id, this);
     this.control({ type: "hello", connectionId: this.id, serverId: serverId(), ...browserTransportState() });
     if (!this.closed) {
@@ -230,6 +253,7 @@ export class EventStreamConnection {
   readonly close = (): void => {
     if (this.closed) return;
     this.closed = true;
+    this.detachLock();
     clearInterval(this.heartbeat);
     this.heartbeat = undefined;
     for (const subscription of this.subscriptions.values()) this.release(subscription);
@@ -261,10 +285,12 @@ export class EventStreamConnection {
         if (subscription.active) subscription.detach = detach;
         else runDetach(detach);
       },
+      setHiddenCheck: (check) => { subscription.hiddenCheck = check; },
+      setLockListener: (listener) => { subscription.lockListener = listener; },
     };
     let result: SubscribeResult;
     try {
-      result = await openChannel(channel, handle);
+      result = await openChannel(channel, handle, this.owner);
     } catch (error) {
       result = { ok: false, status: 500, error: String(error), code: "subscribe_failed" };
     }
@@ -285,9 +311,24 @@ export class EventStreamConnection {
   private release(subscription: Subscription): void {
     subscription.active = false;
     subscription.clearUpdates();
+    subscription.hiddenCheck = undefined;
+    subscription.lockListener = undefined;
     const detach = subscription.detach;
     subscription.detach = null;
     runDetach(detach);
+  }
+
+  /** A lock change can hide or reveal sessions: lock-filtered channels refresh, then hidden session/file subscriptions end. */
+  private handleLockChange(): void {
+    if (this.closed) return;
+    const view = lockViewFor(this.owner);
+    for (const subscription of [...this.subscriptions.values()]) {
+      if (subscription.active) subscription.lockListener?.();
+    }
+    if (!view) return;
+    for (const subscription of [...this.subscriptions.values()]) {
+      if (subscription.active && subscription.hiddenCheck?.(view)) this.end(subscription);
+    }
   }
 
   private end(subscription: Subscription): void {
@@ -547,51 +588,88 @@ function queueUpdate(queue: QueuedFrame[], data: Record<string, unknown>, at: nu
   }
 }
 
-async function openChannel(channel: EventStreamChannel, handle: SubscriptionHandle): Promise<SubscribeResult> {
+/** A session/file subscription refused because the owner's lock hides it: 423, like the HTTP gate. */
+const LOCKED: SubscribeResult = { ok: false, status: 423, error: SESSION_LOCKED_MESSAGE, code: SESSION_LOCKED_CODE };
+
+async function openChannel(channel: EventStreamChannel, handle: SubscriptionHandle, owner: string | undefined): Promise<SubscribeResult> {
   switch (channel.kind) {
     case "running":
-      return openRunningChannel(handle);
+      return openRunningChannel(handle, owner);
     case "notifications":
       return openNotificationsChannel(channel.clientId, handle);
     case "session":
-      return openSessionChannel(channel.sessionId, handle);
+      return openSessionChannel(channel.sessionId, handle, owner);
     case "file":
-      return openFileChannel(channel.path, channel.sessionId, channel.hostId, handle);
+      return openFileChannel(channel.path, channel.sessionId, channel.hostId, handle, owner);
     case "host-tools":
-      return openHostToolsChannel(handle);
+      return openHostToolsChannel(handle, owner);
     case "hosts":
-      return openHostsChannel(handle);
+      return openHostsChannel(handle, owner);
   }
 }
 
 // Running-session ids plus session-list refresh hints for the sidebar.
-function openRunningChannel(handle: SubscriptionHandle): SubscribeResult {
+function openRunningChannel(handle: SubscriptionHandle, owner: string | undefined): SubscribeResult {
   handle.open();
+  let lastLock: string | undefined;
+  // A lock frame equal to the last one apart from remainingMs is not sent.
+  const sendLock = () => {
+    const status = lockStatusFor(owner);
+    const key = JSON.stringify({ ...status, remainingMs: null });
+    if (key === lastLock) return;
+    lastLock = key;
+    const frame: LockFrame = { type: "lock", ...status };
+    handle.send(frame);
+  };
+  const sendRunning = () => {
+    const lockView = lockViewFor(owner);
+    const visible = (sessionId: string) => !lockView?.session(sessionId);
+    const runningSessions = getRunningRpcSessions().filter((session) => visible(session.id));
+    handle.send({
+      type: "running",
+      runningSessionIds: runningSessions.map((session) => session.id),
+      runningSessions,
+      exitedSessions: getExitedRpcSessions().filter((session) => visible(session.id)),
+    });
+  };
   // Subscribe BEFORE taking the initial snapshot so no state change can slip
   // through the gap between snapshot and subscription.
   const unsubscribeRunning = subscribeRunningSessions(({ ids, runningSessions, exitedSessions, refreshSessionList }) => {
+    // A count that changed sends a lock frame too.
+    sendLock();
+    const lockView = lockViewFor(owner);
+    const visible = (sessionId: string) => !lockView?.session(sessionId);
     handle.send({
       type: "running",
-      runningSessionIds: ids,
-      runningSessions,
-      exitedSessions,
+      runningSessionIds: ids.filter(visible),
+      runningSessions: runningSessions.filter((session) => visible(session.id)),
+      exitedSessions: exitedSessions.filter((session) => visible(session.id)),
       ...(refreshSessionList ? { refreshSessionList: true } : {}),
     });
   });
   const unsubscribeFiles = subscribeSessionFileChanges((sessionIds) => {
-    handle.send({ type: "sessions-changed", sessionIds, refreshSessionList: true });
+    // The list changed, so which protected ids exist may have changed.
+    sendLock();
+    const lockView = lockViewFor(owner);
+    handle.send({
+      type: "sessions-changed",
+      sessionIds: lockView ? sessionIds.filter((sessionId) => !lockView.session(sessionId)) : sessionIds,
+      refreshSessionList: true,
+    });
+  });
+  handle.setLockListener(() => {
+    sendLock();
+    sendRunning();
+    // Workspaces too: a browser that stays locked gets no new lock state when one is protected elsewhere.
+    handle.send({ type: "sessions-changed", sessionIds: [], refreshSessionList: true, refreshProjects: true });
   });
   handle.setDetach(() => {
     unsubscribeRunning();
     unsubscribeFiles();
   });
-  const initialRunning = getRunningRpcSessions();
-  handle.send({
-    type: "running",
-    runningSessionIds: initialRunning.map((session) => session.id),
-    runningSessions: initialRunning,
-    exitedSessions: getExitedRpcSessions(),
-  });
+  // The first frame is the lock frame, then the running snapshot.
+  sendLock();
+  sendRunning();
   return SUBSCRIBED;
 }
 
@@ -613,32 +691,46 @@ function openNotificationsChannel(clientId: string, handle: SubscriptionHandle):
 
 // Host tool calls from sessions no tab is watching: every tab holds one, so a
 // session keeps its host tools while the user views another.
-function openHostToolsChannel(handle: SubscriptionHandle): SubscribeResult {
+function openHostToolsChannel(handle: SubscriptionHandle, owner: string | undefined): SubscribeResult {
   handle.open();
-  handle.setDetach(subscribeHostToolCalls((call) => handle.send({ type: "host_tool_call", ...call })));
+  handle.setDetach(subscribeHostToolCalls(
+    (call) => handle.send({ type: "host_tool_call", ...call }),
+    // A locked owner does not receive calls from protected sessions.
+    (sessionId) => !lockViewFor(owner)?.session(sessionId),
+  ));
   return SUBSCRIBED;
 }
 
+// Pool projects the owner's lock hides are left out of the live snapshot (as GET /api/hosts filters them).
+function hostsSnapshotFor(owner: string | undefined) {
+  const snapshot = hostsSnapshot();
+  const view = lockViewFor(owner);
+  return view && snapshot.pools ? { ...snapshot, pools: withoutHiddenProjects(snapshot.pools, view) } : snapshot;
+}
+
 // Settings → Hosts: the linked-hosts list on subscribe and after every change.
-function openHostsChannel(handle: SubscriptionHandle): SubscribeResult {
+function openHostsChannel(handle: SubscriptionHandle, owner: string | undefined): SubscribeResult {
   handle.open();
   // Snapshots are built one at a time so frames never arrive out of order.
   let chain: Promise<void> = Promise.resolve();
   const push = () => {
     chain = chain
       .then(() => {
-        const snapshot = hostsSnapshot();
-        if (handle.active) handle.send(snapshot);
+        if (!handle.active) return;
+        handle.send(hostsSnapshotFor(owner));
       })
       .catch(() => {});
   };
   handle.setDetach(onHostsChange(push));
+  // A lock hides or reveals pool projects: push a freshly filtered snapshot.
+  handle.setLockListener(push);
   push();
   return SUBSCRIBED;
 }
 
 // Agent events of one live omp wrapper, and the session's held messages (`outbox_update`, lib/message-outbox.ts).
-function openSessionChannel(sessionId: string, handle: SubscriptionHandle): SubscribeResult {
+function openSessionChannel(sessionId: string, handle: SubscriptionHandle, owner: string | undefined): SubscribeResult {
+  if (lockViewFor(owner)?.session(sessionId)) return LOCKED;
   // Observer-only: opening a saved session must not create another omp
   // process for a terminal-owned session. Explicit commands use
   // POST /api/agent/[id], which starts the wrapper before this attaches.
@@ -650,6 +742,7 @@ function openSessionChannel(sessionId: string, handle: SubscriptionHandle): Subs
   }
 
   handle.open();
+  handle.setHiddenCheck((view) => view.session(sessionId));
   let detachSession = () => {};
   const attach = (live: AgentSessionWrapper) => {
     // onEvent can synchronously replay pending UI requests. Subscribe before
@@ -684,13 +777,23 @@ function openSessionChannel(sessionId: string, handle: SubscriptionHandle): Subs
 }
 
 // Change notifications for one file open in the viewer.
-async function openFileChannel(rawPath: string, sessionId: string | null, hostId: string | undefined, handle: SubscriptionHandle): Promise<SubscribeResult> {
+async function openFileChannel(rawPath: string, sessionId: string | null, hostId: string | undefined, handle: SubscriptionHandle, owner: string | undefined): Promise<SubscribeResult> {
+  const earlyView = lockViewFor(owner);
+  if (earlyView) {
+    if (sessionId !== null && earlyView.session(sessionId)) return LOCKED;
+    // A named host (or a sessionless local file) can be refused before asking the host, even when it is offline.
+    if ((hostId !== undefined || sessionId === null) && earlyView.path(hostId, rawPath)) return LOCKED;
+  }
   const resolved = await resolveWorkspaceHost(hostId, sessionId);
   if ("response" in resolved) {
     const body = await resolved.response.json();
     return { ok: false, status: resolved.response.status, error: body.error, code: body.code };
   }
   const { host } = resolved;
+  const hiddenBy = (view: LockView) => (resolved.sessionId !== null && view.session(resolved.sessionId)) || view.path(host.id, rawPath);
+  const view = lockViewFor(owner);
+  if (view && hiddenBy(view)) return LOCKED;
+  handle.setHiddenCheck(hiddenBy);
   const id = randomUUID(), epoch = randomUUID();
   let opened = false;
   const pending: WorkspaceFileEvent[] = [];

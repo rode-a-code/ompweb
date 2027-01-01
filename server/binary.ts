@@ -8,6 +8,7 @@ import packageJson from "../package.json";
 import { releaseRepo } from "../lib/release-repo";
 import { formatAddressBanner, getAccessibleAddresses, getBrowserUrl, openInBrowser } from "../bin/network-addresses";
 import { runHashPasswordCommand } from "../bin/omp-web-hash-password";
+import { runResetPinCommand } from "../bin/omp-web-reset-pin";
 import { checkLaunchSecurity, parseLaunchOptions } from "../bin/omp-web-options";
 import { runHostCli } from "@/lib/hosts/host-cli";
 import { runHostUpdateWorker } from "../lib/hosts/update-worker";
@@ -34,6 +35,12 @@ if (command === "fetch-omp") process.exit(await (await import("../lib/omp/runner
 if (command === "hash-password" || command === "hash_password") {
   process.exit(await runHashPasswordCommand().catch((error: unknown) => {
     console.error(`Could not hash the password: ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  }));
+}
+if (command === "reset-pin" || command === "reset_pin") {
+  process.exit(await runResetPinCommand().catch((error: unknown) => {
+    console.error(`Could not reset the PIN: ${error instanceof Error ? error.message : String(error)}`);
     return 1;
   }));
 }

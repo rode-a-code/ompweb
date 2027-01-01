@@ -11,6 +11,9 @@ import { HostOpError } from "./link-protocol";
 import { getHost, listHosts, onHostHello } from "./hub";
 import { LOCAL_HOST_ID } from "./registry";
 import { loadPools, poolManagedProject, poolProjectBindings, poolProjectKey } from "./pools";
+import { bumpSessionIndexGeneration, sessionIndexGeneration } from "./session-index-generation";
+
+export { sessionIndexGeneration };
 
 /** Same TTL as the daemon's own session-list cache. */
 const LIST_TTL_MS = 30_000;
@@ -69,6 +72,7 @@ export async function hostSessions(hostId: string, refresh = false): Promise<Ses
         lists.loaded = true;
         lists.sessions = tagged;
         lists.fetchedAt = Date.now();
+        bumpSessionIndexGeneration();
       }
       return tagged;
     }, () => {
@@ -109,6 +113,87 @@ export async function listSessionsAllHosts(): Promise<SessionInfo[]> {
     }
   }
   return merged;
+}
+
+/**
+ * One session's cached `SessionInfo`, with its pool binding applied as in `listSessionsAllHosts`, or null when no
+ * host's cached list holds it. Synchronous: callers on hot paths (notifications, lock) never await a list.
+ */
+export function cachedSessionInfo(id: string): SessionInfo | null {
+  if (!id) return null;
+  for (const hostId of hostIds()) {
+    const session = hostLists(hostId).sessions.find((entry) => entry.id === id);
+    if (!session) continue;
+    const binding = poolProjectBindings(loadPools()).get(hostId)?.get(comparableProjectPath(session.projectRoot ?? session.cwd));
+    return binding ? {
+      ...session, poolId: binding.pool.id, projectId: binding.project.id,
+      projectKey: poolProjectKey(binding.pool.id, binding.project.id),
+    } : session;
+  }
+  return null;
+}
+
+interface PoolBinding {
+  poolId: string;
+  projectId: string;
+  projectKey: string;
+}
+
+function poolBindings(): Map<string, Map<string, PoolBinding>> | undefined {
+  try {
+    const bindings = poolProjectBindings(loadPools());
+    const mapped = new Map<string, Map<string, PoolBinding>>();
+    for (const [hostId, roots] of bindings) {
+      const hostMap = new Map<string, PoolBinding>();
+      for (const [root, binding] of roots) {
+        hostMap.set(root, { poolId: binding.pool.id, projectId: binding.project.id, projectKey: poolProjectKey(binding.pool.id, binding.project.id) });
+      }
+      mapped.set(hostId, hostMap);
+    }
+    return mapped;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Every host's cached session list in sidebar order, deduplicated by id and with pool bindings applied
+ * (the rows `listSessionsAllHosts` serves), without waiting for a list. Synchronous. */
+export function cachedSessionsAllHosts(): SessionInfo[] {
+  const bindings = poolBindings();
+  const merged: SessionInfo[] = [];
+  const seen = new Set<string>();
+  for (const hostId of hostIds()) {
+    const sessions = globalThis.__ompHostLists?.get(hostId)?.sessions ?? [];
+    for (const session of sessions) {
+      if (seen.has(session.id)) continue;
+      seen.add(session.id);
+      const binding = bindings?.get(session.hostId ?? hostId)?.get(comparableProjectPath(session.projectRoot ?? session.cwd));
+      merged.push(binding ? { ...session, ...binding } : session);
+    }
+  }
+  return merged;
+}
+
+export interface CachedProjectPath {
+  hostId: string;
+  path: string;
+  poolId?: string;
+  projectId?: string;
+  projectKey?: string;
+}
+
+/** Every host's cached project registry paths (hidden entries included), with pool bindings applied. Synchronous. */
+export function cachedProjectPaths(): CachedProjectPath[] {
+  const bindings = poolBindings();
+  const out: CachedProjectPath[] = [];
+  for (const hostId of hostIds()) {
+    const projects = globalThis.__ompHostLists?.get(hostId)?.projects ?? [];
+    for (const project of projects) {
+      const binding = bindings?.get(hostId)?.get(comparableProjectPath(project.path));
+      out.push(binding ? { hostId, path: project.path, ...binding } : { hostId, path: project.path });
+    }
+  }
+  return out;
 }
 
 /** Search each host in sidebar order. One host settles before the next starts,
@@ -228,6 +313,7 @@ export function invalidateHostSessionList(hostId: string): void {
   lists.fetchedAt = 0;
   lists.generation += 1;
   lists.loaded = false;
+  bumpSessionIndexGeneration();
 }
 
 /** This machine's session files changed outside any host op (a terminal omp, an import, an archive restore): its daemon and main drop their lists. */
@@ -241,6 +327,7 @@ async function refreshProjectRegistry(id: string, lists: HostLists): Promise<voi
   if (!host || !isLinkUp(host.status())) return;
   try {
     lists.projects = await host.sessionOps.listProjects();
+    bumpSessionIndexGeneration();
   } catch {
     // Keep the last registry.
   }

@@ -1,6 +1,8 @@
 import { apiErrorResponse } from "@/lib/api-utils";
 import { getUsageReport } from "@/lib/usage-report";
+import { lockViewFor } from "@/lib/session-lock-view";
 import type { UsageGranularity, UsageTimeRange } from "@/lib/usage-types";
+import { requestOwner } from "@/lib/web-auth";
 
 export async function GET(req: Request) {
   try {
@@ -35,6 +37,14 @@ export async function GET(req: Request) {
       forceRefresh,
     });
 
+    // Rows of protected workspaces are left out while locked; totals stay whole.
+    const view = lockViewFor(requestOwner(req));
+    if (view) {
+      return Response.json({
+        ...report,
+        projectBreakdown: report.projectBreakdown.filter((row) => !view.path(row.hostId, row.project)),
+      });
+    }
     return Response.json(report);
   } catch (error) {
     return apiErrorResponse(error);

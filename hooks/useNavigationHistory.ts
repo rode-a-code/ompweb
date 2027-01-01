@@ -5,12 +5,14 @@ import {
   canGoNavigationBack,
   canGoNavigationForward,
   createNavigationHistory,
+  navigationStepIndex,
   peekNavigationEntry,
   pushNavigationEntry,
   removeNavigationEntryAt,
   stepNavigationHistory,
   type NavigationEntry,
   type NavigationHistory,
+  type SkipNavigationEntry,
 } from "@/lib/navigation-history";
 
 export interface NavigationHistoryController {
@@ -46,7 +48,7 @@ export interface NavigationHistoryController {
  *                 session by id, commit + select it, and dropPeeked when the
  *                 id no longer resolves so navigation skips dead entries.
  */
-export function useNavigationHistory(): NavigationHistoryController {
+export function useNavigationHistory(skip?: SkipNavigationEntry): NavigationHistoryController {
   const [history, setHistory] = useState<NavigationHistory>(createNavigationHistory);
 
   // Synced in an effect (render-phase ref writes violate compiler rules) so
@@ -60,24 +62,24 @@ export function useNavigationHistory(): NavigationHistoryController {
     setHistory((prev) => pushNavigationEntry(prev, entry));
   }, []);
 
-  const peekBack = useCallback(() => peekNavigationEntry(historyRef.current, -1), []);
-  const peekForward = useCallback(() => peekNavigationEntry(historyRef.current, 1), []);
+  const peekBack = useCallback(() => peekNavigationEntry(historyRef.current, -1, skip), [skip]);
+  const peekForward = useCallback(() => peekNavigationEntry(historyRef.current, 1, skip), [skip]);
   const commitBack = useCallback(() => {
-    setHistory((prev) => stepNavigationHistory(prev, -1));
-  }, []);
+    setHistory((prev) => stepNavigationHistory(prev, -1, skip));
+  }, [skip]);
   const commitForward = useCallback(() => {
-    setHistory((prev) => stepNavigationHistory(prev, 1));
-  }, []);
+    setHistory((prev) => stepNavigationHistory(prev, 1, skip));
+  }, [skip]);
   const dropPeekedBack = useCallback(() => {
-    setHistory((prev) => removeNavigationEntryAt(prev, prev.index - 1));
-  }, []);
+    setHistory((prev) => removeNavigationEntryAt(prev, navigationStepIndex(prev, -1, skip)));
+  }, [skip]);
   const dropPeekedForward = useCallback(() => {
-    setHistory((prev) => removeNavigationEntryAt(prev, prev.index + 1));
-  }, []);
+    setHistory((prev) => removeNavigationEntryAt(prev, navigationStepIndex(prev, 1, skip)));
+  }, [skip]);
 
   return useMemo(() => ({
-    canBack: canGoNavigationBack(history),
-    canForward: canGoNavigationForward(history),
+    canBack: canGoNavigationBack(history, skip),
+    canForward: canGoNavigationForward(history, skip),
     record,
     peekBack,
     peekForward,
@@ -85,5 +87,5 @@ export function useNavigationHistory(): NavigationHistoryController {
     commitForward,
     dropPeekedBack,
     dropPeekedForward,
-  }), [history, record, peekBack, peekForward, commitBack, commitForward, dropPeekedBack, dropPeekedForward]);
+  }), [history, skip, record, peekBack, peekForward, commitBack, commitForward, dropPeekedBack, dropPeekedForward]);
 }

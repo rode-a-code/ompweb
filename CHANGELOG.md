@@ -4,6 +4,16 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ---
 
+## [v0.9.0-rode.31] - 2027-01-01
+
+### Added
+- **Hide sessions and workspaces behind a PIN.** Choose "Protect" in the "…" menu of a session or a workspace; the padlock at the top of the sidebar sets the PIN the first time. After that one tap locks, and the padlock with the PIN opens it again. While it is locked, protected sessions are gone from the list, tabs, search, archive, notifications and links, and this browser's saved copies of them are deleted. They keep working in the background: the padlock shows how many are working and whether one needs you, without names.
+  - Every browser locks for itself, after 30 minutes without use, or the time you choose in Settings → System → "Lock". The PIN is changed there too. After five wrong PINs you have to wait, longer each time.
+  - While no browser is unlocked, other sessions' agents don't see protected sessions either. Protected sessions always see each other.
+  - Forgotten PIN: run `ompweb reset-pin` on the server.
+  - It hides things in ompweb only. The session files on the server's disk and `omp` in a terminal still show everything.
+- **Notifications per session and per workspace.** Their "…" menu has a "Notifications" part: Default, All, Only questions and errors, Off. The session's choice wins over its workspace's, and that one over the device's settings. "Off" means no push, no pop-up and no sound; the entry still stands in the notification list, without counting as new. A session or workspace set to Off shows a small crossed-out bell.
+
 ## [v0.9.0-rode.30] - 2027-01-01
 
 ### Fixed

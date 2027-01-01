@@ -3,7 +3,9 @@ import { closeHostLink, hostsSnapshot, listHosts, notifyHostsChange } from "@/li
 import { loadPools, savePools, type HostPool } from "@/lib/hosts/pools";
 import { createHost, HostRegistryUnreadableError, readHosts, revokeHost, UnknownHostError, updateHost, type HostRecord } from "@/lib/hosts/registry";
 import { abortBrokerRequests } from "@/lib/omp/auth-broker";
+import { lockViewFor, withoutHiddenProjects, type LockView } from "@/lib/session-lock-view";
 import { isRecord } from "@/lib/type-guards";
+import { requestOwner } from "@/lib/web-auth";
 
 const MAX_LABEL_LENGTH = 100;
 const noStore = { "cache-control": "no-store" };
@@ -63,14 +65,15 @@ function requestOrigin(req: Request): string {
   }
 }
 
-export function GET() {
+export function GET(req: Request) {
   let pools: HostPool[];
   try {
     pools = loadPools();
   } catch {
     return poolStorageFailure();
   }
-  return Response.json({ ...hostsSnapshot(), pools }, { headers: noStore });
+  const view = lockViewFor(requestOwner(req));
+  return Response.json({ ...hostsSnapshot(), pools: withoutHiddenProjects(pools, view) }, { headers: noStore });
 }
 
 export async function PUT(req: Request) {
@@ -103,7 +106,12 @@ export async function PUT(req: Request) {
   } catch {
     return poolStorageFailure();
   }
-  const after = body.pools as HostPool[];
+  const view = lockViewFor(requestOwner(req));
+  // A locked browser sends back the pools as it saw them: the projects hidden from it stay.
+  const after = (body.pools as HostPool[]).map((pool) => {
+    const hidden = view ? before.find((entry) => entry.id === pool.id)?.projects.filter((project) => view.place({ poolId: pool.id, projectId: project.id })) : undefined;
+    return hidden?.length ? { ...pool, projects: [...pool.projects, ...hidden] } : pool;
+  });
   try {
     savePools(after);
   } catch (error) {
@@ -116,7 +124,7 @@ export async function PUT(req: Request) {
   for (const host of hosts) {
     if (sharesCredentials(host, before) && !sharesCredentials(host, after)) abortBrokerRequests(host.id);
   }
-  return Response.json({ pools: after }, { headers: noStore });
+  return Response.json({ pools: withoutHiddenProjects(after, view) }, { headers: noStore });
 }
 
 export async function POST(req: Request) {
@@ -141,7 +149,7 @@ export async function POST(req: Request) {
 
 export async function PATCH(req: Request) {
   const body = await readBody(req);
-  if (body && body.poolId !== undefined) return renamePool(body);
+  if (body && body.poolId !== undefined) return renamePool(body, lockViewFor(requestOwner(req)));
   if (!body || typeof body.id !== "string" || !body.id) return fail("id is required", 400);
   const isLocal = body.id === "local";
   if (isLocal && body.allowAgentStart !== undefined) return fail("This machine's agent-start setting cannot be changed", 400);
@@ -164,7 +172,7 @@ export async function PATCH(req: Request) {
 }
 
 /** `{ poolId, label }`: renames one pool (the cluster) without replacing the registry the way PUT does. */
-function renamePool(body: Record<string, unknown>) {
+function renamePool(body: Record<string, unknown>, view: LockView | null) {
   if (!hasOnlyKeys(body, ["poolId", "label"]) || typeof body.poolId !== "string") return fail("poolId and label are required", 400);
   const label = parseLabel(body.label);
   if (!label) return fail(`label must be a non-empty string of at most ${MAX_LABEL_LENGTH} characters`, 400);
@@ -183,7 +191,7 @@ function renamePool(body: Record<string, unknown>) {
     return poolStorageFailure();
   }
   notifyHostsChange();
-  return Response.json({ pools }, { headers: noStore });
+  return Response.json({ pools: withoutHiddenProjects(pools, view) }, { headers: noStore });
 }
 
 export async function DELETE(req: Request) {

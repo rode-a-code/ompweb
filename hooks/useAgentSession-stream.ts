@@ -23,6 +23,8 @@ import { isLocalUri } from "@/lib/local-uri";
 import { unsavedMessages, type PromptArrival } from "@/lib/chat-run";
 import type { SessionStreamCursor } from "@/lib/session-sync";
 import type { ChatDraft } from "@/lib/draft-store";
+import { notificationLevelForSession } from "@/lib/notification-level-store";
+import type { MarkedPlace } from "@/lib/workspace-mark";
 
 export interface SessionData {
   sessionId: string;
@@ -376,7 +378,8 @@ async function resolveLocalFile(sessionId: string | undefined, uri: string, sign
  * toolResult text. Shared by the session's own stream and by tabs answering
  * calls for a session they are not viewing. `sessionId` is the session the
  * call came from, which owns a `local://` file; required (undefined only when
- * there is none), so a caller that forgets it fails the typecheck.
+ * there is none), so a caller that forgets it fails the typecheck. `place` is
+ * the session's workspace when no session list entry names it (a new chat).
  */
 export async function runHostTool(
   toolName: string,
@@ -384,6 +387,7 @@ export async function runHostTool(
   handlers: HostToolHandlers,
   sessionId: string | undefined,
   signal?: AbortSignal,
+  place?: MarkedPlace,
 ): Promise<{ text: string; isError: boolean }> {
   const str = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
   const canceled = { text: "Host tool request canceled", isError: true };
@@ -395,6 +399,8 @@ export async function runHostTool(
       return { text: handlers.openUrl(raw), isError: false };
     }
     case "notify": {
+      const level = sessionId ? notificationLevelForSession(sessionId, place) : null;
+      if (level === "attention" || level === "off") return { text: "Notifications are turned off for this session", isError: false };
       const title = str(args.title) ?? "OMP";
       const message = str(args.message) ?? "";
       if (typeof Notification !== "undefined") {

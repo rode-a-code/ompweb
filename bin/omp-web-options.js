@@ -45,11 +45,18 @@ Options:
 Commands:
   hash-password            Read a password from stdin and print the value for
                            OMP_WEB_PASSWORD_HASH
+  reset-pin                Read a new session-lock PIN from stdin and replace
+                           the stored PIN hash (marks stay; every browser is
+                           locked)
 
 Password:
   ompweb hash-password                       # prompts, input hidden
   echo "a-long-random-password" | ompweb hash-password
   OMP_WEB_PASSWORD_HASH='scrypt$15$8$1$...' ompweb
+
+Session lock:
+  ompweb reset-pin                           # prompts for a new PIN, twice
+  echo "123456" | ompweb reset-pin
 
   ompweb never passes a plaintext password on: --password is rejected, and an
   OMP_WEB_PASSWORD is hashed at startup with a warning that prints its hash

@@ -12,7 +12,9 @@ import { hostSessions } from "@/lib/hosts/session-index";
 import { abortBrokerRequests } from "@/lib/omp/auth-broker";
 import { mergeProjects } from "@/lib/project-registry";
 import { isApiRequestOriginAllowed, shouldCheckApiRequestOrigin } from "@/lib/request-security";
+import { lockViewFor, withoutHiddenProjects } from "@/lib/session-lock-view";
 import { isRecord } from "@/lib/type-guards";
+import { requestOwner } from "@/lib/web-auth";
 import type { GitOrigin } from "@/lib/workspace-types";
 
 type Context = { params: Promise<{ id: string }> };
@@ -143,7 +145,7 @@ export async function PUT(request: Request, { params }: Context) {
     notifyHostsChange();
     // The joined host only: this machine is the master. A failure shows in the state the host reports; the join stands.
     if (version !== null) await clusterConfigOp(host.id, { action: "apply", version }).catch(() => undefined);
-    return Response.json({ pools }, { headers: noStore });
+    return Response.json({ pools: withoutHiddenProjects(pools, lockViewFor(requestOwner(request))) }, { headers: noStore });
   } catch (error) {
     return errorResponse(error);
   }
@@ -174,7 +176,7 @@ export async function DELETE(request: Request, { params }: Context) {
     } catch (error) {
       restoreError = error instanceof Error ? error.message : String(error);
     }
-    return Response.json({ pools, ...(restoreError === undefined ? {} : { restoreError }) }, { headers: noStore });
+    return Response.json({ pools: withoutHiddenProjects(pools, lockViewFor(requestOwner(request))), ...(restoreError === undefined ? {} : { restoreError }) }, { headers: noStore });
   } catch (error) {
     return errorResponse(error);
   }

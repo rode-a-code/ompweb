@@ -4,7 +4,7 @@ import { createContext, memo, use, useCallback, useId, useMemo, useRef, useState
 import type { AgentMessage, ExitedRpcSession, ManagedProject, ProjectLaunchConfig, SessionInfo } from "@/lib/types";
 import type { SubagentInfo } from "@/lib/subagent-types";
 import { formatExitedSessionNotice, useI18n } from "@/lib/i18n";
-import { Bot, ChevronDown, ChevronRight, Clock, Folder, GitBranch, MessageCircleQuestion, MoreHorizontal, Pencil, Pin, Plus } from "lucide-react";
+import { BellOff, Bot, ChevronDown, ChevronRight, Clock, Folder, GitBranch, MessageCircleQuestion, MoreHorizontal, Pencil, Pin, Plus } from "lucide-react";
 import { formatResetClock } from "./ChatInput-banners";
 import { Tooltip } from "./ui/primitives";
 import { ConfirmDialog } from "./ui/field";
@@ -30,8 +30,14 @@ import {
   SidebarPortalMenu,
 } from "./SessionSidebar-chrome";
 import { CategoryMenuItems, SCROLLING_MENU_STYLE } from "./SessionCategories";
+import { NotificationLevelMenuItems } from "./NotificationLevelMenuItems";
+import { ProtectedSessionIcon, ProtectedWorkspaceIcon, ProtectSessionMenuItem, ProtectWorkspaceMenuItem } from "./ProtectMenuItem";
+import { useLock } from "@/lib/lock-store";
 import { useSessionCategory } from "@/hooks/useSessionCategories";
 import { assignSessionCategory } from "@/lib/session-category-store";
+import { effectiveLevel, type NotificationLevel } from "@/lib/notification-levels";
+import { readNotificationLevels, setSessionNotificationLevel, setWorkspaceNotificationLevel, subscribeNotificationLevels } from "@/lib/notification-level-store";
+import { workspaceMarkKeys } from "@/lib/workspace-mark";
 import { firstMessageLabel } from "@/lib/session-title";
 
 /** Where a row belongs, named beside it where the list mixes hosts or workspaces: its host's name (or its workspace's, with
@@ -238,6 +244,9 @@ function ProjectRow({
   onToggleWorker,
 }: ProjectRowProps) {
   const { t } = useI18n();
+  const levels = useSyncExternalStore(subscribeNotificationLevels, readNotificationLevels, readNotificationLevels);
+  const workspaceKeys = useMemo(() => workspaceMarkKeys(project), [project]);
+  const workspaceLevel = effectiveLevel(levels, [], workspaceKeys);
   // The title is invisible to keyboards and screen readers: say the reason in text too.
   const reasonId = useId();
   const [hovered, setHovered] = useState(false);
@@ -269,8 +278,13 @@ function ProjectRow({
     void onUpdatePresentation(project, { alias }).catch(() => {});
   }, [aliasValue, project, onUpdatePresentation]);
   const label = project.alias ?? project.name ?? projectLabel(project.path);
+  const chooseNotificationLevel = async (level: NotificationLevel | null) => {
+    if (!(await setWorkspaceNotificationLevel(workspaceKeys, level))) toast.error(t("notificationLevel.saveFailed"));
+  };
   const pinned = project.pinOrder !== undefined;
-  const canReorder = !sorted || pinned;
+  // A locked list lacks protected workspaces, so an order cannot be written against it.
+  const { locked } = useLock();
+  const canReorder = (!sorted || pinned) && !locked;
   const hasActivity = Boolean(activity && (activity.running > 0 || activity.unread > 0 || activity.exited > 0));
   const visibleRoots = hiddenCount > 0 && !showAllSessions
     ? tree.slice(0, MAX_PROJECT_SESSIONS)
@@ -421,6 +435,12 @@ function ProjectRow({
               >
                 {label}
               </span>
+              <ProtectedWorkspaceIcon keys={workspaceKeys} />
+              {workspaceLevel === "off" && (
+                <span role="img" title={t("notificationLevel.offTitle")} aria-label={t("notificationLevel.offTitle")} style={{ display: "inline-flex", flexShrink: 0, color: "var(--text-dim)" }}>
+                  <BellOff size={12} strokeWidth={2} aria-hidden="true" />
+                </span>
+              )}
               {node && (
                 <>
                   <span className="sr-only">{t("hosts.onNode", { node: node.label })}</span>
@@ -495,6 +515,7 @@ function ProjectRow({
             onClose={() => setActionMenuOpen(false)}
             placement="below"
             minWidth={136}
+            style={SCROLLING_MENU_STYLE}
           >
             <button type="button" role="menuitem" className="sidebar-menu-item" onClick={() => { startAliasEdit(); setActionMenuOpen(false); }} style={{ display: "block", width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text)", cursor: "pointer", textAlign: "left", fontSize: 11 }}>
               {project.alias ? t("projects.editAlias") : t("projects.nameAlias")}
@@ -512,6 +533,8 @@ function ProjectRow({
                 </button>
               </>
             )}
+            <NotificationLevelMenuItems current={workspaceLevel} onChoose={(level) => void chooseNotificationLevel(level)} />
+            <ProtectWorkspaceMenuItem keys={workspaceKeys} onChosen={() => setActionMenuOpen(false)} />
             <button type="button" role="menuitem" className="sidebar-menu-item" disabled={removeBusy} onClick={() => { setActionMenuOpen(false); setConfirmRemove(true); }} style={{ display: "block", width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--status-error)", cursor: removeBusy ? "default" : "pointer", textAlign: "left", fontSize: 11 }}>
               {t("projects.remove", { name: label })}
             </button>
@@ -1272,6 +1295,15 @@ const SessionItem = memo(function SessionItem({
     if (!(await assignSessionCategory(session.id, categoryId))) toast.error(t("sessionCategories.saveFailed"));
     onRenamed?.();
   };
+  // Notification levels are read from the store too, so only the row whose level changed re-renders.
+  const levels = useSyncExternalStore(subscribeNotificationLevels, readNotificationLevels, readNotificationLevels);
+  const workspaceKeys = useMemo(() => workspaceMarkKeys(session), [session]);
+  const ownNotificationLevel = Object.hasOwn(levels.sessions, session.id) ? levels.sessions[session.id] : null;
+  const workspaceNotificationLevel = effectiveLevel(levels, [], workspaceKeys);
+  const effectiveNotificationLevel = effectiveLevel(levels, [session.id], workspaceKeys);
+  const chooseNotificationLevel = async (level: NotificationLevel | null) => {
+    if (!(await setSessionNotificationLevel(session.id, level))) toast.error(t("notificationLevel.saveFailed"));
+  };
   const title = session.name || firstMessageLabel(session.firstMessage).slice(0, 50) || session.id.slice(0, 12);
   const hostReasonId = useId();
   // A session's composer draft is keyed by its id (ChatWindow's `draftKey`).
@@ -1496,6 +1528,12 @@ const SessionItem = memo(function SessionItem({
             <span title={title} style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--text)", fontSize: 12.5, fontWeight: isSelected ? 600 : 500, lineHeight: 1.35, letterSpacing: "-0.005em" }}>
               {title}
             </span>
+            <ProtectedSessionIcon sessionId={session.id} />
+            {effectiveNotificationLevel === "off" && (
+              <span role="img" title={t("notificationLevel.offTitle")} aria-label={t("notificationLevel.offTitle")} style={{ display: "inline-flex", flexShrink: 0, marginLeft: 5, color: "var(--text-dim)" }}>
+                <BellOff size={11} strokeWidth={2.2} aria-hidden="true" />
+              </span>
+            )}
             {hostNode && (
               <>
                 <span className="sr-only">{hostNode.title ?? t("hosts.onNode", { node: hostNode.label })}</span>
@@ -1571,7 +1609,9 @@ const SessionItem = memo(function SessionItem({
                     </>
                   )}
                   {onToggleWorker && <button type="button" role="menuitem" data-menu-shortcut="w" aria-keyshortcuts="W" className="sidebar-menu-item" onClick={(event) => { event.stopPropagation(); setActionMenuOpen(false); onToggleWorker(!worker); }} style={{ display: "block", width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text-muted)", cursor: "pointer", textAlign: "left", fontSize: 11 }}><span>{worker ? t("sessionSidebar.notAWorker") : t("sessionSidebar.markAsWorker")}</span><kbd style={{ float: "right", marginLeft: 16, color: "var(--text-dim)", fontFamily: "inherit" }}>W</kbd></button>}
+                  <ProtectSessionMenuItem sessionId={session.id} onChosen={() => setActionMenuOpen(false)} />
                   <CategoryMenuItems current={category?.id} onChoose={(id) => void chooseCategory(id)} />
+                  <NotificationLevelMenuItems current={ownNotificationLevel} workspaceLevel={workspaceNotificationLevel} onChoose={(level) => void chooseNotificationLevel(level)} />
  <button type="button" role="menuitem" data-menu-shortcut="a" aria-keyshortcuts="A" className="sidebar-menu-item" onClick={(event) => { event.stopPropagation(); setActionMenuOpen(false); void handleArchive(); }} disabled={archiveBlocked} title={archiveTitle} style={{ display: "block", width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: archiveBlocked ? "var(--text-dim)" : "var(--text-muted)", cursor: archiveBlocked ? "not-allowed" : "pointer", textAlign: "left", fontSize: 11, opacity: archiveBlocked ? 0.55 : 1 }}><span>{t("sessionSidebar.archive")}</span><kbd style={{ float: "right", marginLeft: 16, color: "var(--text-dim)", fontFamily: "inherit" }}>A</kbd></button>
                   <button type="button" role="menuitem" data-menu-shortcut="r" aria-keyshortcuts="R" className="sidebar-menu-item" onClick={(event) => { startRename(event); setActionMenuOpen(false); }} style={{ display: "block", width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text-muted)", cursor: "pointer", textAlign: "left", fontSize: 11 }}><span>{t("sessionSidebar.rename")}</span><kbd style={{ float: "right", marginLeft: 16, color: "var(--text-dim)", fontFamily: "inherit" }}>R</kbd></button>
                   <button type="button" role="menuitem" data-menu-shortcut="c" aria-keyshortcuts="C" className="sidebar-menu-item" onClick={(event) => { event.stopPropagation(); setActionMenuOpen(false); void handleCopyTranscript(); }} disabled={copyingTranscript} style={{ display: "block", width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text-muted)", cursor: copyingTranscript ? "default" : "pointer", textAlign: "left", fontSize: 11, opacity: copyingTranscript ? 0.55 : 1 }}><span>{t("sessionSidebar.copyTranscript")}</span><kbd style={{ float: "right", marginLeft: 16, color: "var(--text-dim)", fontFamily: "inherit" }}>C</kbd></button>

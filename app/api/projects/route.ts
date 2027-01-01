@@ -6,6 +6,8 @@ import { allowFileRoot } from "@/lib/file-access";
 import { LOCAL_HOST_ID } from "@/lib/hosts/registry";
 import { isValidPoolOrigin, loadPools, pathApi, poolManagedProject, savePools } from "@/lib/hosts/pools";
 import { assertLocalListKnown, listProjectsAllHosts } from "@/lib/hosts/session-index";
+import { lockSummaryFor, lockViewFor, type LockView } from "@/lib/session-lock-view";
+import { requestOwner } from "@/lib/web-auth";
 import type { ProjectUpdate } from "@/lib/hosts/session-ops";
 import { applyProjectPresentation, isReservedLaunchArg, ProjectPathError, type ProjectPresentationUpdate } from "@/lib/project-registry";
 import { cloneDirectoryName, repositoryKey } from "@/lib/git-clone";
@@ -52,7 +54,7 @@ function poolTarget(body: Record<string, unknown>) {
   return { pools, pool };
 }
 
-function pooledPatch(body: Record<string, unknown>) {
+function pooledPatch(body: Record<string, unknown>, view: LockView | null) {
   const { pools, pool } = poolTarget(body);
   const batch = body.updates !== undefined;
   if (batch && (!Array.isArray(body.updates) || body.projectId !== undefined)) throw new ProjectPathError("invalid_target", "Invalid pool batch target");
@@ -72,7 +74,8 @@ function pooledPatch(body: Record<string, unknown>) {
     return update ? applyProjectPresentation(project, update) : project;
   });
   savePools(pools);
-  return Response.json({ projects: pool.projects.filter((project) => !project.hidden).map((project) => poolManagedProject(pool, project)) });
+  const projects = pool.projects.filter((project) => !project.hidden).map((project) => poolManagedProject(pool, project));
+  return Response.json({ projects: view ? projects.filter((project) => !view.place(project)) : projects });
 }
 
 // GET /api/projects  →  { projects: ManagedProject[] }
@@ -81,7 +84,7 @@ function pooledPatch(body: Record<string, unknown>) {
 // hostId. Session-discovered paths get no addedAt; the client applies
 // the ordering (manual / most-recently-added by default, or the user's chosen
 // sort with pins first — see lib/project-ordering.ts).
-export async function GET() {
+export async function GET(request: Request) {
   const timing = createServerTiming();
   try {
     const projects = await timing.timeAsync("host-list", () => listProjectsAllHosts());
@@ -91,7 +94,11 @@ export async function GET() {
     // empty managed project derives no root from sessions). Only this
     // machine's: another host's paths do not exist here.
     for (const project of projects) if (!project.poolId && project.hostId === LOCAL_HOST_ID) allowFileRoot(project.path);
-    const bodyJson = timing.time("serialise", () => JSON.stringify({ projects }));
+    const owner = requestOwner(request);
+    const view = lockViewFor(owner);
+    const lock = lockSummaryFor(owner);
+    const visible = view ? projects.filter((project) => !view.place(project)) : projects;
+    const bodyJson = timing.time("serialise", () => JSON.stringify({ projects: visible, lock }));
     return withServerTiming(new Response(bodyJson, { headers: { "Content-Type": "application/json" } }), timing);
   } catch (error) {
     return apiErrorResponse(error);
@@ -163,9 +170,10 @@ const MAX_PRESENTATION_UPDATES = 500;
 // Pool mutations use { poolId, projectId, ...settings } or { poolId, updates: [{ projectId, ...settings }] }.
 export async function PATCH(req: Request) {
   try {
+    const view = lockViewFor(requestOwner(req));
     const body: unknown = await req.json();
     if (!isRecord(body)) throw new ProjectPathError("invalid_target", "Project target must be an object");
-    if (body.poolId !== undefined || body.projectId !== undefined) return pooledPatch(body);
+    if (body.poolId !== undefined || body.projectId !== undefined) return pooledPatch(body, view);
     const rawUpdates: unknown[] = Array.isArray(body.updates)
       ? body.updates
       : body.cwd !== undefined || body.alias !== undefined || body.sortOrder !== undefined || body.pinOrder !== undefined || body.launchConfig !== undefined
@@ -196,7 +204,8 @@ export async function PATCH(req: Request) {
     // in-memory browse authorization behind. Never for another host's paths.
     if (target.host.id === LOCAL_HOST_ID) for (const root of result.value.newRoots) allowFileRoot(root);
     const { projects } = result.value;
-    return Response.json({ projects: target.host.id === LOCAL_HOST_ID ? projects : projects.map((project) => ({ ...project, hostId: target.host.id })) });
+    const all = target.host.id === LOCAL_HOST_ID ? projects : projects.map((project) => ({ ...project, hostId: target.host.id }));
+    return Response.json({ projects: view ? all.filter((project) => !view.place(project)) : all });
   } catch (error) {
     if (error instanceof ProjectPathError) {
       return Response.json({ error: error.message, code: error.code }, { status: 400 });

@@ -14,6 +14,7 @@ import { MAX_AGENT_COMMAND_REQUEST_BYTES } from "./image-attachments";
 import { isRecord } from "./type-guards";
 import { UPLOAD_ID_RE } from "./upload-limits";
 import { abortUpload, forwardUploadFrame, releaseUploadSink, startUpload, type UploadSink } from "./uploads";
+import { lockedResponse, lockViewFor } from "./session-lock-view";
 import { requestOwner } from "./web-auth";
 
 // The browser link (docs/specs/2026-11-01-browser-link-design.md): one WebSocket per browser at /api/events/link,
@@ -222,7 +223,7 @@ function createLink(owner: string): BrowserLink {
   };
   links().set(link.token, link);
   // Its hello is the link's first line (seq 1).
-  link.connection = new EventStreamConnection(undefined, linkSink(link));
+  link.connection = new EventStreamConnection(undefined, linkSink(link), owner);
   return link;
 }
 
@@ -593,6 +594,13 @@ function onCommand(link: BrowserLink, ws: BrowserSocket, message: Record<string,
   };
   // A bad session fails only this command: the link carries other sessions' commands.
   if (typeof session !== "string" || !session || session.length > MAX_SESSION_ID_LENGTH) return reply({ status: 400, body: INVALID_REQUEST }, false);
+  // A hidden session is refused before runOnce, so the refusal is never remembered for this rid and a resend after
+  // unlocking runs the command.
+  if (lockViewFor(link.owner)?.session(session)) {
+    const response = lockedResponse();
+    void response.json().then((body) => reply({ status: response.status, body }, false));
+    return;
+  }
   // The route's cap on the request body, on the command: the line's cap leaves room for the envelope, and only a joined
   // line can pass it. Not remembered, so a resend is refused again.
   if (lineBytes > MAX_AGENT_COMMAND_REQUEST_BYTES && Buffer.byteLength(JSON.stringify(message.command)) > MAX_AGENT_COMMAND_REQUEST_BYTES) {

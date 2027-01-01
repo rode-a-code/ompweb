@@ -7,7 +7,7 @@ import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useSidebarHistory } from "@/hooks/useSidebarHistory";
 import { useModalDialog } from "@/hooks/useModalDialog";
 import { useNavigationHistory } from "@/hooks/useNavigationHistory";
-import { isMacPlatform, navigateShortcutHint, NAVIGATION_HISTORY_MAX_ENTRIES } from "@/lib/navigation-history";
+import { isMacPlatform, navigateShortcutHint, NAVIGATION_HISTORY_MAX_ENTRIES, type NavigationEntry } from "@/lib/navigation-history";
 import { useMobileSidebarGestures } from "@/hooks/useMobileSidebarGestures";
 import { SessionSidebar } from "./SessionSidebar";
 import type { SearchMatchTarget } from "./SessionSearchMatches";
@@ -55,6 +55,8 @@ import { LocalDaemonBanner } from "./LocalDaemonBanner";
 import { hostName } from "./host-status";
 import { clearDraft } from "@/lib/draft-store";
 import { useNotifications } from "@/hooks/useNotifications";
+import { fetchSessions, isHidden, isHiddenFolder, isHiddenPlace, useLock } from "@/lib/lock-store";
+import { PinDialogHost } from "./PinDialog";
 import {
   APP_UPDATE_COMPLETED_RELOAD_MS,
   APP_UPDATE_POLL_MS,
@@ -166,6 +168,7 @@ export function AppShell({ appName }: { appName: string }) {
   const searchParams = useSearchParams();
   const [initialNavigation] = useState(() => getInitialNavigation(searchParams));
   const { t, locale } = useI18n();
+  const lock = useLock();
   const isMobile = useIsMobile();
   const isCompactOverlay = useIsCompactOverlay();
   const [selectedSession, setSelectedSession] = useState<SessionInfo | null>(null);
@@ -1427,9 +1430,11 @@ export function AppShell({ appName }: { appName: string }) {
     // Compare case-folded: the same folder can be spelled with different
     // casing (Windows/NTFS) between the session's projectRoot and the
     // sidebar's resolved project root.
+    // The session's own folder is never another project: a removed worktree has no root to report but itself.
     const newProject = projectRoot ?? cwd;
     const sessionProject = selectedSession ? (selectedSession.projectRoot ?? selectedSession.cwd) : null;
-    if (sessionProject && remoteHostId(selectedSession?.hostId) === remoteHostId(hostId) && comparableProjectPath(sessionProject) === comparableProjectPath(newProject)) {
+    if (selectedSession && sessionProject && remoteHostId(selectedSession.hostId) === remoteHostId(hostId)
+      && (comparableProjectPath(sessionProject) === comparableProjectPath(newProject) || comparableProjectPath(selectedSession.cwd) === comparableProjectPath(cwd))) {
       return;
     }
     // Close any session that belongs to a different project — it no longer
@@ -1450,10 +1455,13 @@ export function AppShell({ appName }: { appName: string }) {
     router.replace("/");
   }, [router, selectedSession, newSessionPoolProject]);
 
+  /** The session a lock closed, opened again at the unlock unless something else was opened meanwhile. */
+  const lockedSessionRef = useRef<SessionInfo | null>(null);
   const handleSelectSession = useCallback((session: SessionInfo, isRestore = false, subagentId?: string) => {
     // Re-picking the already-open session (sidebar double-click, palette
     // re-select, notification click) must not bump sessionKey: that remounts
     // ChatWindow, reconnects SSE, and drops the mid-run streaming view.
+    lockedSessionRef.current = null;
     setSettingsTab(null);
     // Re-picking the current conversation still closes/rearms the drawer,
     // without remounting the chat or disturbing its draft.
@@ -1512,6 +1520,7 @@ export function AppShell({ appName }: { appName: string }) {
   }, [handleSelectSession, selectedSession?.id]);
 
   const handleNewSession = useCallback((creationId: string, cwd: string | null, hostId?: string, project?: ManagedProject, initialization?: string) => {
+    lockedSessionRef.current = null;
     setSettingsTab(null);
     setSelectedSession(null);
     const target = project ?? (cwd === activeCwd ? activePoolProject : null);
@@ -1535,7 +1544,11 @@ export function AppShell({ appName }: { appName: string }) {
   // ---- In-app Navigate back / forward over visited chat views ----
   // Own stack, not the browser History API (that one belongs to the mobile
   // back-gesture/exit-guard machinery — see lib/navigation-history.ts).
-  const navigationHistory = useNavigationHistory();
+  // Views the lock hides are passed over, not dropped: they are back after an unlock.
+  const skipNavigationEntry = useCallback((entry: NavigationEntry) => lock.locked && (entry.sessionId !== null
+    ? lock.ids.has(entry.sessionId)
+    : isHiddenFolder(entry.hostId, entry.cwd) || (entry.poolId !== undefined && isHiddenPlace({ poolId: entry.poolId, projectId: entry.projectId }))), [lock.locked, lock.ids]);
+  const navigationHistory = useNavigationHistory(skipNavigationEntry);
   const {
     record: recordNavigationView,
     peekBack: peekNavigationBack,
@@ -1567,10 +1580,10 @@ export function AppShell({ appName }: { appName: string }) {
   // list itself could not be fetched (keep the entry, abort this navigation).
   const fetchSessionForNavigation = useCallback(async (sessionId: string, hostId?: string): Promise<SessionInfo | null | "unavailable"> => {
     try {
-      const res = await fetch(`/api/sessions?id=${encodeURIComponent(sessionId)}`);
-      if (!res.ok) return "unavailable";
-      const data = (await res.json()) as { sessions?: SessionInfo[] };
-      return data.sessions?.find((session) => sameSessionTarget(session, { id: sessionId, hostId })) ?? null;
+      const sessions = await fetchSessions(`?id=${encodeURIComponent(sessionId)}`);
+      // Hidden by a lock that this read found out about: keep the entry.
+      if (!sessions || isHidden(sessionId)) return "unavailable";
+      return sessions.find((session) => sameSessionTarget(session, { id: sessionId, hostId })) ?? null;
     } catch {
       return "unavailable";
     }
@@ -1646,10 +1659,9 @@ export function AppShell({ appName }: { appName: string }) {
   // worktrees right after creating a session doesn't close the chat.
   const hydrateSelectedSession = useCallback((sessionId: string, hostId?: string) => {
     const target = { id: sessionId, hostId };
-    void fetch("/api/sessions")
-      .then((r) => (r.ok ? (r.json() as Promise<{ sessions: SessionInfo[] }>) : null))
-      .then((d) => {
-        const full = findSessionTarget(d?.sessions ?? [], target);
+    void fetchSessions()
+      .then((sessions) => {
+        const full = findSessionTarget(sessions ?? [], target);
         if (!full) return;
         setSelectedSession((prev) => (prev && sameSessionTarget(prev, target) && (!prev.projectRoot || prev.path === "") ? full : prev));
       })
@@ -1693,21 +1705,23 @@ export function AppShell({ appName }: { appName: string }) {
     // A full load (not router navigation) so an expired sign-in reaches proxy.ts and the login page.
     const query = `/?session=${encodeURIComponent(sessionId)}${hostId ? `&host=${encodeURIComponent(hostId)}` : ""}`;
     const sessionUrl = new URL(query, window.location.origin).href;
-    void fetch("/api/sessions")
-      .then((r) => {
-        if (!r.ok) {
+    // A link to a session the lock hides goes to the start page, without a word about it.
+    const showStartPage = () => handleNewSession(randomUUID(), activeCwd, activeHostId, activePoolProject ?? undefined);
+    if (isHidden(sessionId)) return showStartPage();
+    void fetchSessions()
+      .then((sessions) => {
+        if (!sessions) {
           window.location.assign(sessionUrl);
           return;
         }
-        return (r.json() as Promise<{ sessions: SessionInfo[] }>).then((d) => {
-          const session = d.sessions.find((candidate) => candidate.id === sessionId
-            && (!hostId || (candidate.hostId ?? "local") === hostId));
-          if (session) handleSelectSession(session);
-          else toast.error(translate("notifications.sessionNotFound"));
-        });
+        if (isHidden(sessionId)) return showStartPage();
+        const session = sessions.find((candidate) => candidate.id === sessionId
+          && (!hostId || (candidate.hostId ?? "local") === hostId));
+        if (session) handleSelectSession(session);
+        else toast.error(translate("notifications.sessionNotFound"));
       })
       .catch(() => window.location.assign(sessionUrl));
-  }, [handleSelectSession, isCompactOverlay]);
+  }, [handleSelectSession, handleNewSession, activeCwd, activeHostId, activePoolProject, isCompactOverlay]);
 
   // Full-page Settings and a subagent view hide the chat, so its session counts as not viewed.
   useNotifications({ sessionId: settingsTab || childId ? null : selectedSession?.id ?? null, locale, onOpenSession: openSessionById });
@@ -1798,14 +1812,15 @@ export function AppShell({ appName }: { appName: string }) {
   }, [selectedSession, router, workspaceOptions.projects]);
   const handleInitialRestoreDone = useCallback(({ live }: { live: boolean }) => {
     // Only the server's own list proves the session is gone: cached rows or an unreachable server prove nothing,
-    // and the next start should still try it.
-    if (live && initialNavigation.sessionId) forgetLastOpenedSession({ id: initialNavigation.sessionId, hostId: initialNavigation.hostId });
+    // and the next start should still try it. A session the lock hides is not gone either.
+    if (isHidden(initialNavigation.sessionId)) router.replace("/");
+    else if (live && initialNavigation.sessionId) forgetLastOpenedSession({ id: initialNavigation.sessionId, hostId: initialNavigation.hostId });
     setInitialSessionRestored(true);
-  }, [initialNavigation]);
+  }, [initialNavigation, router]);
   // A session restored from cached rows can be one the server no longer has: it gets the same not-found placeholder
   // the list shows when its target is missing, and the next start does not try it again.
   const handleRestoredSessionGone = useCallback((sessionId: string) => {
-    if (sessionId !== initialNavigation.sessionId) return;
+    if (sessionId !== initialNavigation.sessionId || isHidden(sessionId)) return;
     forgetLastOpenedSession({ id: sessionId, hostId: initialNavigation.hostId });
     setOpenSessionTabs((prev) => prev.filter((tab) => tab.id !== sessionId));
     setRefreshKey((k) => k + 1);
@@ -1830,15 +1845,11 @@ export function AppShell({ appName }: { appName: string }) {
     const selectRestoredSession = async (attemptsLeft = 5): Promise<void> => {
       if (activeSessionIdRef.current !== sessionAtRestoreStart) return;
       try {
-        const res = await fetch("/api/sessions");
-        if (res.ok) {
-          const data = (await res.json()) as { sessions?: SessionInfo[] };
-          const found = data.sessions?.find((s) => s.id === sessionId);
-          if (found) {
-            if (activeSessionIdRef.current !== sessionAtRestoreStart) return;
-            handleSelectSession(found, false);
-            return;
-          }
+        const found = (await fetchSessions())?.find((s) => s.id === sessionId);
+        if (found) {
+          if (activeSessionIdRef.current !== sessionAtRestoreStart) return;
+          handleSelectSession(found, false);
+          return;
         }
       } catch {
         // network error / abort
@@ -1928,7 +1939,7 @@ export function AppShell({ appName }: { appName: string }) {
           setPendingOpens((queue) => [...queue, { kind: "file", target: path, name, sessionId: call.sessionId, source, crossSession: true }]);
           return `Asked the user to confirm opening ${path}; they are viewing another omp-web session.`;
         },
-      }, call.sessionId, controller.signal);
+      }, call.sessionId, controller.signal, { hostId: call.hostId, cwd: call.cwd });
       if (controller.signal.aborted) return;
       await sendAgentCommand(call.sessionId, {
         type: "host_tool_result",
@@ -2094,6 +2105,73 @@ export function AppShell({ appName }: { appName: string }) {
   const settingsTarget = activeCwd ? { hostId: activeHostId } : selectedSession ?? (newSessionCwd !== null ? { hostId: newSessionHostId } : effectivePoolProject);
   const clusterSettings = isClusterTarget(settingsTarget, settingsHostId, pools);
   const showChat = selectedSession !== null || effectiveNewSessionCwd !== null || effectivePoolProject !== null;
+
+  // Session lock: what a lock hides leaves the screen, and an unlock opens the session it closed again. The sidebar
+  // reads the lists again and picks another workspace when the selected one is hidden.
+  /** Bumped by a lock: Settings starts over, so its views drop what they read unlocked. */
+  const [settingsGeneration, setSettingsGeneration] = useState(0);
+  const seenLockRef = useRef({ epoch: lock.epoch, ids: lock.ids });
+  useLayoutEffect(() => {
+    const seen = seenLockRef.current;
+    const flipped = seen.epoch !== lock.epoch;
+    // A locked page can also learn of one more protected session: the one it shows.
+    if (!flipped && (!lock.locked || seen.ids === lock.ids)) return;
+    seenLockRef.current = { epoch: lock.epoch, ids: lock.ids };
+    const clearChat = () => {
+      setSessionKey((key) => key + 1);
+      setBranchTree([]);
+      setBranchActiveLeafId(null);
+      setSystemPrompt(null);
+      setSystemPromptLoading(false);
+      setActiveTopPanel(null);
+    };
+    if (!lock.locked) {
+      const session = lockedSessionRef.current;
+      lockedSessionRef.current = null;
+      if (!session || selectedSession) return;
+      clearChat();
+      setNewSessionCwd(null);
+      setNewSessionPoolProject(null);
+      setSelectedSession(session);
+      router.replace(sessionNavigationUrl(session));
+      return;
+    }
+    const hiddenFolder = (hostId: string | undefined, path: string | null | undefined) => isHiddenFolder(hostId, path, workspaceOptions.projects
+      .filter((project) => (project.hostId ?? LOCAL_HOST_ID) === (hostId ?? LOCAL_HOST_ID) && !isHiddenPlace(project))
+      .map((project) => project.path));
+    const sessionHidden = selectedSession !== null && isHidden(selectedSession.id);
+    const newChatHidden = selectedSession === null && (effectivePoolProject ? isHiddenPlace(effectivePoolProject) : hiddenFolder(newSessionHost, effectiveNewSessionCwd));
+    if (sessionHidden) lockedSessionRef.current = selectedSession;
+    if (sessionHidden || newChatHidden) {
+      clearChat();
+      setSelectedSession(null);
+      setNewSessionCwd(null);
+      setNewSessionPoolProject(null);
+      setNewSessionCreation({ id: randomUUID() });
+      router.replace("/");
+    }
+    // The Explorer, Git and file panels follow the active workspace.
+    if (hiddenFolder(activeHostId, activeCwd)) {
+      setActiveCwd(null);
+      setActiveHostId(undefined);
+    }
+    if (activePoolProject && isHiddenPlace(activePoolProject)) setActivePoolProject(null);
+    const shownTabs = fileTabs.filter((tab) => !isHidden(tab.sourceSessionId) && !hiddenFolder(tab.hostId, tab.sourceCwd) && !hiddenFolder(tab.hostId, tab.filePath));
+    if (shownTabs.length !== fileTabs.length) {
+      setFileTabs(shownTabs);
+      if (!shownTabs.some((tab) => tab.id === activeFileTabId)) setActiveFileTabId(shownTabs.at(-1)?.id ?? null);
+      if (shownTabs.length === 0) setRightView((view) => view === "file" ? "explorer" : view);
+    }
+    setRevealTarget(null);
+    setFileSearchOpen(false);
+    // The confirmation names the address or file.
+    setPendingOpens((queue) => queue.filter((open) => !isHidden(open.sessionId) && !(open.kind === "file" && hiddenFolder(open.source.hostId, open.target))));
+    for (const [key, controller] of pendingCrossHostToolsRef.current) {
+      if (isHidden((JSON.parse(key) as [string, string])[0])) controller.abort();
+    }
+    setArchiveBrowserOpen(false);
+    if (flipped) setSettingsGeneration((generation) => generation + 1);
+  }, [lock.epoch, lock.locked, lock.ids, selectedSession, workspaceOptions.projects, effectivePoolProject, effectiveNewSessionCwd, newSessionHost, activeCwd, activeHostId, activePoolProject, fileTabs, activeFileTabId, router]);
   const currentRate = generationSpeed?.current;
   const rate = currentRate ?? generationSpeed?.average;
   const speed = showChat ? formatGenerationSpeed(rate) : null;
@@ -2293,6 +2371,7 @@ export function AppShell({ appName }: { appName: string }) {
           dismissPendingOpen();
         }}
       />
+      <PinDialogHost />
       <CommandPaletteMount
         openSessionTabs={openSessionTabs}
         onSelectSession={handleSelectSession}
@@ -2438,6 +2517,7 @@ export function AppShell({ appName }: { appName: string }) {
         // zIndex: the phone breadcrumb sets its own visibility and would show through.
         <div style={{ position: "absolute", inset: 0, zIndex: 1, display: "flex", flexDirection: "column" }}>
           <SettingsConfig
+            key={settingsGeneration}
             activeTab={settingsTab}
             toolCallsDefaultCollapsed={toolCallsDefaultCollapsed}
             onToolCallsDefaultCollapsedChange={handleToolCallsDefaultCollapsedChange}

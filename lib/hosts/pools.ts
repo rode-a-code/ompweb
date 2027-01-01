@@ -2,12 +2,17 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { dirname, join, posix, win32 } from "node:path";
 import { comparableProjectPath } from "../comparable-path";
 import { cloneDirectoryName } from "../git-clone";
+import { foldedHostProjectKey } from "../project-ordering";
+import { loadNotificationLevels, setWorkspaceNotificationLevel } from "../notification-level-registry";
 import { getAgentDir } from "../omp/paths";
 import { isReservedLaunchArg, type ProjectRegistryEntry } from "../project-registry";
+import { lockMarks, setWorkspaceProtected } from "../session-lock";
 import { isRecord } from "../type-guards";
 import type { ManagedProject } from "../types";
+import type { MarkedPlace } from "../workspace-mark";
 import type { HostStatus } from "./host";
 import type { CapacitySnapshot } from "./hub";
+import { bumpSessionIndexGeneration } from "./session-index-generation";
 
 export interface PoolHostSnapshot {
   status: HostStatus;
@@ -126,6 +131,12 @@ export function loadPools(): HostPool[] {
 
 export function savePools(pools: HostPool[]): void {
   validatePools(pools);
+  let before: HostPool[] = [];
+  try {
+    before = loadPools();
+  } catch {
+    // A damaged previous registry leaves nothing to carry over.
+  }
   const file = join(getAgentDir(), "omp-web", "pools.json");
   mkdirSync(dirname(file), { recursive: true });
   const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
@@ -135,11 +146,120 @@ export function savePools(pools: HostPool[]): void {
   } finally {
     if (existsSync(temp)) rmSync(temp, { force: true });
   }
+  bumpSessionIndexGeneration();
+  carryUnboundPoolMarks(before, pools);
+}
+
+interface PoolBindingRef {
+  poolId: string;
+  projectId: string;
+  folderKey: string;
+}
+
+function poolBindingRefs(pools: readonly HostPool[]): Map<string, PoolBindingRef> {
+  const refs = new Map<string, PoolBindingRef>();
+  for (const pool of pools) for (const project of pool.projects) {
+    for (const [hostId, clonePath] of Object.entries(project.clonePaths)) {
+      const folderKey = foldedHostProjectKey(hostId === "local" ? undefined : hostId, clonePath);
+      refs.set(`${pool.id}\0${project.id}\0${folderKey}`, {
+        poolId: pool.id, projectId: project.id, folderKey,
+      });
+    }
+  }
+  return refs;
+}
+
+/** Removing a cluster member, a pool or a pool project unbinds clone folders: the workspace keeps its protection
+ *  mark and notification level under the folder key instead of the pool key. The pool key stays while the project
+ *  still exists; when the project is gone it is dropped after its clones inherited it. */
+function carryUnboundPoolMarks(before: readonly HostPool[], after: readonly HostPool[]): void {
+  const beforeBindings = poolBindingRefs(before);
+  const afterBindings = poolBindingRefs(after);
+  const unbound: PoolBindingRef[] = [];
+  for (const [id, ref] of beforeBindings) if (!afterBindings.has(id)) unbound.push(ref);
+  const afterProjects = new Set<string>();
+  for (const pool of after) for (const project of pool.projects) afterProjects.add(`${pool.id}\0${project.id}`);
+  const removedProjects: string[] = [];
+  for (const pool of before) for (const project of pool.projects) {
+    const id = `${pool.id}\0${project.id}`;
+    if (!afterProjects.has(id)) removedProjects.push(id);
+  }
+  if (unbound.length === 0 && removedProjects.length === 0) return;
+
+  try {
+    const marks = lockMarks();
+    if (marks.workspaces.size > 0) {
+      for (const ref of unbound) {
+        const poolKey = poolProjectKey(ref.poolId, ref.projectId);
+        if (marks.workspaces.has(poolKey) && !marks.workspaces.has(ref.folderKey)) setWorkspaceProtected([ref.folderKey], true);
+      }
+      for (const id of removedProjects) {
+        const [poolId, projectId] = id.split("\0");
+        const poolKey = poolProjectKey(poolId, projectId);
+        if (marks.workspaces.has(poolKey)) setWorkspaceProtected([poolKey], false);
+      }
+    }
+  } catch (error) {
+    console.warn(`[omp-web] pool lock marks were not carried over to their clone folders: ${error instanceof Error ? error.message : String(error)}`);
+  }
+
+  try {
+    const levels = loadNotificationLevels().workspaces;
+    for (const ref of unbound) {
+      const level = levels[poolProjectKey(ref.poolId, ref.projectId)];
+      if (level && levels[ref.folderKey] !== level) setWorkspaceNotificationLevel([ref.folderKey], level);
+    }
+    for (const id of removedProjects) {
+      const [poolId, projectId] = id.split("\0");
+      const poolKey = poolProjectKey(poolId, projectId);
+      if (levels[poolKey]) setWorkspaceNotificationLevel([poolKey], null);
+    }
+  } catch (error) {
+    console.warn(`[omp-web] workspace notification levels were not carried over to their clone folders: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 /** Domain-separated from physical path keys; pool/project IDs cannot contain colons. */
 export function poolProjectKey(poolId: string, projectId: string): string {
   return `pool:${poolId}:${projectId}`;
+}
+
+/** The workspace of a live session known only by its host and cwd (a resumed or adopted wrapper after a restart):
+ *  its pool project binding (clone or clone worktree), else the root of a `-worktrees` / `.<clone>_worktrees` folder,
+ *  else the cwd itself. No disk scan beyond the pool registry. */
+export function resolveWorkspacePlace(hostId: string | undefined, cwd: string): MarkedPlace {
+  let bindings: Map<string, Map<string, { pool: HostPool; project: PoolProject }>> | undefined;
+  try {
+    bindings = poolProjectBindings(loadPools());
+  } catch {
+    bindings = undefined;
+  }
+  const host = hostId === undefined || hostId === "" ? "local" : hostId;
+  const bindingAt = (path: string) => bindings?.get(host)?.get(comparableProjectPath(path));
+  const placed = (root: string, binding: { pool: HostPool; project: PoolProject } | undefined): MarkedPlace => binding
+    ? {
+      hostId, cwd, projectRoot: root,
+      projectKey: poolProjectKey(binding.pool.id, binding.project.id), poolId: binding.pool.id, projectId: binding.project.id,
+    }
+    : { hostId, cwd, ...(comparableProjectPath(root) !== comparableProjectPath(cwd) ? { projectRoot: root } : {}) };
+  const direct = bindingAt(cwd);
+  if (direct) return placed(cwd, direct);
+  const root = worktreeWorkspaceRoot(cwd);
+  if (root) return placed(root, bindingAt(root));
+  return placed(cwd, undefined);
+}
+
+function worktreeWorkspaceRoot(cwd: string): string | null {
+  const normalized = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
+  const pool = /^(.*?)\/(\.[^/]+)_worktrees(?:\/|$)/.exec(normalized);
+  if (pool) {
+    const parent = pool[1];
+    const base = pool[2].slice(1);
+    return parent ? `${parent}/${base}` : `/${base}`;
+  }
+  const local = /^(.*?\/[^/]+)-worktrees(?:\/|$)/.exec(normalized);
+  if (local) return local[1];
+  return null;
 }
 
 /** Retained bindings, not current membership, determine an existing session's identity. */

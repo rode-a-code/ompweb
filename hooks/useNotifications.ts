@@ -2,6 +2,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
 import { translate } from "@/lib/i18n";
 import { openEventStream } from "@/lib/event-stream";
+import { isHidden, readLock, subscribeLock } from "@/lib/lock-store";
 import { DEFAULT_NOTIFICATION_PREFS, renderNotification, type NotificationEvent, type RenderedNotification } from "@/lib/notification-events";
 import { notificationHistory } from "@/lib/notification-history";
 import { isRecord } from "@/lib/type-guards";
@@ -24,6 +25,19 @@ const IDLE_AFTER_MS = 3 * 60_000;
 const ACTIVITY_EVENTS = ["pointerdown", "keydown", "wheel", "touchstart", "focus"] as const;
 /** Orders this page's presence reports; it outlives effect re-runs, so a session switch never restarts it. */
 let presenceSeq = 0;
+
+/** Take the system notifications of hidden sessions off the screen. */
+async function closeHiddenCards() {
+  try {
+    const registration = "serviceWorker" in navigator ? await navigator.serviceWorker.getRegistration() : undefined;
+    for (const notification of await registration?.getNotifications() ?? []) {
+      const data: unknown = notification.data;
+      if (isRecord(data) && typeof data.sessionId === "string" && isHidden(data.sessionId)) notification.close();
+    }
+  } catch {
+    // A closing registration has no cards left to take down.
+  }
+}
 
 /** Current per-device notification prefs (re-renders on change). */
 export function useNotificationPrefs() {
@@ -118,10 +132,13 @@ export function useNotifications({ sessionId, locale, onOpenSession }: { session
     // Request id of the toast each tag currently shows. A retraction names the
     // request it closes, so a toast replaced by the next dialog of that tag stays.
     const toastRequests = new Map<string, string | undefined>();
+    // Session of the toast each tag shows, so a lock can close the hidden ones.
+    const toastSessions = new Map<string, string>();
     const showToast = (rendered: RenderedNotification, type: NotificationEvent["type"], requestId?: string) => {
       const show = type === "error" ? toast.error : toast.info;
       const target = rendered.sessionId;
       toastRequests.set(rendered.tag, requestId);
+      if (target) toastSessions.set(rendered.tag, target);
       // The whole card opens the session (click, tap, or Enter on the focused card); following it is reading it.
       show(rendered.title, rendered.body, {
         id: rendered.tag,
@@ -132,6 +149,8 @@ export function useNotifications({ sessionId, locale, onOpenSession }: { session
       });
     };
     const deliver = (kind: "toast" | "os", event: NotificationEvent) => {
+      // Sent before the server knew of the lock.
+      if (isHidden(event.sessionId)) return;
       // The server has already recorded it.
       notificationHistory.add(event);
       const rendered = renderNotification(event, translate);
@@ -207,7 +226,25 @@ export function useNotifications({ sessionId, locale, onOpenSession }: { session
     };
     window.addEventListener(OPEN_SESSION_EVENT, onOpen);
     navigator.serviceWorker?.addEventListener("message", onWorkerMessage);
+    let lockEpoch = readLock().epoch;
+    const unsubscribeLock = subscribeLock(() => {
+      const { epoch, locked } = readLock();
+      if (epoch === lockEpoch) return;
+      lockEpoch = epoch;
+      if (!locked) {
+        void notificationHistory.load();
+        return;
+      }
+      notificationHistory.dropHidden();
+      for (const [tag, session] of toastSessions) {
+        if (isHidden(session)) toast.close(tag);
+      }
+      void closeHiddenCards();
+    });
+    // A page loaded locked can find cards that were shown while it was unlocked.
+    if (readLock().locked) void closeHiddenCards();
     return () => {
+      unsubscribeLock();
       stream.close();
       window.removeEventListener(OPEN_SESSION_EVENT, onOpen);
       navigator.serviceWorker?.removeEventListener("message", onWorkerMessage);

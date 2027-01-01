@@ -2056,12 +2056,130 @@ html[data-touch-targets="accessible"] :is(.image-lightbox-stepper button, .image
 }
 .sidebar-nav-buttons {
   display: flex;
-  gap: 2px;
+  gap: 1px;
 }
 @container (max-width: 240px) {
   .sidebar-nav-buttons {
     display: none;
   }
+}
+
+/* Session lock: with the padlock the header holds six icons. Where they and the
+   "ompweb" wordmark do not fit, the wordmark goes (the logo stays and still
+   shows the version); touch targets are wider, so it goes earlier there, and on
+   the narrowest screens the back/forward pair follows it. */
+@container (max-width: 257px) {
+  .sidebar-brand > [title="Show ompweb version"] > span {
+    display: none;
+  }
+}
+@media (hover: none), (pointer: coarse) {
+  @container (max-width: 345px) {
+    .sidebar-brand > [title="Show ompweb version"] > span {
+      display: none;
+    }
+  }
+  @container (max-width: 290px) {
+    .sidebar-nav-buttons {
+      display: none;
+    }
+  }
+}
+@media (max-width: 640px) {
+  @container (max-width: 390px) {
+    .sidebar-brand > [title="Show ompweb version"] > span {
+      display: none;
+    }
+  }
+  /* 44px targets need more room. */
+  @container (max-width: 415px) {
+    html[data-touch-targets="accessible"] .sidebar-brand > [title="Show ompweb version"] > span {
+      display: none;
+    }
+  }
+  @container (max-width: 355px) {
+    .sidebar-nav-buttons {
+      display: none;
+    }
+  }
+}
+/* Protected sessions working while locked: a count on the padlock's corner. */
+.lock-badge {
+  position: absolute;
+  top: -6px;
+  right: -8px;
+  min-width: 13px;
+  height: 13px;
+  box-sizing: border-box;
+  padding: 0 3px;
+  border-radius: 7px;
+  background: var(--accent-strong);
+  color: var(--on-accent);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 13px;
+  text-align: center;
+  pointer-events: none;
+}
+.lock-badge[data-waiting] {
+  background: var(--status-warning);
+  color: var(--bg);
+}
+
+/* PIN dialog (components/PinDialog.tsx). */
+.pin-input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-panel);
+  color: var(--text);
+  font-size: 16px;
+  letter-spacing: 0.2em;
+}
+.pin-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+.pin-dialog-message {
+  min-height: 2.8em;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--status-error);
+}
+.pin-dialog-cancel,
+.pin-dialog-submit {
+  padding: 6px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--text-muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+.pin-dialog-submit {
+  border-color: transparent;
+  background: var(--accent-strong);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+.pin-dialog-submit:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+/* Top-anchored on phones, so the keyboard never covers the field, also where it does not resize the page. */
+@media (max-width: 640px) {
+  .pin-dialog {
+    top: calc(var(--safe-top) + 12px) !important;
+    transform: translateX(-50%) !important;
+    animation: none !important;
+  }
+  .pin-input { height: 44px; }
+  .pin-dialog-cancel,
+  .pin-dialog-submit { min-height: 44px; }
 }
 
 /* Sidebar overflow menus: compact items with a subtle warm hover highlight. */
@@ -2138,6 +2256,10 @@ button.category-badge:focus-visible {
   margin-block: 3px;
   padding-block: 3px;
   border-block: 1px solid var(--border);
+}
+.sidebar-menu-group + .sidebar-menu-group {
+  margin-top: 0;
+  border-top: 0;
 }
 .sidebar-menu-heading {
   padding: 3px 9px;

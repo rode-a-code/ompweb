@@ -141,21 +141,25 @@ export async function register(): Promise<void> {
     console.warn(`[omp-web] github watcher not started: ${error instanceof Error ? error.message : String(error)}`);
   }
 
-  // A conversation omp moves to a new session id keeps its pin, worker mark and
-  // category (lib/session-pin-registry.ts, lib/session-worker-registry.ts,
-  // lib/session-category-registry.ts).
+  // A conversation omp moves to a new session id keeps its pin, worker mark,
+  // category and notification level (moved to the new id) and its lock
+  // protection on both ids: the original transcript stays on disk.
   try {
-    const [{ onSessionMove }, { moveSessionPin }, { moveSessionWorkerMark }, { moveSessionCategory }] = await Promise.all([
+    const [{ onSessionMove }, { moveSessionPin }, { moveSessionWorkerMark }, { moveSessionCategory }, { moveNotificationLevel }, { inheritSessionProtection }] = await Promise.all([
       import("@/lib/rpc-manager"),
       import("@/lib/session-pin-registry"),
       import("@/lib/session-worker-registry"),
       import("@/lib/session-category-registry"),
+      import("@/lib/notification-level-registry"),
+      import("@/lib/session-lock"),
     ]);
     onSessionMove(moveSessionPin);
     onSessionMove(moveSessionWorkerMark);
     onSessionMove(moveSessionCategory);
+    onSessionMove(moveNotificationLevel);
+    onSessionMove(inheritSessionProtection);
   } catch (error) {
-    console.warn(`[omp-web] session pins, worker marks and categories do not follow moves: ${error instanceof Error ? error.message : String(error)}`);
+    console.warn(`[omp-web] session pins, worker marks, categories, notification levels and lock protection do not follow moves: ${error instanceof Error ? error.message : String(error)}`);
   }
 
   // Crash/stall journal: a long-running server that dies or wedges while the

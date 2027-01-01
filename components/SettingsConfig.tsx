@@ -28,6 +28,9 @@ import { useUiScale, type UiScalePreference } from "@/hooks/useUiScale";
 import { useTouchTargets, type TouchTargetsPreference } from "@/hooks/useTouchTargets";
 import { useRecentRunsLimit, type RecentRunsLimitPreset } from "@/hooks/useRecentRunsLimit";
 import { useSpeechSynthesis } from "@/hooks/useSpeechSynthesis";
+import { lockRequest, refreshLockStatus, useLock } from "@/lib/lock-store";
+import { AUTO_LOCK_CHOICES, DEFAULT_AUTO_LOCK_MINUTES } from "@/lib/session-lock-types";
+import { openPinDialog, withUnlocked } from "./PinDialog";
 import { useNotificationPrefs } from "@/hooks/useNotifications";
 import { NOTIFICATION_TYPES, renderNotification, type NotificationType } from "@/lib/notification-events";
 import {
@@ -243,6 +246,8 @@ const SETTING_INDEX: SettingIndexEntry[] = [
   { id: "agent-env", tab: "system", sectionKey: "settingsConfig.systemUpdates", labelKey: "settingsConfig.agentEnv", descKey: "settingsConfig.agentEnvDesc", fallbackSection: "System", fallbackLabel: "Agent environment variables", fallbackDesc: "Extra environment variables passed to the omp process, one KEY=VALUE per line. Applied to sessions started after saving.", scope: "UI" },
   { id: "windows-service-autostart", tab: "system", sectionKey: "settingsConfig.windowsServiceTitle", labelKey: "settingsConfig.windowsServiceAutostart", descKey: "settingsConfig.windowsServiceAutostartDesc", fallbackSection: "Windows Background Service & System Tray", fallbackLabel: "Start with Windows", fallbackDesc: "Launch background service quietly in system tray when logging into Windows.", scope: "UI" },
   { id: "windows-service-shortcuts", tab: "system", sectionKey: "settingsConfig.windowsServiceTitle", labelKey: "settingsConfig.windowsServiceInstallBtn", descKey: "settingsConfig.windowsServiceDesc", fallbackSection: "Windows Background Service & System Tray", fallbackLabel: "Install Service & Shortcuts", fallbackDesc: "Manage background service execution, system tray monitor, Windows logon autostart, and Desktop shortcuts.", scope: "UI" },
+  { id: "lock-pin", tab: "system", sectionKey: "lock.settingsTitle", labelKey: "lock.pinSetting", descKey: "lock.settingsDescription", fallbackSection: "Lock", fallbackLabel: "PIN", fallbackDesc: "Hides protected sessions behind a PIN.", scope: "UI" },
+  { id: "lock-after", tab: "system", sectionKey: "lock.settingsTitle", labelKey: "lock.after", descKey: "lock.afterDescription", fallbackSection: "Lock", fallbackLabel: "Lock after", fallbackDesc: "A browser that is not used for this long locks itself.", scope: "UI" },
   // Notifications
   { id: "notifications-enable", tab: "notifications", sectionKey: "notifications.title", labelKey: "notifications.enable", descKey: "notifications.enableDesc", fallbackSection: "Notifications", fallbackLabel: "Enable notifications", fallbackDesc: "Asks the browser for permission to show notifications.", scope: "UI" },
   { id: "notifications-completed", tab: "notifications", sectionKey: "notifications.title", labelKey: "notifications.typeCompleted", descKey: "notifications.typeCompletedDesc", fallbackSection: "Notifications", fallbackLabel: "Task finished", fallbackDesc: "A prompt and the background work it started are done. Subagents never notify.", scope: "UI" },
@@ -655,6 +660,49 @@ function UploadRetentionSetting() {
         options={choices.map((choice) => (({ value: String(choice), label: choice === null ? t("settingsConfig.uploadRetentionNever") : tn("settingsConfig.uploadRetentionDays", choice, { count: choice }) })))}
       />
     </NativeSetting>
+  );
+}
+
+/** Settings → System → Lock: the PIN of this ompweb and how long an unused browser stays unlocked. */
+function LockSettings() {
+  const { t, tn } = useI18n();
+  const { configured, autoLockMinutes } = useLock();
+  const [saving, setSaving] = useState(false);
+  useEffect(() => { void refreshLockStatus(); }, []);
+  const changeAfter = (minutes: number | null) => withUnlocked(() => {
+    setSaving(true);
+    void lockRequest({ op: "auto-lock", minutes }).then((result) => {
+      if (!result.ok) toast.error(t("lock.saveFailed"), result.message);
+    }).finally(() => setSaving(false));
+  });
+  const pinAction = t(configured ? "lock.changePin" : "lock.setPin");
+  return (
+    <section style={{ display: "flex", flexDirection: "column", gap: 10, width: "100%" }}>
+      <div className="settings-section-title" style={{ fontSize: 13.5, fontWeight: 600, margin: 0 }}>{t("lock.settingsTitle")}</div>
+      <p style={{ margin: 0, color: "var(--text-muted)", fontSize: 12.5, lineHeight: 1.45 }}>{t("lock.settingsDescription")}</p>
+      <NativeSetting searchId="lock-pin" label={t("lock.pinSetting")} description={t(configured ? "lock.pinSet" : "lock.noPin")} scope="UI">
+        <button
+          type="button"
+          aria-label={pinAction}
+          onClick={() => (configured ? withUnlocked(() => openPinDialog("change")) : openPinDialog("set"))}
+          style={{ padding: "6px 10px", border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "transparent", color: "var(--text)", cursor: "pointer", fontSize: 12 }}
+        >
+          {pinAction}
+        </button>
+      </NativeSetting>
+      <NativeSetting searchId="lock-after" label={t("lock.after")} description={t("lock.afterDescription")} disabled={!configured} scope="UI">
+        <ThemedSelect
+          style={nativeSelectStyle}
+          value={String(configured ? autoLockMinutes : DEFAULT_AUTO_LOCK_MINUTES)}
+          disabled={!configured || saving}
+          onChange={(value) => changeAfter(value === "null" ? null : Number(value))}
+          options={AUTO_LOCK_CHOICES.map((minutes) => ({
+            value: String(minutes),
+            label: minutes === null ? t("lock.never") : minutes < 60 ? t("lock.afterMinutes", { count: minutes }) : tn("lock.afterHours", minutes / 60),
+          }))}
+        />
+      </NativeSetting>
+    </section>
   );
 }
 
@@ -2286,6 +2334,8 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
                   <h2 className="display-serif" style={{ fontSize: 22, fontWeight: 600, margin: 0, color: "var(--text)", letterSpacing: "-0.01em" }}>{t("settingsConfig.systemUpdates")}</h2>
                   <p className="settings-content-subtitle" style={{ margin: "4px 0 16px", fontSize: 13, color: "var(--text-muted)", lineHeight: 1.45 }}>{t("settingsConfig.systemUpdatesDescription")}</p>
                 </div>
+
+                <LockSettings />
 
                 <AutoResumeSessionsSetting />
 

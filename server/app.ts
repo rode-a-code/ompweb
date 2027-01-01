@@ -7,6 +7,7 @@ import { hostLinkSocket, type LinkSocketData } from "@/lib/hosts/hub";
 import { maintenanceSocket, type MaintenanceSocketData } from "@/lib/hosts/maintenance-hub";
 import { proxy } from "@/proxy";
 import { ensureOmpRunner } from "@/lib/omp/runner-fetch";
+import { lockGate } from "@/lib/session-lock-routes";
 import { register } from "../instrumentation.node";
 import { finalizeResponse, INDEX_CACHE, renderIndex, serveFile, stylesheetFirst } from "./http";
 import { dispatch, ROUTE_MODULES, routePattern, type ServerSocketData } from "./routes";
@@ -139,7 +140,7 @@ export function startServer(options: { port: number; hostname: string; dev: bool
   for (const [key, mod] of Object.entries(ROUTE_MODULES)) {
     const { pattern, rest } = routePattern(key);
     const matcher = new URLPattern({ pathname: pattern });
-    routes[pattern] = (request, server) => handle(request, server, ({ disableIdleTimeout, localPeer }) => {
+    routes[pattern] = (request, server) => handle(request, server, async ({ disableIdleTimeout, localPeer }) => {
       // Bun's router matched the raw path, but the gate and the handler read request.url, where `..` and `%2e%2e`
       // are resolved. Answer only when that path is still this route, so no gated route runs under an ungated path.
       const { pathname } = new URL(request.url);
@@ -150,6 +151,8 @@ export function startServer(options: { port: number; hostname: string; dev: bool
         if (name !== "0" && value !== undefined) params[name] = decodeURIComponent(value);
       }
       if (rest) params[rest.name] = pathname.split("/").slice(rest.index).filter(Boolean).map(decodeURIComponent);
+      const blocked = await lockGate(key, request, params);
+      if (blocked) return blocked;
       return dispatch(mod, request, params, disableIdleTimeout, (data) => server.upgrade(request, { data }), localPeer);
     });
   }

@@ -8,6 +8,8 @@ This fork tracks [ompweb-dev/ompweb](https://github.com/ompweb-dev/ompweb) and s
 - Cached workspaces in the sidebar, session opens that do not wait for the full host list, load timing diagnostics in Settings, and sidebar pins in every sort mode.
 - Fork release packaging (`releases` branch, `rode-v*` tags, `ompweb.tgz`), and an in-app updater that installs this fork's releases instead of npm's `@kahme247/ompweb`.
 - Wake-ups: a session can wake itself later (`wake_me`, `cancel_wakeup`), part of the agent tools. Not in upstream.
+- Lock: sessions and workspaces marked "Protect" are hidden and refused by the server until a browser enters the PIN (`lib/session-lock*.ts`, `docs/specs/2027-01-01-session-lock-design.md`). Not in upstream: a new API route from a merge needs its entry in `lib/session-lock-routes.ts`.
+- Notification levels per session and workspace (`lib/notification-level*.ts`). Not in upstream.
 - Agent tools (sessions messaging each other, GitHub tools) on by default with a chain limit of 25. Upstream: off, 5. Settings files that still hold upstream's defaults are read as the fork's; a choice saved since v0.9.0-rode.18 is kept (`defaultsVersion` in `omp-web-settings.json`).
 
 ## Install and update

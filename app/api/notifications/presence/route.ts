@@ -1,6 +1,7 @@
 import { isValidNotificationId } from "@/lib/notification-events";
-import { reportPresence } from "@/lib/notification-hub";
+import { rememberDeviceOwner, reportPresence } from "@/lib/notification-hub";
 import { isRecord } from "@/lib/type-guards";
+import { requestOwner } from "@/lib/web-auth";
 
 /** POST /api/notifications/presence { clientId, deviceId, visible, sessionId, seq } — which session this tab shows. */
 export async function POST(req: Request) {
@@ -12,6 +13,7 @@ export async function POST(req: Request) {
     return Response.json({ error: "Invalid presence report", code: "invalid_presence" }, { status: 400 });
   }
   const sessionId = typeof body.sessionId === "string" && body.sessionId ? body.sessionId : null;
+  rememberDeviceOwner(body.deviceId, requestOwner(req));
   reportPresence({ clientId: body.clientId, deviceId: body.deviceId, visible: body.visible, sessionId, seq: Number(body.seq) });
   return new Response(null, { status: 204 });
 }

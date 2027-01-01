@@ -7,6 +7,8 @@ import { DEFAULT_AGENT_TOOL_CHAIN_DEPTH, MAX_AGENT_TOOL_CHAIN_DEPTH, UNLIMITED_A
 import { startsUnasked, type AgentToolHost } from "./agent-tool-hosts";
 import { GITHUB_TOOL_DEFINITIONS, GITHUB_TOOL_NAMES, executeGithubTool, type GithubToolOps } from "./github/tools";
 import { WAKEUP_TOOL_DEFINITIONS, WAKEUP_TOOL_NAMES, executeWakeupTool } from "./wakeups/tools";
+import { isAnyoneUnlocked } from "./session-lock";
+import { protectsPath, protectsSession } from "./session-lock-view";
 
 /**
  * Server-side agent tools for issue #275: tools an agent running inside
@@ -20,8 +22,8 @@ import { WAKEUP_TOOL_DEFINITIONS, WAKEUP_TOOL_NAMES, executeWakeupTool } from ".
  * the session registry, or the session files. The caller (lib/rpc-manager)
  * supplies those through AgentToolSessionOps, which keeps the validation,
  * gating, attribution and loop-guard logic unit-testable without a live
- * omp child. The only omp-web surface this module touches is the
- * HostToolDefinition shape omp already understands for set_host_tools.
+ * omp child. The only other server state it reads is the session lock's
+ * protection view (lib/session-lock-view) for the locked browser's rules.
  */
 
 /** Tools the server answers itself. Browser-routed tools are unaffected. */
@@ -288,6 +290,11 @@ export class AgentToolGuard {
   }
 }
 
+/** A source that is not protected, while nobody has unlocked, must not learn of or reach protected sessions. */
+function hidesProtectedFrom(sourceSessionId: string): boolean {
+  return !isAnyoneUnlocked() && !protectsSession(sourceSessionId);
+}
+
 function sourceRef(ctx: AgentToolContext): SessionOriginRef {
   return {
     id: ctx.sourceSessionId,
@@ -426,7 +433,8 @@ export async function executeAgentTool(
   if (toolName === "list_sessions") {
     ctx.guard.checkRate(ctx.sourceSessionId);
     const labels = new Map(ops.listHosts().map((h) => [h.id, h.label]));
-    const sessions = await ops.listSessions();
+    const hide = hidesProtectedFrom(ctx.sourceSessionId);
+    const sessions = (await ops.listSessions()).filter((session) => !hide || !protectsSession(session.id));
     return {
       sessions: sessions.map(({ hostId, ...session }) => ({ ...session, host: labels.get(hostId) ?? hostId })),
     };
@@ -450,6 +458,9 @@ export async function executeAgentTool(
     const requestedHost = optionalString(record, "host");
     const host = resolveHost(ops.listHosts(), requestedHost ?? ctx.sourceHostId);
     if (shareWorkspace && host.id !== ctx.sourceHostId) throw new Error("shareWorkspace requires the calling session's host.");
+    if (hidesProtectedFrom(ctx.sourceSessionId) && protectsPath(host.id, cwd)) {
+      throw new Error("Cannot start a session in a protected folder while the lock is on.");
+    }
     const from = sourceRef(ctx);
     const origin = prompt ? sessionOrigin(from, "new_session", "prompt") : undefined;
     let declined = false;
@@ -500,6 +511,9 @@ export async function executeAgentTool(
   const sessionId = parseSessionId(requiredString(record, "sessionId"));
   if (sessionId === from.id) {
     throw new Error("Agent tool \"send_to_session\" cannot target the calling session itself.");
+  }
+  if (hidesProtectedFrom(from.id) && protectsSession(sessionId)) {
+    throw new Error(`Session not found: ${sessionId}`);
   }
   const message = requiredString(record, "message");
   checkMessageLength(message, "message");

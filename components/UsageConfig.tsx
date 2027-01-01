@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, Loader2, RefreshCw } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { useLock } from "@/lib/lock-store";
 import { ThemedSelect } from "@/components/ui/primitives";
 import type {
   HostUsageSummary,
@@ -100,12 +101,14 @@ export function UsageConfig() {
     [timeRange, granularity],
   );
 
+  // A lock or unlock changes which sessions the report counts.
+  const { epoch } = useLock();
   useEffect(() => {
     void fetchUsage("load");
     return () => {
       requestRef.current?.abort();
     };
-  }, [fetchUsage]);
+  }, [fetchUsage, epoch]);
 
   // The server answers after 10 s at most and lets slower hosts finish behind the report.
   const hostsSyncing = report?.hostBreakdown?.some((host) => host.state === "syncing") ?? false;

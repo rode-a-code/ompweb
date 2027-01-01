@@ -2,6 +2,7 @@ import { apiErrorResponse, hostOfflineResponse, opErrorResponse, resolveSessionH
 import { HostOpError } from "@/lib/hosts/link-protocol";
 import { invalidateHostSessionList } from "@/lib/hosts/session-index";
 import { clearExitedRpcSession, getRpcSession } from "@/lib/rpc-manager";
+import { forgetNotificationLevels } from "@/lib/notification-level-registry";
 import { forgetSessionCategories } from "@/lib/session-category-registry";
 import { forgetSessionPins } from "@/lib/session-pin-registry";
 import { forgetSessionWorkerMarks } from "@/lib/session-worker-registry";
@@ -44,6 +45,7 @@ export async function POST(
     forgetSessionPins([id]);
     forgetSessionWorkerMarks([id]);
     forgetSessionCategories([id]);
+    forgetNotificationLevels([id]);
     // Nothing wakes an archived session.
     try {
       removeSessionWakeups(id);

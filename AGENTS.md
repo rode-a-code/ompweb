@@ -150,6 +150,8 @@ app/api/
   notifications/presence/route.ts POST { clientId, deviceId, visible, sessionId, seq }
   notifications/test/route.ts     POST { deviceId } send a test push (502 on push-service refusal)
   notifications/history/route.ts  GET entries | PATCH { ids } mark read | DELETE ?id= remove one, ?all=1 clear
+  notification-levels/route.ts   PATCH { sessionId | workspaces, level | null } → all levels; GET /api/sessions carries them too
+  lock/route.ts                   GET status | POST { op: setup | unlock | lock | touch | change-pin | auto-lock | protect, … } (`LockRequest`)
   auth/**                         provider list, login/logout, API keys (via channel commands)
   cwd/validate/route.ts           POST validate/select a cwd
   default-cwd/route.ts            POST create ~/omp-cwd-YYYYMMDD
@@ -260,6 +262,15 @@ lib/
   notification-store.ts  server: SQLite store for VAPID keys, devices and the notification history
   notification-history.ts  browser: mirror of the server's notification history (Notifications tab)
   notification-client.ts  browser: device id, prefs store, service worker + push subscription
+  notification-levels.ts  shared: levels per session/workspace (`default`/`all`/`attention`/`off`), which one wins, `levelAllows`
+  notification-level-registry.ts  server: the levels file (omp-web/notification-levels.json); follows moves, forgets deleted sessions
+  notification-level-store.ts  browser: levels from the session list answer, optimistic PATCH
+  workspace-mark.ts    shared: the keys a workspace can be marked under (pool key, host + folder), for levels and the lock
+  session-lock.ts      server: lock file (omp-web/session-lock.json), PIN check and wait, unlocked browsers (memory only), auto-lock timer
+  session-lock-view.ts  server: `lockViewFor(owner)` = what is hidden from a browser (null: nothing), status/summary, `lockedResponse` (423)
+  session-lock-routes.ts  server: what every API route names, and `lockGate`, which refuses hidden things before the handler runs
+  session-lock-types.ts  shared: lock status, frames, requests, error codes
+  lock-store.ts        browser: lock state, deadline, pending lock, touches, hidden ids
   rpc-manager.ts       session registry + startRpcSession over RpcProcess (spawn via a Host)
   session-reader.ts    session .jsonl parsing + path cache + buildSessionContext
   session-usage.ts     daemon side: a session's usage from its files whole (the main transcript and every helper transcript, by the Usage page's rules), read incrementally with a reader kept per transcript; the op `readSessionUsage` behind the context panel's full-session totals
@@ -322,6 +333,10 @@ components/
   ShownImagesGallery.tsx  session gallery dialog (newest first) + `useSessionShownImages` (the existing full context route); header entry point in AppShell
   BranchNavigator.tsx in-session branch switcher
   NotificationList.tsx notification history list + Mark all read/Clear actions (mobile right-panel tab, desktop bell popover)
+  NotificationLevelMenuItems.tsx  the four level rows in a session's and a workspace's "…" menu
+  LockButton.tsx      padlock in the sidebar header: set up, lock, unlock; count of protected sessions working and a needs-you dot
+  PinDialog.tsx       PIN dialogs (set, unlock, change); mounted once, opened by `openPinDialog`
+  ProtectMenuItem.tsx "Protect" / "Remove protection" in the "…" menus
   NotificationBell.tsx desktop top-bar bell: unread badge + floating NotificationList popover
   ConnectionDiagnostics.tsx right-panel Connection tab: transport in use, status, latency stats (opt-in, Settings → Interface & Behavior)
   ChatMinimap.tsx     scroll minimap alongside the message list
@@ -389,7 +404,8 @@ bunfig.toml           Bun dev-server bundling: tailwind plugin and the OMP_WEB_P
 ### Adding an API route
 1. Create `app/api/<path>/route.ts` exporting `GET`/`POST`/`PUT`/`PATCH`/`DELETE` handlers (plain `Request` → `Response`; dynamic segments `[id]`, catch-all `[...path]`).
 2. Add one `import * as x from "@/app/api/<path>/route"` and one entry to `ROUTE_MODULES` in `server/routes.ts`; the key is the directory under `app/api` (`"sessions/[id]"`).
-3. `server/routes.test.ts` fails when the table and the files on disk differ, and when a route module exports anything but method handlers.
+3. Say in `lib/session-lock-routes.ts` what the route names: `open` (nothing protected can come out), `list` (the handler filters with `lockViewFor(requestOwner(req))`), or the extractor of its session id, path, project or pool. `lib/session-lock-routes.test.mjs` fails for a route without an entry.
+4. `server/routes.test.ts` fails when the table and the files on disk differ, and when a route module exports anything but method handlers.
 
 The table is static imports, not a runtime glob, so `bun build --compile` (`scripts/build-binary.ts`) bundles every handler. `dispatch` answers HEAD from `GET`, OPTIONS and a missing method (405 with `allow`), passes `params` as a promise (plus `disableIdleTimeout`, below), and turns a throw into a 500 JSON body.
 
@@ -2555,6 +2571,19 @@ during the wait.
   to `/login?next=/?session=…`, and `LoginForm` returns there (only `/?…`
   targets are accepted). The worker navigates non-app windows to the session
   URL; the app falls back to that URL when `/api/sessions` cannot be read.
+
+### Notification levels (`lib/notification-levels.ts`, `/api/notification-levels`)
+- One level per session id and per workspace key; the first one set wins: session, workspace, then the device's own types. `all`, `attention` and `off` replace the device's types, but a device with `enabled: false` stays silent.
+- Decided on the server in `notification-hub.ts` (push, toast and system card) and for the completion sound in `hooks/useAgentSession-stream.ts`. A silenced event is recorded in the history as already read.
+- A workspace is marked under its first key (`workspaceMarkKeys`) and found under any. A fork does not inherit its source's level.
+
+### Session lock (`lib/session-lock*.ts`, `lib/lock-store.ts`, `docs/specs/2027-01-01-session-lock-design.md`)
+- **A browser is its sign-in** (`requestOwner`, the session cookie). Who is unlocked lives in server memory only, so a restart locks everyone. Without a sign-in password or behind a trusted proxy all browsers are one owner.
+- **Two layers on the server.** `lockGate` (in `server/app.ts`) refuses a request that names something hidden with 423 `session_locked`, by the table in `session-lock-routes.ts`; handlers of `list` routes filter their own answer. Live channels check at subscribe and end on a lock (`setHiddenCheck`), list channels send again (`setLockListener`), and every browser-link command passes the gate before it runs.
+- **The server's own work is never locked**: outbox, wake-ups, auto-resume, GitHub watches and title generation use the unfiltered lists. Don't call `lockViewFor` there.
+- **Agents** count as unlocked while any browser is; protected sessions always see each other. Forks, branches and `new_session` inherit the mark; a failed mark write is logged and never breaks the fork.
+- **Browser**: protected ids (no names) stay in `localStorage["omp-web:lock"]` while locked, so a reload draws nothing hidden and IndexedDB refuses their copies. Every list answer carries the lock state; an answer of the other state is dropped (`epoch`). Unread marks, tabs, pins and drafts of hidden sessions are kept, not shown: never write a filtered list back over the full one.
+- **The PIN** is stored as a scrypt hash like the sign-in password. `ompweb reset-pin` writes a new one from outside; the server sees the changed file, locks everyone and ends the wrong-PIN wait.
 
 ### Offline shell, session cache and phone keyboard (`public/sw.js`, `lib/app-worker.ts`, `lib/session-cache.ts`, `hooks/useSoftKeyboardOpen.ts`)
 - **The service worker (`public/sw.js`) is one file with two jobs**: notifications/outbox (above) and the offline shell. `scripts/build-client.ts` writes `dist/sw.js` from it, replacing `__OMPWEB_SHELL_VERSION__` (it must occur exactly once; `stampServiceWorker` throws otherwise) with the first 12 hex of sha256 over the built `index.html` and the bundle names (`scripts/shell-version.ts`). `server/http.ts` serves `dist` before `public`, so the stamped copy is what `/sw.js` returns. Every build with changed client code is a new worker version. A worker whose version is not 12 hex (a development server, `public/sw.js` served as is) never calls `respondWith`: nothing is cached in dev.
