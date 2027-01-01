@@ -1201,9 +1201,14 @@ export function AppShell({ appName }: { appName: string }) {
   const [activityHost, setActivityHost] = useState<HTMLDivElement | null>(null);
   // Stable ref callback: RightPanel memoizes on its props, and the host must not detach per render.
   const activityHostRef = useCallback((element: HTMLDivElement | null) => setActivityHost(element), []);
-  const activityPanelOpen = !isMobile && rightPanelOpen && rightView === "activity" && !settingsTab;
+  const activityPanelOpen = rightPanelOpen && rightView === "activity" && !settingsTab;
   // Closes an open message box or an armed Stop in the Activity tab; says whether there was one.
   const activityEscapeRef = useRef<(() => boolean) | null>(null);
+  // Back and Escape (the compact right panel's dialog) let an open message box or armed Stop in the Activity tab take the
+  // key first; only then does the panel close.
+  const closePanelWithActivityEscape = useCallback(() => {
+    if (!activityEscapeRef.current?.()) closeRightPanel();
+  }, [closeRightPanel]);
   // The chat's work popover reports its close function so the browser's Back closes it first on phones.
   const [workPanelClose, setWorkPanelClose] = useState<(() => void) | null>(null);
   const handleWorkPanelChange = useCallback((close: (() => void) | null) => setWorkPanelClose(() => close), []);
@@ -1217,7 +1222,6 @@ export function AppShell({ appName }: { appName: string }) {
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   useEffect(() => {
     if (!isMobile) setRightView((view) => view === "notifications" ? "explorer" : view);
-    else setRightView((view) => view === "activity" ? "explorer" : view);
   }, [isMobile]);
   // Settings covers the top bar: its popover and dropdowns must not linger over it or take its Escape.
   useEffect(() => {
@@ -1248,7 +1252,7 @@ export function AppShell({ appName }: { appName: string }) {
   const [rightPanelMounted, setRightPanelMounted] = useState(false);
   const rightPanelIsModal = isCompactOverlay && rightPanelMounted && rightPanelOpen && !settingsTab;
   const rightPanelRef = useModalDialog<HTMLDivElement>({
-    onClose: () => { if (!activityEscapeRef.current?.()) closeRightPanel(); },
+    onClose: closePanelWithActivityEscape,
     active: rightPanelIsModal,
   });
   const attachRightPanel = useCallback((element: HTMLDivElement | null) => {
@@ -2182,7 +2186,7 @@ export function AppShell({ appName }: { appName: string }) {
     sidebarOpen,
     setSidebarOpen,
     panelOpen: rightPanelIsModal || workPanelClose !== null,
-    closePanel: workPanelClose ?? closeRightPanel,
+    closePanel: workPanelClose ?? closePanelWithActivityEscape,
     settingsOpen,
     closeSettings,
     url: searchParams.toString(),

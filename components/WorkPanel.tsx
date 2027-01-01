@@ -8,7 +8,7 @@ import type { SubagentActivityEvent, SubagentInfo } from "@/lib/subagent-types";
 import { countNestedSubagents, formatCost, formatTokens, shortModel } from "@/lib/subagent-format";
 import type { TodoItem, TodoPhase } from "@/lib/pi-types";
 import type { SessionWakeup } from "@/lib/types";
-import { formatWakeupWhen, hasWork, isWakeupToday, wakeupCountdown, wakeupSummary, type WorkSummary } from "@/lib/work-summary";
+import { formatWakeupWhen, hasWork, isWakeupToday, pillShowsWakeTime, wakeupCountdown, wakeupSummary, type WorkSummary } from "@/lib/work-summary";
 import { getMenuBoundary } from "@/lib/menu-boundary";
 import { formatTurnDuration } from "@/lib/turn-stats";
 import { useIsMobile } from "@/hooks/useIsMobile";
@@ -125,8 +125,9 @@ function subagentClock(running: SubagentInfo[]): PillClock | null {
 }
 
 /** Ticks in its own leaf, so a second passing renders nothing else: the same interval and formatter as the run status
- * line in the transcript (ChatWindow-live-tail's ElapsedTime), with the separator kept with the time. */
-function PillElapsed({ since, floorMs = 1_000 }: { since: number; floorMs?: number }) {
+ * line in the transcript (ChatWindow-live-tail's ElapsedTime), with the separator kept with the time. `onDigits` fires
+ * only when the count of digits changes, so the row re-decides its wake-up time fit when the clock's width does. */
+function PillElapsed({ since, floorMs = 1_000, onDigits }: { since: number; floorMs?: number; onDigits?: (digits: number) => void }) {
   const [now, setNow] = useState(() => Date.now());
   // A new clock origin (another run or subagent) shows its own time at once, not the last tick's.
   useEffect(() => { setNow(Date.now()); }, [since, floorMs]);
@@ -135,12 +136,20 @@ function PillElapsed({ since, floorMs = 1_000 }: { since: number; floorMs?: numb
     return () => clearInterval(timer);
   }, []);
   const text = formatTurnDuration(Math.max(floorMs, now - since));
+  const digits = text === null ? 0 : [...text].filter((char) => char >= "0" && char <= "9").length;
+  const lastDigitsRef = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (lastDigitsRef.current === digits) return;
+    lastDigitsRef.current = digits;
+    onDigits?.(digits);
+  }, [digits, onDigits]);
   return text === null ? null : <span className="work-pill-time"> · {text}</span>;
 }
 
 /** The one row above the composer, 34 px in every state: a centred pill while something is under way, else a quiet full-width
  * summary, with the composer's chevron and goal icon overlaid at its right end like the old cards' headers. A tap opens (or
- * closes) the in-chat work popover; the Activity tab stays reachable through the right panel. */
+ * closes) the in-chat work popover; the Activity tab stays reachable through the right panel. The pill's visible text is
+ * short ("3 working · 5 of 9", "5 of 9: …"); its title and accessible name keep the full words and the wake-up sentence. */
 export function WorkRow({ summary, wakeups = [], wakeupsPaused = false, still = false, isMobile, panelOpen = false, onTogglePanel, onRowKeyDown, rowRef, runStartedAt, liveStatus = null, onMinimize, onShowGoal }: WorkRowProps) {
   const { t, tn, locale } = useI18n();
   const controlWidth = isMobile ? CONTROL_WIDTH_MOBILE : CONTROL_WIDTH;
@@ -148,38 +157,111 @@ export function WorkRow({ summary, wakeups = [], wakeupsPaused = false, still = 
   const wakes = useMemo(() => wakeupSummary(wakeups), [wakeups]);
   const wakeNow = useWakeupNow(wakeups, wakeupsPaused);
   const nextWake = wakes.next;
-  let wakeupText: string | null = null;
-  let wakeupTitle: string | undefined;
-  if (nextWake) {
-    if (wakeupsPaused) wakeupText = t("work.wakeupPaused");
-    else if (nextWake.dueAt <= wakeNow) wakeupText = t("work.wakingUp");
-    else {
-      wakeupText = wakesUpLabel(nextWake.dueAt, wakeNow, { t, locale });
-      wakeupTitle = new Date(nextWake.dueAt).toLocaleString(locale);
-    }
-    if (wakes.more > 0) wakeupText += ` ${t("work.wakeupMore", { count: wakes.more })}`;
-  }
-  const parts: string[] = [];
-  if (summary.total > 0) parts.push(tn("work.tasksDone", summary.total, { done: summary.done, total: summary.total }));
-  if (summary.finished.length > 0) parts.push(tn("work.finished", summary.finished.length));
-  if (summary.failed.length > 0) parts.push(tn("work.failed", summary.failed.length));
-  const otherText = parts.join(" · ");
-  const noteLine = !wakeupsPaused && nextWake && nextWake.dueAt > wakeNow && !otherText
+  const wakeDue = !!nextWake && nextWake.dueAt <= wakeNow;
+  const wakeMore = wakes.more > 0 ? ` ${t("work.wakeupMore", { count: wakes.more })}` : "";
+  const wakeWhen = nextWake && !wakeupsPaused && !wakeDue ? formatWakeupWhen(nextWake.dueAt, wakeNow, locale, t("work.wakeupTomorrow")) : null;
+  const wakeupTitle = nextWake && !wakeupsPaused && !wakeDue ? new Date(nextWake.dueAt).toLocaleString(locale) : undefined;
+  // The full sentence: the title and accessible name, and the whole quiet row when only wake-ups are shown.
+  const wakeSentence = nextWake
+    ? wakeupsPaused ? t("work.wakeupPaused") : wakeDue ? t("work.wakingUp") : `${wakesUpLabel(nextWake.dueAt, wakeNow, { t, locale })}${wakeMore}`
+    : null;
+  const wakeupText = wakeSentence;
+  // The pill's short wake text: the time alone (or `Waking up…`); the paused pill keeps only its icon.
+  const pillWakeText = nextWake && !wakeupsPaused ? (wakeDue ? t("work.wakingUp") : wakeWhen) : null;
+  // The stopped row's short wake text when tasks or subagents sit beside it.
+  const stoppedWakeText = nextWake
+    ? wakeupsPaused ? t("work.pausedShort") : wakeDue ? t("work.wakingUp") : `${wakeWhen}${wakeMore}`
+    : null;
+  const fullParts: string[] = [];
+  if (summary.total > 0) fullParts.push(tn("work.tasksDone", summary.total, { done: summary.done, total: summary.total }));
+  if (summary.finished.length > 0) fullParts.push(tn("work.finished", summary.finished.length));
+  if (summary.failed.length > 0) fullParts.push(tn("work.failed", summary.failed.length));
+  const otherText = fullParts.join(" · ");
+  const shortParts: string[] = [];
+  if (summary.total > 0) shortParts.push(tn("work.tasksDoneShort", summary.total, { done: summary.done, total: summary.total }));
+  if (summary.finished.length > 0) shortParts.push(tn("work.finishedShort", summary.finished.length));
+  if (summary.failed.length > 0) shortParts.push(tn("work.failed", summary.failed.length));
+  const otherShortText = shortParts.join(" · ");
+  const noteLine = !wakeupsPaused && nextWake && !wakeDue && !otherText
     ? nextWake.note.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? ""
     : "";
-  const summaryText = [wakeupText, otherText, noteLine].filter(Boolean).join(" · ");
+  const summaryText = [wakeupText, noteLine].filter(Boolean).join(" · ");
+  const mixedLabel = [otherText, wakeSentence].filter(Boolean).join(" · ");
   const allDone = summary.total > 0 && summary.done === summary.total;
   // No subagent, the run itself on a task: the pill names the task instead of counting workers.
   const shown = summary.current ?? summary.tasks[summary.position - 1] ?? null;
-  const taskText = summary.total > 0 ? t("work.taskOf", { position: summary.position, total: summary.total }) : null;
-  const pillText = summary.running.length > 0
-    ? `${tn("work.working", summary.running.length)}${taskText ? ` · ${taskText}` : ""}`
+  const taskOf = summary.total > 0 ? t("work.taskOf", { position: summary.position, total: summary.total }) : null;
+  const taskProgress = summary.total > 0 ? t("work.taskProgress", { position: summary.position, total: summary.total }) : null;
+  const taskNowShort = summary.total > 0 ? t("work.taskNowShort", { position: summary.position, total: summary.total }) : "";
+  const workingText = summary.running.length > 0 ? tn("work.working", summary.running.length) : "";
+  const pillFull = summary.running.length > 0
+    ? `${workingText}${taskOf ? ` · ${taskOf}` : ""}`
     : summary.total > 0 ? `${t("work.taskNow", { position: summary.position, total: summary.total })} ${shown?.content ?? ""}` : "";
+  const pillLabel = [pillFull, wakeSentence].filter(Boolean).join(" · ");
   // During a run the pill shares the run status line's clock; with no run status line it falls back to the earliest
   // running subagent; a saved copy shows no time at all.
   const clock: PillClock | null = still ? null
     : runStartedAt === undefined ? subagentClock(summary.running)
     : runStartedAt === null ? null : { since: runStartedAt, floorMs: 1_000 };
+  const showPill = !liveStatus && summary.working;
+  const [showWakeTime, setShowWakeTime] = useState(false);
+  const [elapsedDigits, setElapsedDigits] = useState(0);
+  const pillRef = useRef<HTMLButtonElement | null>(null);
+  const ellipsisRef = useRef<HTMLSpanElement | null>(null);
+  const wakeProbeRef = useRef<HTMLSpanElement | null>(null);
+  const setPillRef = useCallback((node: HTMLButtonElement | null) => {
+    pillRef.current = node;
+    if (rowRef) rowRef.current = node;
+  }, [rowRef]);
+  // Measure in a layout effect (before paint) so no frame shows the wrong state. The hidden probe holds the wake-up time
+  // whether or not it is on screen: the decision reads the full width every time and cannot oscillate with its own result.
+  useLayoutEffect(() => {
+    const pillEl = pillRef.current;
+    const probe = wakeProbeRef.current;
+    if (!pillEl || !probe || !showPill || !nextWake || wakeupsPaused) return;
+    const px = (value: string) => {
+      const parsed = parseFloat(value);
+      return Number.isFinite(parsed) ? parsed : 0;
+    };
+    // Rects are painted pixels under --ui-scale's zoom; offset/client widths fall back for a layout that only exposes
+    // those (and read the same unscaled CSS pixels when a rect is empty).
+    const scale = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ui-scale")) || 1;
+    const widthOf = (element: HTMLElement) => {
+      const rect = element.getBoundingClientRect().width;
+      return rect > 0 ? rect / scale : element.offsetWidth;
+    };
+    const measure = () => {
+      const row = pillEl.parentElement;
+      if (!row) return;
+      const rowRect = row.getBoundingClientRect().width;
+      const rowWidth = rowRect > 0 ? rowRect / scale : row.clientWidth;
+      const style = getComputedStyle(pillEl);
+      const available = rowWidth - room * 2 - px(style.paddingLeft) - px(style.paddingRight) - px(style.borderLeftWidth) - px(style.borderRightWidth);
+      let fixed = 0;
+      let text = 0;
+      for (const child of Array.from(pillEl.children)) {
+        if (!(child instanceof HTMLElement)) continue;
+        if (child === ellipsisRef.current) {
+          text = child.scrollWidth || widthOf(child);
+          continue;
+        }
+        if (child === wakeProbeRef.current || child.classList.contains("work-pill-wake-time")) continue;
+        const childStyle = getComputedStyle(child);
+        fixed += widthOf(child) + px(childStyle.marginLeft) + px(childStyle.marginRight);
+      }
+      const fits = pillShowsWakeTime({ available, fixed, text, time: widthOf(probe) });
+      setShowWakeTime((previous) => (previous === fits ? previous : fits));
+    };
+    measure();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    const row = pillEl.parentElement;
+    if (row) observer?.observe(row);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [showPill, nextWake, wakeupsPaused, wakeDue, wakeNow, wakeWhen, pillWakeText, workingText, taskOf, taskProgress, taskNowShort, shown?.content, elapsedDigits, clock?.since, clock?.floorMs, room]);
   const buttonProps = {
     type: "button" as const,
     className: "ui-focus-ring work-row-button",
@@ -189,7 +271,7 @@ export function WorkRow({ summary, wakeups = [], wakeupsPaused = false, still = 
     "aria-controls": WORK_POPOVER_ID,
   };
   // The divider belongs to the full-width card: beside the pill it would stand alone.
-  const pill = !liveStatus && summary.working;
+  const pill = showPill;
   const controlStyle = { position: "absolute", top: 1, width: controlWidth, height: CARD_HEADER_HEIGHT, padding: 0, border: "none", borderLeft: pill ? "none" : "1px solid var(--border)", borderRadius: 0 } as const;
   return (
     // Fixed height in every state (pill, summary, live status), so the chat never moves at a run's start or end.
@@ -203,30 +285,53 @@ export function WorkRow({ summary, wakeups = [], wakeupsPaused = false, still = 
           <ChevronRight size={13} strokeWidth={1.8} className="work-chevron" aria-hidden />
         </button>
       ) : summary.working ? (
-        <button {...buttonProps} ref={rowRef} className={`${buttonProps.className} work-pill${still ? " is-still" : ""}`} title={pillText}>
+        <button {...buttonProps} ref={setPillRef} className={`${buttonProps.className} work-pill${still ? " is-still" : ""}`} title={pillLabel} aria-label={pillLabel}>
           <span aria-hidden className={`work-spinner${still ? " is-still" : ""}`} />
           {summary.running.length > 0 ? (
             <>
-              <b>{tn("work.working", summary.running.length)}</b>
-              {taskText ? <span className="work-pill-task"> · {taskText}</span> : null}
+              <b>{workingText}</b>
+              {taskProgress ? <span className="work-pill-task"> · {taskProgress}</span> : null}
             </>
           ) : (
             <>
-              <b>{t("work.taskNow", { position: summary.position, total: summary.total })}</b>
-              <span className="work-ellipsis"> {shown?.content}</span>
+              <b>{taskNowShort}</b>
+              <span ref={ellipsisRef} className="work-ellipsis"> {shown?.content}</span>
             </>
           )}
-          {clock ? <PillElapsed since={clock.since} floorMs={clock.floorMs} /> : null}
+          {clock ? <PillElapsed since={clock.since} floorMs={clock.floorMs} onDigits={setElapsedDigits} /> : null}
+          {nextWake ? (
+            <>
+              <span className={`work-pill-wake-lead${wakeupsPaused ? " is-paused" : ""}`}> · <AlarmClock size={12} strokeWidth={1.8} aria-hidden /></span>
+              {pillWakeText && showWakeTime ? <span className="work-pill-wake-time">{pillWakeText}</span> : null}
+              {pillWakeText ? <span ref={wakeProbeRef} className="work-pill-wake-time work-pill-wake-probe" data-wake={pillWakeText} aria-hidden="true" /> : null}
+            </>
+          ) : null}
         </button>
       ) : (
-        <button {...buttonProps} ref={rowRef} className={`${buttonProps.className} work-quiet${allDone ? "" : " is-unfinished"}${wakeupText ? " is-wakeup" : ""}`} title={summaryText}>
-          {wakeupText ? <AlarmClock size={14} strokeWidth={1.8} className="work-icon" aria-hidden /> : allDone ? <Check size={14} strokeWidth={1.9} className="work-icon" aria-hidden /> : <ListChecks size={14} strokeWidth={1.8} className="work-icon" aria-hidden />}
-          <span className="work-ellipsis">
-            {wakeupText ? <span data-wakeup-time={wakeupTitle ? "" : undefined} title={wakeupTitle}>{wakeupText}</span> : null}
-            {wakeupText && otherText ? " · " : null}
-            {otherText}
-            {noteLine ? <>{wakeupText ? " · " : null}{noteLine}</> : null}
-          </span>
+        <button
+          {...buttonProps}
+          ref={rowRef}
+          className={`${buttonProps.className} work-quiet${allDone ? "" : " is-unfinished"}${wakeupText && !otherText ? " is-wakeup" : ""}`}
+          title={otherText ? mixedLabel : summaryText}
+          aria-label={otherText ? mixedLabel : undefined}
+        >
+          {!otherText && wakeupText ? <AlarmClock size={14} strokeWidth={1.8} className="work-icon" aria-hidden /> : allDone ? <Check size={14} strokeWidth={1.9} className="work-icon" aria-hidden /> : <ListChecks size={14} strokeWidth={1.8} className="work-icon" aria-hidden />}
+          {otherText ? (
+            <span className="work-quiet-summary">
+              <span className="work-ellipsis">{otherShortText}</span>
+              {nextWake ? (
+                <span className="work-quiet-wake">
+                  <span aria-hidden="true"> · <AlarmClock size={12} strokeWidth={1.8} /></span>
+                  <span data-wakeup-time={wakeupTitle ? "" : undefined} title={wakeupsPaused ? t("work.wakeupPaused") : wakeupTitle}>{stoppedWakeText}</span>
+                </span>
+              ) : null}
+            </span>
+          ) : (
+            <span className="work-ellipsis">
+              {wakeupText ? <span data-wakeup-time={wakeupTitle ? "" : undefined} title={wakeupTitle}>{wakeupText}</span> : null}
+              {noteLine ? <>{wakeupText ? " · " : null}{noteLine}</> : null}
+            </span>
+          )}
           <ChevronRight size={13} strokeWidth={1.8} className="work-chevron" aria-hidden />
         </button>
       )}

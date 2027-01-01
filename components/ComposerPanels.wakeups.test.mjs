@@ -40,33 +40,40 @@ function bodyProps(overrides = {}) {
   };
 }
 
-test("the quiet row shows today, tomorrow, weekday, date, several, past due, paused and the note only", (t) => {
+test("the quiet row with tasks uses short words before the wake part, keeps full words in its name, and still shows a lone wake-up as before", (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: FIXED.getTime() });
   const dueToday = at(30, 23, 50);
   const completed = plan(9, 9);
   const view = render(React.createElement(ComposerPanels, { todoPhases: completed, subagents: [], wakeups: [wakeup("today", dueToday)] }));
-  assert.equal(rowButton(view).textContent, "Wakes up at 11:50 PM · 9 of 9 tasks done");
-  assert.ok(rowButton(view).querySelector("svg.lucide-alarm-clock"), "a wake-up comes first, with its alarm clock");
+  assert.equal(rowButton(view).textContent, "9 of 9 done · 11:50 PM");
+  assert.equal(rowButton(view).title, "9 of 9 tasks done · Wakes up at 11:50 PM");
+  assert.equal(rowButton(view).getAttribute("aria-label"), "9 of 9 tasks done · Wakes up at 11:50 PM");
+  assert.ok(rowButton(view).querySelector("svg.lucide-check"), "the check leads, not the alarm clock");
+  assert.ok(rowButton(view).querySelector(".work-quiet-wake svg.lucide-alarm-clock"), "the wake part carries the alarm clock");
 
   view.rerender(React.createElement(ComposerPanels, { todoPhases: completed, subagents: [], wakeups: [wakeup("tomorrow", at(31, 7, 0))] }));
-  assert.equal(rowButton(view).textContent, "Wakes up tomorrow 07:00 AM · 9 of 9 tasks done");
+  assert.equal(rowButton(view).textContent, "9 of 9 done · tomorrow 07:00 AM");
+  assert.equal(rowButton(view).title, "9 of 9 tasks done · Wakes up tomorrow 07:00 AM");
 
   view.rerender(React.createElement(ComposerPanels, { todoPhases: completed, subagents: [], wakeups: [wakeup("weekday", new Date(2027, 0, 2, 7, 0).getTime())] }));
-  assert.equal(rowButton(view).textContent, "Wakes up Sat 07:00 AM · 9 of 9 tasks done");
+  assert.equal(rowButton(view).textContent, "9 of 9 done · Sat 07:00 AM");
+  assert.equal(rowButton(view).title, "9 of 9 tasks done · Wakes up Sat 07:00 AM");
 
   view.rerender(React.createElement(ComposerPanels, { todoPhases: completed, subagents: [], wakeups: [wakeup("date", new Date(2027, 0, 20, 7, 0).getTime())] }));
-  assert.equal(rowButton(view).textContent, "Wakes up Jan 20 07:00 AM · 9 of 9 tasks done");
+  assert.equal(rowButton(view).textContent, "9 of 9 done · Jan 20 07:00 AM");
+  assert.equal(rowButton(view).title, "9 of 9 tasks done · Wakes up Jan 20 07:00 AM");
 
   view.rerender(React.createElement(ComposerPanels, {
     todoPhases: completed,
     subagents: [],
     wakeups: [wakeup("one", dueToday), wakeup("two", at(30, 23, 55)), wakeup("three", at(30, 23, 58))],
   }));
-  assert.equal(rowButton(view).textContent, "Wakes up at 11:50 PM +2 · 9 of 9 tasks done");
+  assert.equal(rowButton(view).textContent, "9 of 9 done · 11:50 PM +2");
+  assert.equal(rowButton(view).title, "9 of 9 tasks done · Wakes up at 11:50 PM +2");
 
   view.rerender(React.createElement(ComposerPanels, { todoPhases: [], subagents: [], wakeups: [wakeup("note", dueToday, "Check the deploy\nSecond line")] }));
   assert.equal(rowButton(view).textContent, "Wakes up at 11:50 PM · Check the deploy");
-  assert.ok(rowButton(view).querySelector("svg.lucide-alarm-clock"), "a wake-up alone carries the alarm clock");
+  assert.ok(rowButton(view).querySelector("svg.lucide-alarm-clock"), "a wake-up alone keeps the full wording and the alarm clock");
   assert.equal(view.container.querySelector("[data-work-row]").style.height, "34px");
 
   view.rerender(React.createElement(ComposerPanels, { todoPhases: [], subagents: [], wakeups: [wakeup("note", dueToday, "Check the deploy")], still: true }));
@@ -76,33 +83,98 @@ test("the quiet row shows today, tomorrow, weekday, date, several, past due, pau
   assert.equal(rowButton(view).textContent, "Waking up…");
 
   view.rerender(React.createElement(ComposerPanels, { todoPhases: completed, subagents: [], wakeups: [wakeup("paused", dueToday)], wakeupsPaused: true }));
-  assert.equal(rowButton(view).textContent, "Wake-up paused, Agent tools are off · 9 of 9 tasks done");
+  assert.equal(rowButton(view).textContent, "9 of 9 done · paused");
+  assert.equal(rowButton(view).title, "9 of 9 tasks done · Wake-up paused, Agent tools are off");
+  assert.equal(rowButton(view).querySelector(".work-quiet-wake > span:last-child").getAttribute("title"), "Wake-up paused, Agent tools are off");
 });
 
-test("while work runs the pill is unchanged and the wake-up stays out of it", () => {
-  const withWakeup = render(React.createElement(ComposerPanels, {
-    todoPhases: plan(4, 9),
-    subagents: [],
-    runActive: true,
-    wakeups: [wakeup("w", Date.now() + 3_600_000)],
+test("the stopped row with tasks and subagents keeps short words and a never-cut wake part; its name keeps the full words", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: FIXED.getTime() });
+  const dueAt = at(30, 23, 50);
+  const done = Array.from({ length: 94 }, (_, index) => ({ id: `Done${index}`, agent: "explore", index, status: index < 2 ? "failed" : "completed", source: "live" }));
+  const view = render(React.createElement(ComposerPanels, {
+    todoPhases: plan(10, 10),
+    subagents: done,
+    wakeups: [wakeup("w", dueAt)],
   }));
-  const plain = render(React.createElement(ComposerPanels, { todoPhases: plan(4, 9), subagents: [], runActive: true }));
-  const first = rowButton(withWakeup);
-  const second = rowButton(plain);
-  assert.ok(first.classList.contains("work-pill"));
-  assert.equal(first.textContent, second.textContent);
-  assert.equal(first.title, second.title);
-  assert.equal(first.className, second.className);
-  assert.equal(first.innerHTML, second.innerHTML);
+  const button = rowButton(view);
+  assert.equal(button.textContent, "10 of 10 done · 94 subs finished · 2 failed · 11:50 PM");
+  assert.equal(button.title, "10 of 10 tasks done · 94 subagents finished · 2 failed · Wakes up at 11:50 PM");
+  assert.equal(button.getAttribute("aria-label"), button.title);
+  assert.ok(button.querySelector("svg.lucide-check"), "a check leads");
+  assert.equal(button.querySelector(".work-icon.lucide-alarm-clock"), null, "the leading icon is no longer the alarm clock");
+  const wake = button.querySelector(".work-quiet-wake");
+  assert.ok(wake, "the wake part sits after the text");
+  assert.equal(wake.parentElement.className, "work-quiet-summary");
 });
 
-test("the row's time carries the full date in its title and the button names the wake-up", (t) => {
+test("stopped row due and paused wake parts: short words, full sentences in the tooltip", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: FIXED.getTime() });
+  const view = render(React.createElement(ComposerPanels, { todoPhases: plan(9, 9), subagents: [], wakeups: [wakeup("late", at(30, 11, 0))] }));
+  assert.equal(rowButton(view).textContent, "9 of 9 done · Waking up…");
+  assert.equal(rowButton(view).title, "9 of 9 tasks done · Waking up…");
+  view.rerender(React.createElement(ComposerPanels, { todoPhases: plan(9, 9), subagents: [], wakeups: [wakeup("paused", at(30, 23, 50))], wakeupsPaused: true }));
+  assert.equal(rowButton(view).textContent, "9 of 9 done · paused");
+  assert.equal(rowButton(view).title, "9 of 9 tasks done · Wake-up paused, Agent tools are off");
+  assert.ok(rowButton(view).querySelector("svg.lucide-check"), "the check still leads while paused");
+});
+
+test("while work runs the pill ends with the wake-up's alarm clock and (when measured to fit) its time", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: FIXED.getTime() });
+  const dueAt = at(30, 23, 50);
+  const running = [
+    { id: "r1", agent: "explore", index: 0, status: "started", source: "live" },
+    { id: "r2", agent: "explore", index: 1, status: "started", source: "live" },
+  ];
+  const renderWith = (props) => render(React.createElement(ComposerPanels, { todoPhases: plan(4, 9), subagents: running, runActive: true, wakeups: [wakeup("w", dueAt)], ...props }));
+  const view = renderWith();
+  const button = rowButton(view);
+  assert.ok(button.classList.contains("work-pill"));
+  assert.equal(button.title, "2 working · task 5 of 9 · Wakes up at 11:50 PM");
+  assert.equal(button.getAttribute("aria-label"), button.title, "the accessible name keeps the full words plus the wake-up sentence");
+  assert.ok(button.querySelector(".work-pill-wake-lead svg.lucide-alarm-clock"), "the alarm clock stays");
+  assert.equal(button.querySelector(".work-pill-wake-time:not(.work-pill-wake-probe)"), null, "not measured in jsdom: icon only");
+  assert.equal(button.querySelector(".work-pill-wake-probe").getAttribute("data-wake"), "11:50 PM", "the hidden probe always holds the time");
+  // Measured to fit: the time joins the pill after the icon.
+  const rowEl = button.parentElement;
+  Object.defineProperty(rowEl, "clientWidth", { configurable: true, value: 500 });
+  for (const child of button.children) {
+    if (child.classList.contains("work-pill-wake-probe")) Object.defineProperty(child, "offsetWidth", { configurable: true, value: 60 });
+    else if (!child.classList.contains("work-ellipsis")) Object.defineProperty(child, "offsetWidth", { configurable: true, value: 20 });
+  }
+  act(() => { window.dispatchEvent(new Event("resize")); });
+  assert.equal(button.querySelector(".work-pill-wake-time:not(.work-pill-wake-probe)").textContent, "11:50 PM");
+  assert.equal(button.textContent, "2 working · 5 of 9 · 11:50 PM");
+  // Narrower than the whole pill: the time goes, the icon never does.
+  Object.defineProperty(rowEl, "clientWidth", { configurable: true, value: 100 });
+  act(() => { window.dispatchEvent(new Event("resize")); });
+  assert.equal(button.querySelector(".work-pill-wake-time:not(.work-pill-wake-probe)"), null);
+  assert.ok(button.querySelector(".work-pill-wake-lead svg.lucide-alarm-clock"), "the icon is never cut or hidden");
+  // Due: the same fit rule governs "Waking up…".
+  view.rerender(React.createElement(ComposerPanels, {
+    todoPhases: plan(4, 9), subagents: running, runActive: true, wakeups: [wakeup("w", at(30, 11, 0))],
+  }));
+  assert.equal(rowButton(view).title, "2 working · task 5 of 9 · Waking up…");
+  assert.equal(rowButton(view).querySelector(".work-pill-wake-probe").getAttribute("data-wake"), "Waking up…");
+  // Paused: the icon alone, dimmed, with the full sentence in the tooltip.
+  view.rerender(React.createElement(ComposerPanels, {
+    todoPhases: plan(4, 9), subagents: running, runActive: true, wakeups: [wakeup("w", dueAt)], wakeupsPaused: true,
+  }));
+  const paused = rowButton(view);
+  assert.equal(paused.title, "2 working · task 5 of 9 · Wake-up paused, Agent tools are off");
+  assert.ok(paused.querySelector(".work-pill-wake-lead.is-paused"));
+  assert.equal(paused.querySelector(".work-pill-wake-probe"), null, "no short text when paused");
+  assert.ok(paused.querySelector("svg.lucide-alarm-clock"));
+});
+
+test("the row's time carries the full date in its title and the button names the wake-up in full words", (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: FIXED.getTime() });
   const dueAt = at(30, 23, 50);
   render(React.createElement(ComposerPanels, { todoPhases: plan(9, 9), subagents: [], wakeups: [wakeup("w", dueAt)] }));
-  const button = screen.getByRole("button", { name: "Wakes up at 11:50 PM · 9 of 9 tasks done" });
+  const button = screen.getByRole("button", { name: "9 of 9 tasks done · Wakes up at 11:50 PM" });
   const time = button.querySelector("[data-wakeup-time]");
   assert.ok(time);
+  assert.equal(time.textContent, "11:50 PM");
   assert.equal(time.getAttribute("title"), new Date(dueAt).toLocaleString("en"));
 });
 

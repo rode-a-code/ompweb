@@ -52,6 +52,23 @@ export function hasWork(todoPhases: TodoPhase[], subagents: SubagentInfo[], wake
   return wakeups.length > 0 || subagents.length > 0 || todoPhases.some((phase) => phase.tasks.length > 0);
 }
 
+/** Widths (CSS px) of the working pill's parts, measured by the row's layout effect. */
+export interface WorkPillFit {
+  /** The pill's content box: the row's width less the overlaid controls' room, padding and border. */
+  available: number;
+  /** Everything that never yields: spinner, labels, elapsed time, the wake-up " · " and its icon. */
+  fixed: number;
+  /** The task text's natural width; 0 when the pill counts workers instead. */
+  text: number;
+  /** The wake-up time's width; 0 without a pending wake-up. */
+  time: number;
+}
+
+/** Whether the working pill shows its wake-up time: the whole pill must fit without cutting anything (the task text included); otherwise the time goes and only the icon stays. It reads the content width with the time always counted, never whether the time is currently on screen, so the decision cannot oscillate. */
+export function pillShowsWakeTime({ available, fixed, text, time }: WorkPillFit): boolean {
+  return available > 0 && fixed + text + time <= available;
+}
+
 export interface WakeupSummary {
   /** Pending wake-ups, soonest first. */
   wakeups: SessionWakeup[];

@@ -52,12 +52,13 @@ test("a side question keeps Copy for the earlier answer when its follow-up ended
   assert.equal(rowOf(view), null, "no row beside it without tasks or subagents");
 });
 
-test("under way with subagents: a pill with the working count and the plan's position", () => {
+test("under way with subagents: a pill with the working count and the plan's position, without the word task", () => {
   renderPanels({ todoPhases: plan(4, 9), subagents: roster(3, 46), runActive: true });
   const button = rowButton({ container: document.body });
   assert.ok(button.classList.contains("work-pill"));
-  assert.equal(button.textContent, "3 working · task 5 of 9");
+  assert.equal(button.textContent, "3 working · 5 of 9");
   assert.equal(button.title, "3 working · task 5 of 9");
+  assert.equal(button.getAttribute("aria-label"), "3 working · task 5 of 9", "accessible name keeps the full words");
   const spinner = button.querySelector(".work-spinner");
   assert.ok(spinner, "a spinner");
   assert.equal(spinner.classList.contains("is-still"), false, "moving");
@@ -66,15 +67,19 @@ test("under way with subagents: a pill with the working count and the plan's pos
 test("under way with no subagent: the pill names the task instead of counting workers", () => {
   renderPanels({ todoPhases: plan(4, 9), runActive: true });
   const button = rowButton({ container: document.body });
-  assert.equal(button.textContent, "Task 5 of 9: task 5");
+  assert.equal(button.textContent, "5 of 9: task 5");
+  assert.equal(button.title, "Task 5 of 9: task 5");
+  assert.equal(button.getAttribute("aria-label"), "Task 5 of 9: task 5");
 });
 
-test("nothing under way, all done: a quiet row with the check, the tasks and the finished subagents, failures included", () => {
+test("nothing under way, all done: a quiet row with the check, short words, failures included, full words for the name", () => {
   renderPanels({ todoPhases: plan(9, 9), subagents: roster(0, 47, 2) });
   const button = rowButton({ container: document.body });
   assert.ok(button.classList.contains("work-quiet"));
   assert.equal(button.classList.contains("is-unfinished"), false);
-  assert.equal(button.textContent, "9 of 9 tasks done · 47 subagents finished · 2 failed");
+  assert.equal(button.textContent, "9 of 9 done · 47 subs finished · 2 failed");
+  assert.equal(button.title, "9 of 9 tasks done · 47 subagents finished · 2 failed");
+  assert.equal(button.getAttribute("aria-label"), "9 of 9 tasks done · 47 subagents finished · 2 failed");
   assert.equal(button.querySelector(".work-spinner"), null);
 });
 
@@ -82,16 +87,20 @@ test("an unfinished plan without a run keeps its place with the list icon", () =
   renderPanels({ todoPhases: plan(4, 13) });
   const button = rowButton({ container: document.body });
   assert.ok(button.classList.contains("is-unfinished"));
-  assert.equal(button.textContent, "4 of 13 tasks done");
+  assert.equal(button.textContent, "4 of 13 done");
+  assert.equal(button.title, "4 of 13 tasks done");
+  assert.equal(button.getAttribute("aria-label"), "4 of 13 tasks done");
 });
 
 test("subagents alone: the count, working or finished, in the right plural form", () => {
   const view = renderPanels({ subagents: roster(3, 10), runActive: true });
   assert.equal(rowButton(view).textContent, "3 working");
   view.rerender(React.createElement(ComposerPanels, { todoPhases: [], subagents: roster(0, 1, 1) }));
-  assert.equal(rowButton(view).textContent, "1 subagent finished · 1 failed");
+  assert.equal(rowButton(view).textContent, "1 sub finished · 1 failed");
+  assert.equal(rowButton(view).title, "1 subagent finished · 1 failed");
   view.rerender(React.createElement(ComposerPanels, { todoPhases: [], subagents: roster(0, 3, 1) }));
-  assert.equal(rowButton(view).textContent, "3 subagents finished · 1 failed");
+  assert.equal(rowButton(view).textContent, "3 subs finished · 1 failed");
+  assert.equal(rowButton(view).title, "3 subagents finished · 1 failed");
 });
 
 test("a live status that is not a run sits in the row instead of its text", () => {
@@ -138,14 +147,15 @@ test("the row toggles the in-chat work popover and points at it", () => {
 test("the pill's time during a run is the run status line's clock, last and out of the title", () => {
   const view = renderPanels({ todoPhases: plan(4, 9), subagents: roster(3, 46), runActive: true, runStartedAt: Date.now() - 72_000 });
   const button = rowButton(view);
-  assert.equal(button.textContent, "3 working · task 5 of 9 · 1m 12s");
+  assert.equal(button.textContent, "3 working · 5 of 9 · 1m 12s");
   assert.equal(button.title, "3 working · task 5 of 9", "the time is not in the tooltip");
+  assert.equal(button.getAttribute("aria-label"), "3 working · task 5 of 9", "the accessible name keeps the full words and no elapsed time");
   assert.equal(button.querySelector("[aria-live]"), null, "no live region");
   assert.equal(button.querySelector(".work-pill-time").textContent, " · 1m 12s");
 
   view.rerender(React.createElement(ComposerPanels, { todoPhases: plan(0, 8), subagents: [], runActive: true, runStartedAt: Date.now() - 52_000 }));
   const taskButton = rowButton(view);
-  assert.equal(taskButton.textContent, "Task 1 of 8: task 1 · 52s");
+  assert.equal(taskButton.textContent, "1 of 8: task 1 · 52s");
   assert.equal(taskButton.title, "Task 1 of 8: task 1");
   const ellipsis = taskButton.querySelector(".work-ellipsis");
   const time = taskButton.querySelector(".work-pill-time");

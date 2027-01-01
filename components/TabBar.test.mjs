@@ -117,17 +117,37 @@ test("Activity is the first pinned tab on desktop, carries its badge, and joins 
   assert.deepEqual(selected, ["explorer", "activity", "activity", "activity"]);
 });
 
-test("a phone has no Activity tab", () => {
+test("on a phone Activity is the first tab before Notifications, carries its badge, and arrows follow the visual order", async () => {
+  const selected = [];
   render(React.createElement(TabBar, {
     tabs: [],
     activeTabId: "",
     onSelectTab: () => {},
     onCloseTab: () => {},
+    activitySelected: false,
+    onSelectActivity: () => selected.push("activity"),
+    activityBadge: 2,
     notificationsSelected: false,
-    onSelectNotifications: () => {},
-    explorerSelected: true,
-    onSelectExplorer: () => {},
+    onSelectNotifications: () => selected.push("notifications"),
+    explorerSelected: false,
+    onSelectExplorer: () => selected.push("explorer"),
   }));
-  assert.equal(screen.queryByRole("tab", { name: translate("tabBar.activity") }), null);
-  assert.equal(document.querySelector('[data-tab-id="activity"]'), null);
+  const tabs = screen.getAllByRole("tab");
+  assert.deepEqual(tabs.map((tab) => tab.getAttribute("data-tab-id")), ["activity", "notifications", "explorer"]);
+  const activity = tabs[0];
+  assert.equal(activity.getAttribute("aria-label"), translate("tabBar.activity"));
+  assert.equal(within(activity).getByText("2").textContent, "2");
+
+  activity.focus();
+  fireEvent.keyDown(activity, { key: "ArrowRight" });
+  await nextFrame();
+  assert.equal(document.activeElement, screen.getByRole("tab", { name: "Notifications" }));
+  assert.deepEqual(selected, ["notifications"]);
+  fireEvent.keyDown(document.activeElement, { key: "ArrowLeft" });
+  await nextFrame();
+  assert.equal(document.activeElement, activity);
+  assert.deepEqual(selected, ["notifications", "activity"]);
+  fireEvent.keyDown(document.activeElement, { key: "Home" });
+  await nextFrame();
+  assert.equal(document.activeElement, activity);
 });

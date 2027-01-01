@@ -44,6 +44,8 @@ const finishedTurn = () => [
 /** The same turn while its step still runs. */
 const runningTurn = () => finishedTurn().slice(0, 3);
 let transcript = viewOf([question]);
+/** What `/api/sessions/s1/subagents` answers (on-disk history). */
+let subagentsAnswer = [];
 
 /** Every request, as "METHOD /path", in order. */
 const requests = [];
@@ -64,7 +66,7 @@ async function fetchStub(url, init = {}) {
   if (method === "GET" && u.pathname === "/api/worktrees") return Response.json({ isGit: false, isTopLevel: false, worktrees: [] });
   if (method === "GET" && u.pathname.startsWith("/api/git/")) return Response.json(u.pathname.endsWith("/status") ? { isGitRepository: false, repositoryRoot: null, files: [] } : { supported: false });
   if (u.pathname === "/api/sessions/s1/state") return Response.json({ running: false, state: {}, outboxScope: "test-scope" });
-  if (u.pathname === "/api/sessions/s1/subagents") return Response.json({ subagents: [] });
+  if (u.pathname === "/api/sessions/s1/subagents") return Response.json({ subagents: subagentsAnswer });
   if (u.pathname === "/api/sessions/s1/context") {
     // A catch-up read (a run elsewhere, a file that changed) answers with one replacement page.
     if (u.searchParams.has("sync")) {
@@ -107,6 +109,7 @@ beforeEach(() => {
   projectsAnswer = WORKSPACES;
   requests.length = 0;
   transcript = viewOf([question]);
+  subagentsAnswer = [];
   globalThis.indexedDB = fakeIndexedDB();
   localStorage.clear();
   sessionStorage.clear();
@@ -403,4 +406,95 @@ test("on a phone the work popover closes with the browser's Back", async () => {
   await act(async () => { await sleep(100); });
   await act(async () => { window.history.back(); await sleep(250); });
   assert.equal(view.container.querySelector(".work-popover"), null, "Back closes it");
+});
+
+// ---- The right panel's Activity tab on a phone -------------------------------------------------------
+
+test("on a phone the Activity tab is first in the right panel and opens the same work body", async () => {
+  phone = true;
+  transcript = viewOf([question], [{ name: "Build", tasks: [{ content: "task one", status: "in_progress" }] }]);
+  const view = await mount();
+  await click(view, ".shell-panel-opener");
+  await waitFor(() => assert.ok(view.container.querySelector(".right-panel-container")));
+  const panel = view.container.querySelector(".right-panel-container");
+  const tabs = within(panel).getAllByRole("tab");
+  assert.equal(tabs[0].getAttribute("data-tab-id"), "activity", "first in the row, before Notifications");
+  assert.equal(tabs[1].getAttribute("data-tab-id"), "notifications");
+  assert.equal(tabs[0].getAttribute("aria-selected"), "false", "never opens by itself");
+  await click(view, '[data-tab-id="activity"]');
+  assert.equal(view.container.querySelector('[data-tab-id="activity"]').getAttribute("aria-selected"), "true");
+  const body = view.container.querySelector("#workspace-file-panel-activity");
+  assert.equal(body.style.display, "flex");
+  assert.match(body.textContent, /task one/, "the chat portals the same body into the tab");
+});
+
+test("a phone Activity tab stays selected when the viewport crosses to desktop and back", async () => {
+  let width = 400;
+  const queries = new Map();
+  const matches = (query) => {
+    const match = /\(max-width:\s*(\d+)px\)/.exec(query);
+    return match ? width <= Number(match[1]) : false;
+  };
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value: (query) => {
+      if (!queries.has(query)) queries.set(query, { matches: matches(query), listeners: new Set() });
+      const entry = queries.get(query);
+      return {
+        get matches() { return matches(query); },
+        media: query,
+        addEventListener: (_type, listener) => { entry.listeners.add(listener); },
+        removeEventListener: (_type, listener) => { entry.listeners.delete(listener); },
+      };
+    },
+  });
+  const resize = (next) => {
+    width = next;
+    for (const [query, entry] of queries) {
+      const value = matches(query);
+      if (value === entry.matches) continue;
+      entry.matches = value;
+      for (const listener of entry.listeners) listener({ matches: value, media: query });
+    }
+  };
+  transcript = viewOf([question], [{ name: "Build", tasks: [{ content: "task one", status: "in_progress" }] }]);
+  const view = await mount();
+  await click(view, ".shell-panel-opener");
+  await click(view, '[data-tab-id="activity"]');
+  assert.equal(view.container.querySelector('[data-tab-id="activity"]').getAttribute("aria-selected"), "true");
+
+  await act(async () => { resize(1200); });
+  await settle();
+  const desktopActivity = view.container.querySelector('[data-tab-id="activity"]');
+  assert.equal(desktopActivity.getAttribute("aria-selected"), "true", "still selected on desktop");
+  assert.equal(view.container.querySelector(".right-panel-container").classList.contains("right-panel-open"), true);
+
+  await act(async () => { resize(400); });
+  await settle();
+  assert.equal(view.container.querySelector('[data-tab-id="activity"]').getAttribute("aria-selected"), "true", "still selected back on a phone");
+});
+
+test("on a phone, opening a subagent from the Activity tab closes the right panel", async () => {
+  phone = true;
+  subagentsAnswer = [{ id: "sub1", agent: "explore", status: "completed", index: 0, transcriptAvailable: true }];
+  const view = await mount();
+  await click(view, ".shell-panel-opener");
+  const panel = await waitFor(() => {
+    const node = view.container.querySelector(".right-panel-container");
+    assert.ok(node);
+    return node;
+  });
+  assert.equal(panel.classList.contains("right-panel-open"), true);
+  await click(view, '[data-tab-id="activity"]');
+  const body = await waitFor(() => {
+    const node = view.container.querySelector("#workspace-file-panel-activity .work-body");
+    assert.ok(node, "the work body is portalled into the Activity tab");
+    return node;
+  });
+  const fold = within(body).getByRole("button", { name: "1 subagent finished" });
+  await act(async () => { fireEvent.click(fold); });
+  await click(view, ".work-finished-row");
+  assert.equal(view.container.querySelector(".right-panel-container").classList.contains("right-panel-closed"), true, "the panel closes so the subagent's chat is visible");
+  assert.equal(view.container.querySelector(".shell-panel-opener").getAttribute("aria-expanded"), "false");
 });

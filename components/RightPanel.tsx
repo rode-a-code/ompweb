@@ -218,7 +218,7 @@ export const RightPanel = memo(function RightPanel({
               onSelectTab={onSelectFileTab}
               onCloseTab={onCloseFileTab}
               activitySelected={rightView === "activity"}
-              onSelectActivity={isMobile ? undefined : () => onSelectView("activity")}
+              onSelectActivity={() => onSelectView("activity")}
               activityBadge={activityBadge}
               explorerSelected={rightView === "explorer"}
               onSelectExplorer={() => onSelectView("explorer")}

@@ -36,27 +36,21 @@ const renderPinnedRows = ({ running = [], awaiting = [], unread = [], hostNodes,
   hostNodes,
 }));
 
-test("a sidebar row shows one clock for the nearer of its scheduled prompt and wake-up", () => {
+test("a sidebar row shows a clock for its scheduled prompt, not for wake-ups", () => {
   const now = Date.parse("2026-01-02T00:00:00.000Z");
   const wakeupDue = now + 10 * 60_000;
-  const laterScheduled = now + 20 * 60_000;
-  const earlierScheduled = now + 5 * 60_000;
-  const wakeupLabel = translate("sessionSidebar.wakesUpAt", { time: formatResetClock(wakeupDue, now) });
-  const scheduledLabel = translate("sessionSidebar.scheduledPromptAt", { time: formatResetClock(laterScheduled, now) });
-  const earlierLabel = translate("sessionSidebar.scheduledPromptAt", { time: formatResetClock(earlierScheduled, now) });
+  const scheduledDue = now + 20 * 60_000;
+  const scheduledLabel = translate("sessionSidebar.scheduledPromptAt", { time: formatResetClock(scheduledDue, now) });
   const wakeup = { id: "w1", dueAt: wakeupDue, createdAt: now, note: "Check" };
 
   const onlyWakeup = renderPinnedRows({ sessions: [{ ...session("done"), wakeups: [wakeup] }] });
-  assert.ok(onlyWakeup.includes(`title="${wakeupLabel}"`));
-  assert.equal(onlyWakeup.split(`title="${wakeupLabel}"`).length - 1, 1, "one clock");
+  assert.equal(onlyWakeup.includes("lucide-clock"), false, "a wake-up alone adds no clock");
+  assert.equal(onlyWakeup.includes(formatResetClock(wakeupDue, now)), false, "its time is not shown");
 
-  const wakeupFirst = renderPinnedRows({ sessions: [{ ...session("done"), wakeups: [wakeup], scheduledPrompt: { dueAt: laterScheduled, usageReset: false } }] });
-  assert.ok(wakeupFirst.includes(`title="${wakeupLabel}"`));
-  assert.equal(wakeupFirst.includes(scheduledLabel), false, "the later scheduled prompt has no second clock");
-
-  const scheduledFirst = renderPinnedRows({ sessions: [{ ...session("done"), wakeups: [wakeup], scheduledPrompt: { dueAt: earlierScheduled, usageReset: false } }] });
-  assert.ok(scheduledFirst.includes(`title="${earlierLabel}"`));
-  assert.equal(scheduledFirst.includes(wakeupLabel), false, "the later wake-up has no second clock");
+  const both = renderPinnedRows({ sessions: [{ ...session("done"), wakeups: [wakeup], scheduledPrompt: { dueAt: scheduledDue, usageReset: false } }] });
+  assert.ok(both.includes(`title="${scheduledLabel}"`), "the scheduled prompt keeps its clock");
+  assert.equal(both.split(`title="${scheduledLabel}"`).length - 1, 1, "one clock");
+  assert.equal(both.includes(formatResetClock(wakeupDue, now)), false, "not the wake-up's time");
 });
 
 test("pinned rows show the finished-and-not-opened check like workspace rows", () => {

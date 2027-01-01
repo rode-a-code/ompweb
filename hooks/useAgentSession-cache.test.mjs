@@ -500,7 +500,7 @@ test("a session deleted elsewhere leaves nothing of its saved copy when the retr
   await saved("s1", [user("old question"), reply("old answer")], undefined, { todoPhases: plan("in_progress"), subagents: [child("a")] });
   world.loadAnswer = networkDown;
   const view = await mountChat();
-  assert.match(rowText(view) ?? "", /^34px 1 working · task 1 of 1$/, "the saved copy's task and subagent bring the row");
+  assert.match(rowText(view) ?? "", /^34px 1 working · 1 of 1$/, "the saved copy's task and subagent bring the row");
   const pill = view.container.querySelector('[data-cache-state="stale"]');
   world.loadAnswer = () => Response.json({}, { status: 404 });
   await act(async () => { fireEvent.click(within(pill).getByRole("button", { name: translate("chatWindow.retry") })); });
@@ -517,7 +517,7 @@ test("a session deleted elsewhere leaves nothing of its saved copy when the retr
 test("the saved copy brings its work row, and it stays the same line while the server answers", async () => {
   await saved("s1", [user("q"), reply("a")], undefined, { todoPhases: plan("in_progress"), subagents: [child("done", { status: "completed", source: "history" }), child("busy")] });
   // One running subagent over a plan of one task: the pill, in a row of one height.
-  const row = "34px 1 working · task 1 of 1";
+  const row = "34px 1 working · 1 of 1";
   const transcript = Promise.withResolvers();
   const state = Promise.withResolvers();
   const history = Promise.withResolvers();

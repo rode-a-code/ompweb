@@ -20,7 +20,7 @@ interface Props {
   activeTabId: string;
   onSelectTab: (id: string) => void;
   onCloseTab: (id: string) => void;
-  /** Pinned Activity tab rendered before Explorer on desktop; absent on a phone (sheet instead). */
+  /** Pinned Activity tab rendered first in the row, before Notifications and Explorer, on phones and desktops alike. */
   activitySelected?: boolean;
   onSelectActivity?: () => void;
   /** Running-subagent count badge on the Activity tab. */
@@ -35,7 +35,7 @@ interface Props {
   onSelectGit?: () => void;
   /** Changed-file count badge on the Git tab. */
   gitBadge?: number;
-  /** Pinned Notifications tab rendered first. */
+  /** Pinned Notifications tab rendered after Activity, before Explorer (phones only). */
   notificationsSelected?: boolean;
   onSelectNotifications?: () => void;
   /** Unread-notification count badge on the Notifications tab. */
@@ -139,8 +139,8 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, activitySel
   const [hoveredClose, setHoveredClose] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const orderedTabIds = [
-    ...(onSelectNotifications ? ["notifications"] : []),
     ...(onSelectActivity ? ["activity"] : []),
+    ...(onSelectNotifications ? ["notifications"] : []),
     ...(onSelectExplorer ? ["explorer"] : []),
     ...(onSelectGit ? ["git"] : []),
     ...(onSelectWorktrees ? ["worktrees"] : []),
@@ -225,20 +225,6 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, activitySel
         flexShrink: 0,
       }}
     >
-      {onSelectNotifications && (
-        <PinnedTab
-          id="notifications"
-          panelId="workspace-file-panel-notifications"
-          label={t("appShell.notifications")}
-          title={notificationsBadge > 0 ? t("appShell.notificationsUnreadCount", { count: notificationsBadge }) : t("appShell.notifications")}
-          icon={<Bell size={13} strokeWidth={2} aria-hidden="true" />}
-          selected={notificationsSelected}
-          badge={notificationsBadge}
-          badgeColor="var(--accent)"
-          onSelect={onSelectNotifications}
-          onKeyDown={handleTabKeyDown}
-        />
-      )}
       {onSelectActivity && (
         <PinnedTab
           id="activity"
@@ -250,6 +236,20 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, activitySel
           badge={activityBadge}
           badgeColor="var(--accent)"
           onSelect={onSelectActivity}
+          onKeyDown={handleTabKeyDown}
+        />
+      )}
+      {onSelectNotifications && (
+        <PinnedTab
+          id="notifications"
+          panelId="workspace-file-panel-notifications"
+          label={t("appShell.notifications")}
+          title={notificationsBadge > 0 ? t("appShell.notificationsUnreadCount", { count: notificationsBadge }) : t("appShell.notifications")}
+          icon={<Bell size={13} strokeWidth={2} aria-hidden="true" />}
+          selected={notificationsSelected}
+          badge={notificationsBadge}
+          badgeColor="var(--accent)"
+          onSelect={onSelectNotifications}
           onKeyDown={handleTabKeyDown}
         />
       )}

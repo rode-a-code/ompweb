@@ -121,9 +121,20 @@ test("desktop: no badge is shown while nothing runs", () => {
   assert.equal(activity.textContent.includes("0"), false);
 });
 
-test("phone: the right panel has no Activity tab", () => {
-  render(createElement(Harness, { isMobile: true }));
-  assert.equal(screen.queryByRole("tab", { name: translate("tabBar.activity") }), null);
-  assert.equal(document.querySelector('[data-tab-id="activity"]'), null);
-  assert.equal(document.querySelector('[aria-controls="workspace-file-panel-activity"][role="tab"]'), null);
+test("phone: the right panel shows the Activity tab first with its badge and opens its body", () => {
+  const activityHostRef = createRef();
+  render(createElement(Harness, { isMobile: true, activityBadge: 4, activityHostRef }));
+  const tabs = screen.getAllByRole("tab");
+  assert.equal(tabs[0].getAttribute("data-tab-id"), "activity", "first in the row, before Notifications");
+  assert.equal(tabs[1].getAttribute("data-tab-id"), "notifications");
+  const activity = tabs[0];
+  assert.equal(activity.getAttribute("aria-label"), translate("tabBar.activity"));
+  assert.equal(activity.getAttribute("aria-controls"), "workspace-file-panel-activity");
+  assert.equal(within(activity).getByText("4").textContent, "4");
+
+  fireEvent.click(activity);
+  assert.equal(activity.getAttribute("aria-selected"), "true");
+  const panel = screen.getByRole("tabpanel", { name: translate("tabBar.activity") });
+  assert.equal(panel.style.display, "flex");
+  assert.equal(activityHostRef.current, panel.querySelector(".activity-host"));
 });

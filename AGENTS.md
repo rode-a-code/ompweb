@@ -294,13 +294,13 @@ lib/
   navigation-history.ts  pure back/forward view-history stack + shortcut matcher (⌘[/⌘], Alt+←/→)
   theme-fonts.ts       `themeFontsReady`: loads the theme's web fonts before the first render (client.tsx waits for it, 300 ms at most)
   word-prediction.ts   pure ghost-text arithmetic (advance/accept) for composer word prediction
-  work-summary.ts      pure: what the composer's work row and its body show of the todo plan, the subagent roster and pending wake-ups (tasks flattened, done/settled/current/position, running/finished/failed, `working`; wake-up times, countdowns, and the action-answer override), plus `hasWork`
+  work-summary.ts      pure: what the composer's work row and its body show of the todo plan, the subagent roster and pending wake-ups (tasks flattened, done/settled/current/position, running/finished/failed, `working`; wake-up times, countdowns, and the action-answer override), the working pill's wake-up-time fit decision, plus `hasWork`
   worktree.ts          project/worktree resolution and git worktree operations
   git-branches.ts      daemon side: `listBranches`, the keep-updated flag (`branch.<name>.ompwebAutoUpdate` in the repo's config), `updateBranch` (fetch, then ff or merge before a run), `branchUpdateNote`
 
 components/
   AppShell.tsx        layout + URL state + tab management
-  SessionSidebar.tsx  session tree + FileExplorer; with a linked host the workspaces group per host (`HostGroup`), keyed by `hostProjectKey` (`lib/project-ordering.ts`: bare path on this machine, `<hostId>:<path>` elsewhere); one sidebar clock per row, for the nearer of its scheduled prompt and wake-up
+  SessionSidebar.tsx  session tree + FileExplorer; with a linked host the workspaces group per host (`HostGroup`), keyed by `hostProjectKey` (`lib/project-ordering.ts`: bare path on this machine, `<hostId>:<path>` elsewhere)
   ChatWindow.tsx      chat composition + completion sound wrapper
   AppWorker.tsx       mounted once in app/client.tsx: registers the worker, shows the update and install toasts
   CacheStatusBanner.tsx  pill laid over the transcript's bottom edge: saved copy updating (after 400 ms, with the download's progress), "Up to date", "Offline" with Retry. It reserves no room in any state, so the chat does not move when it comes or goes
@@ -309,7 +309,7 @@ components/
   ChatInput-model-picker.tsx  nested model picker (provider rail + models pane; search results are flat across providers), the score per row, same-name twins told apart by their id tail, and the Artificial Analysis credit (only when it has per-level scores)
   IntelligenceKeySetting.tsx Settings → AI Model Defaults: Artificial Analysis API key field (saved on the server, never shown again)
   ComposerPanels.tsx  composer-attached: the /btw panel, then the work row (`WorkRow`) below it; `transcriptMinHeight`; `useWorkRowVisible` lives in WorkPanel
-  WorkPanel.tsx       the work row above the composer (a pill while something is under way, with its elapsed time, else a quiet summary or a wake-up's time/note; always 34 px), the in-chat work popover it opens (`WorkPopover`, above the row on phones and desktops) and the body the popover and the Activity tab share (`WorkPanelBody`, the tab's copy portalled by ChatWindow), including the Wake-ups section with Wake now / Cancel (second tap)
+  WorkPanel.tsx       the work row above the composer (a pill while something is under way, with its elapsed time and a wake-up's alarm clock/time when it fits, else a quiet summary in short words with its wake part, or a lone wake-up's full time/note; always 34 px), the in-chat work popover it opens (`WorkPopover`, above the row on phones and desktops) and the body the popover and the Activity tab share (`WorkPanelBody`, the tab's copy portalled by ChatWindow), including the Wake-ups section with Wake now / Cancel (second tap)
   BtwPanel.tsx        /btw side-question panel (stream, cancel, copy, follow-up) + history dialog
   SessionSearchMatches.tsx  a search result's hits under its sidebar row (10 at a time + "Load more…")
   TodoList.tsx        `TodoRows`: the plan's task rows (status icon, strike-through, blocker line), used by WorkPanel
@@ -1732,23 +1732,33 @@ during the wait.
   state on phones and desktops (`CARD_HEADER_HEIGHT` + 2 px border, set inline),
   so the chat never moves at a run's start or end. `lib/work-summary.ts` says
   what it shows: something under way (a running subagent, or a run on a task)
-  is a centred pill (spinner, "3 working", "· task 5 of 9"; without a subagent
-  the task's name); nothing under way is a full-width quiet line ("9 of 9 tasks
-  done · 49 subagents finished · 2 failed", a check, or a list icon for an
-  unfinished plan). The pill ends with the elapsed time (`3 working · task 5 of
-  9 · 1m 12s`, `Task 1 of 8: Row opens in the … · 52s`): during a run it is the
-  run status line's own clock (`runStatus.startedAt`, same formatter), with no
-  run status line it is the time since the earliest running subagent started
-  (the cards' `durationMs` + `lastUpdate`), and a saved copy (`still`) or an
-  unknown start shows none and no trailing separator. It is a leaf ticker
-  (tabular numerals, muted like the task text, outside the button's `title`,
-  no live region); the task text ellipsizes before it. A live status that is
-  not a run (compaction, a shell command) sits in the row instead (#245). The
-  row is gone only without a task and a subagent (`hasWork`), and on a phone
-  while the soft keyboard is up (`useWorkRowVisible`, which ChatWindow also
-  uses for the lone chevron and its own status bar); it stays while its
-  popover is open and for finished work.
-- **Wake-ups in the row and body.** Pending wake-ups count in `hasWork`: a wake-up alone shows the row, also from the cached list on the saved copy (its buttons are off there). The row never changes height; while work runs the pill is exactly as before and the wake-up appears only in the opened view. Idle, the quiet row starts with the alarm clock and `Wakes up at 11:50 PM` (or `Wakes up tomorrow 07:00 AM`, `Fri …`, `Jan 3 …`; the clock is the locale's, as on the messages), `+N` for several, the nearest note's first line only when nothing else is shown, `Waking up…` past due and `Wake-up paused, Agent tools are off` while Agent tools is off; its time carries the full date as `title`, and it re-renders at the due time (and midnight), never every second. The opened view lists Wake-ups under the running cards and above the finished fold: time, countdown, plain-text note (three lines, tap for all), Wake now, and Cancel after a second tap; both post to `/api/sessions/[id]/wakeups`, disable while in flight, show a refusal under that wake-up, and take the answer's list at once while a delayed session-list refresh cannot restore a cancelled entry. The chat reads wake-ups and the paused flag from `useSessionList` (by id and host), not from its `session` prop.
+  is a centred pill (spinner, "3 working", "· 5 of 9"; without a subagent
+  the task's name, "5 of 9: …"). Its title and accessible name keep the full
+  words ("3 working · task 5 of 9", "Task 5 of 9: …") plus the wake-up
+  sentence. The pill ends with the elapsed time (`3 working · 5 of 9 · 1m 12s`,
+  `5 of 9: Row opens in the … · 52s`): during a run it is the run status line's
+  own clock (`runStatus.startedAt`, same formatter), with no run status line it
+  is the time since the earliest running subagent started (the cards'
+  `durationMs` + `lastUpdate`), and a saved copy (`still`) or an unknown start
+  shows none and no trailing separator. It is a leaf ticker (tabular numerals,
+  muted like the task text, outside the button's `title`, no live region); the
+  task text ellipsizes before it. With a pending wake-up the pill ends with
+  " · " and the alarm clock and, only when the whole pill fits as measured in a
+  layout effect, the time (`11:50 PM`, `tomorrow 07:00 AM`, `Sat 07:00 AM`);
+  otherwise the icon stays alone, never cut (`pillShowsWakeTime` in
+  `lib/work-summary.ts`, re-decided when the row's width, the texts or the
+  elapsed time's digit count change). Due turns the time into `Waking up…`
+  under the same rule; while Agent tools is off the icon stands alone, dimmed,
+  with the paused sentence in the tooltip. A live status that is not a run
+  (compaction, a shell command) sits in the row instead (#245). The row is gone
+  only without a task, a subagent or a wake-up (`hasWork`), and on a phone while
+  the soft keyboard is up (`useWorkRowVisible`, which ChatWindow also uses for
+  the lone chevron and its own status bar); it stays while its popover is open
+  and for finished work. A stopped row with tasks or subagents uses short words
+  (`10 of 10 done · 94 subs finished · 2 failed · ⏰ 11:50 PM`, a check or list
+  icon leading, `+N` for more wake-ups); its title, accessible name and the
+  opened view keep the full words.
+- **Wake-ups in the row and body.** Pending wake-ups count in `hasWork`: a wake-up alone shows the row, also from the cached list on the saved copy (its buttons are off there). The row never changes height. Without tasks and subagents the quiet row stays as before: the alarm clock and `Wakes up at 11:50 PM` (or `Wakes up tomorrow 07:00 AM`, `Fri …`, `Jan 3 …`; the clock is the locale's, as on the messages), `+N` for several, the nearest note's first line only when nothing else is shown, `Waking up…` past due and `Wake-up paused, Agent tools are off` while Agent tools is off; beside tasks or subagents the wake part follows the short text and is never cut (the text ellipsizes first), with `Waking up…` due and the short `paused` plus the full sentence in the tooltip while paused; its time carries the full date as `title`, and it re-renders at the due time (and midnight), never every second. The opened view lists Wake-ups under the running cards and above the finished fold: time, countdown, plain-text note (three lines, tap for all), Wake now, and Cancel after a second tap; both post to `/api/sessions/[id]/wakeups`, disable while in flight, show a refusal under that wake-up, and take the answer's list at once while a delayed session-list refresh cannot restore a cancelled entry. The chat reads wake-ups and the paused flag from `useSessionList` (by id and host), not from its `session` prop.
 - A tap (on phones and desktops alike) toggles the in-chat work popover
   (`WorkPopover`, `role="region"`, id `work-popover`, the row's
   `aria-controls`, `aria-expanded`): the same `WorkPanelBody` as the right
@@ -1771,9 +1781,14 @@ during the wait.
   minimize, nothing left to show, opening a subagent (which closes it), or on
   phones the Android back gesture (the popover reports its close function
   through `onWorkPanelChange` to AppShell's history guard); closing with X or
-  Escape puts focus back on the row. The right panel's Activity tab stays the
-  first tab with its badge and is opened only through the tab; both may be
-  open at once. The two render the same `WorkPanelBody` (the tab's copy is
+  Escape puts focus back on the row. The right panel's Activity tab is the
+  first tab with its badge on desktops and phones (before Notifications on a
+  phone, whose desktop fallback to Explorer stays), opened only through the
+  tab; both may be open at once. On phones opening a subagent from the tab
+  closes the right panel so its chat shows; Back and Escape let an open message
+  box or armed Stop take the key first, then close the panel, and the selected
+  view survives a phone/desktop width change. The two render the same
+  `WorkPanelBody` (the tab's copy is
   portalled into the panel's `activityHost`, null without work, so the panel's
   `:empty` hint shows): header line (the popover's close button sits in it),
   segment bar (one segment per task up to 24, then one bar), a card per running

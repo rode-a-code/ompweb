@@ -6388,6 +6388,10 @@ html[data-touch-targets="accessible"] :is(.extension-choice, .extension-field) {
 .work-quiet.is-unfinished > .work-icon { color: var(--text-dim); }
 .work-quiet.is-wakeup > .work-icon { color: var(--text-muted); }
 .work-quiet > .work-chevron { flex: none; color: var(--text-dim); }
+/* The quiet row when tasks or subagents sit beside a wake-up: the text ellipsizes before the never-cut wake part. */
+.work-quiet-summary { flex: 1; min-width: 0; display: flex; align-items: center; }
+.work-quiet-wake { flex: none; display: inline-flex; align-items: center; white-space: pre; }
+.work-quiet-wake svg { flex: none; margin-right: 4px; }
 .work-ellipsis { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A live status that is not a run (a shell command, compaction) takes the summary's place: the composer bar's own dot. */
 .work-status { flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); }
@@ -6413,9 +6417,18 @@ html[data-touch-targets="accessible"] :is(.extension-choice, .extension-field) {
 .work-pill > .work-ellipsis { white-space: pre; }
 .work-pill.is-still { animation: none; }
 .work-pill > b { flex: none; font-weight: 600; }
+.work-pill-task { flex: none; }
 .work-pill-task, .work-pill > .work-ellipsis { color: var(--text-muted); }
 /* The run's elapsed time, last: never cut off, so a long task text ellipsizes before it. */
 .work-pill-time { flex: none; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+/* A pending wake-up's alarm clock and its time: the icon is never cut; the time is dropped (only the icon stays) when the
+   whole pill would not fit, measured against the hidden probe that always holds the time. */
+.work-pill-wake-lead { flex: none; display: inline-flex; align-items: center; white-space: pre; }
+.work-pill-wake-lead svg { flex: none; margin-right: 4px; }
+.work-pill-wake-lead.is-paused { opacity: 0.45; }
+.work-pill-wake-time { flex: none; color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: pre; }
+.work-pill-wake-probe { position: absolute; left: 0; top: 0; visibility: hidden; pointer-events: none; }
+.work-pill-wake-probe::before { content: attr(data-wake); }
 @keyframes work-pill-pulse {
   0%, 100% { border-color: color-mix(in srgb, var(--accent) 70%, var(--border)); background-color: color-mix(in srgb, var(--accent) 12%, var(--bg)); }
   50% { border-color: var(--accent); background-color: color-mix(in srgb, var(--accent) 22%, var(--bg)); }
