@@ -163,7 +163,7 @@ export function WorkRow({ summary, wakeups = [], wakeupsPaused = false, still = 
   const wakeupTitle = nextWake && !wakeupsPaused && !wakeDue ? new Date(nextWake.dueAt).toLocaleString(locale) : undefined;
   // The full sentence: the title and accessible name, and the whole quiet row when only wake-ups are shown.
   const wakeSentence = nextWake
-    ? wakeupsPaused ? t("work.wakeupPaused") : wakeDue ? t("work.wakingUp") : `${wakesUpLabel(nextWake.dueAt, wakeNow, { t, locale })}${wakeMore}`
+    ? `${wakeupsPaused ? t("work.wakeupPaused") : wakeDue ? t("work.wakingUp") : wakesUpLabel(nextWake.dueAt, wakeNow, { t, locale })}${wakeMore}`
     : null;
   const wakeupText = wakeSentence;
   // The pill's short wake text: the time alone (or `Waking up…`); the paused pill keeps only its icon.
@@ -219,38 +219,23 @@ export function WorkRow({ summary, wakeups = [], wakeupsPaused = false, still = 
     const pillEl = pillRef.current;
     const probe = wakeProbeRef.current;
     if (!pillEl || !probe || !showPill || !nextWake || wakeupsPaused) return;
-    const px = (value: string) => {
-      const parsed = parseFloat(value);
-      return Number.isFinite(parsed) ? parsed : 0;
-    };
-    // Rects are painted pixels under --ui-scale's zoom; offset/client widths fall back for a layout that only exposes
-    // those (and read the same unscaled CSS pixels when a rect is empty).
-    const scale = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ui-scale")) || 1;
-    const widthOf = (element: HTMLElement) => {
-      const rect = element.getBoundingClientRect().width;
-      return rect > 0 ? rect / scale : element.offsetWidth;
-    };
+    const px = (value: string) => parseFloat(value) || 0;
+    // Layout widths, in the page's own pixels: a painted rect is wider while the spinner turns, and scaled by
+    // --ui-scale. They are whole numbers, so each part gets a pixel more.
+    const widthOf = (element: HTMLElement) => element.offsetWidth + 1;
     const measure = () => {
       const row = pillEl.parentElement;
       if (!row) return;
-      const rowRect = row.getBoundingClientRect().width;
-      const rowWidth = rowRect > 0 ? rowRect / scale : row.clientWidth;
       const style = getComputedStyle(pillEl);
-      const available = rowWidth - room * 2 - px(style.paddingLeft) - px(style.paddingRight) - px(style.borderLeftWidth) - px(style.borderRightWidth);
+      const available = row.clientWidth - room * 2 - px(style.paddingLeft) - px(style.paddingRight) - px(style.borderLeftWidth) - px(style.borderRightWidth);
       let fixed = 0;
       let text = 0;
-      for (const child of Array.from(pillEl.children)) {
-        if (!(child instanceof HTMLElement)) continue;
-        if (child === ellipsisRef.current) {
-          text = child.scrollWidth || widthOf(child);
-          continue;
-        }
-        if (child === wakeProbeRef.current || child.classList.contains("work-pill-wake-time")) continue;
-        const childStyle = getComputedStyle(child);
-        fixed += widthOf(child) + px(childStyle.marginLeft) + px(childStyle.marginRight);
+      for (const child of pillEl.children) {
+        if (!(child instanceof HTMLElement) || child.classList.contains("work-pill-wake-time")) continue;
+        if (child === ellipsisRef.current) text = child.scrollWidth + 1;
+        else fixed += widthOf(child) + px(getComputedStyle(child).marginRight);
       }
-      const fits = pillShowsWakeTime({ available, fixed, text, time: widthOf(probe) });
-      setShowWakeTime((previous) => (previous === fits ? previous : fits));
+      setShowWakeTime(pillShowsWakeTime({ available, fixed, text, time: widthOf(probe) }));
     };
     measure();
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;

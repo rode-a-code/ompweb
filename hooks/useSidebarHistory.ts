@@ -19,7 +19,8 @@ export function useSidebarHistory({ active, ready, sidebarOpen, setSidebarOpen, 
   setSidebarOpen: (open: boolean) => void;
   /** A full-screen panel (the compact right panel) that Back closes first. */
   panelOpen: boolean;
-  closePanel: () => void;
+  /** False when it only closed a layer inside the panel, which stays open. */
+  closePanel: () => boolean | void;
   /** Full-page Settings, which Back closes first on every layout. */
   settingsOpen: boolean;
   closeSettings: () => void;
@@ -94,10 +95,11 @@ export function useSidebarHistory({ active, ready, sidebarOpen, setSidebarOpen, 
       if (leaveAllowed.current) return;
       if (marker.entry === "base" && (latest.current.panelOpen || latest.current.settingsOpen)) {
         // The overlay covers the whole screen: Back closes it and nothing else.
+        let panelStays = false;
         if (latest.current.settingsOpen) latest.current.closeSettings();
-        else latest.current.closePanel();
+        else panelStays = latest.current.closePanel() === false;
         // `latest` still reports the overlay open until the next render.
-        if ((latest.current.active && !latest.current.sidebarOpen) || hasUnsentDrafts()) {
+        if (panelStays || (latest.current.active && !latest.current.sidebarOpen) || hasUnsentDrafts()) {
           pending.current = { sidebarOpen: latest.current.sidebarOpen };
           window.history.forward();
         }

@@ -6390,7 +6390,8 @@ html[data-touch-targets="accessible"] :is(.extension-choice, .extension-field) {
 .work-quiet > .work-chevron { flex: none; color: var(--text-dim); }
 /* The quiet row when tasks or subagents sit beside a wake-up: the text ellipsizes before the never-cut wake part. */
 .work-quiet-summary { flex: 1; min-width: 0; display: flex; align-items: center; }
-.work-quiet-wake { flex: none; display: inline-flex; align-items: center; white-space: pre; }
+.work-quiet-summary > .work-ellipsis { flex: 0 1 auto; }
+.work-quiet-wake, .work-quiet-wake > span { flex: none; display: inline-flex; align-items: center; white-space: pre; }
 .work-quiet-wake svg { flex: none; margin-right: 4px; }
 .work-ellipsis { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A live status that is not a run (a shell command, compaction) takes the summary's place: the composer bar's own dot. */

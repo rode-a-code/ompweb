@@ -1207,7 +1207,8 @@ export function AppShell({ appName }: { appName: string }) {
   // Back and Escape (the compact right panel's dialog) let an open message box or armed Stop in the Activity tab take the
   // key first; only then does the panel close.
   const closePanelWithActivityEscape = useCallback(() => {
-    if (!activityEscapeRef.current?.()) closeRightPanel();
+    if (activityEscapeRef.current?.()) return false;
+    closeRightPanel();
   }, [closeRightPanel]);
   // The chat's work popover reports its close function so the browser's Back closes it first on phones.
   const [workPanelClose, setWorkPanelClose] = useState<(() => void) | null>(null);

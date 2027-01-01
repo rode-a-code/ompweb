@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { HeldMessage } from "./useAgentSession-queue";
 
 /** How long a message for omp's queue may take before it shows as a held bubble with its status instead. */
@@ -14,19 +14,24 @@ function isArriving(held: HeldMessage): boolean {
 export function useArrivingQueued(held: HeldMessage[]): { arriving: HeldMessage[]; bubbles: HeldMessage[] } {
   const [late, setLate] = useState<ReadonlySet<string>>(new Set());
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
-  useEffect(() => {
+  const idsRef = useRef<ReadonlySet<string>>(new Set());
+  // Before the paint: one that waited before this view opened is a bubble from the first frame.
+  useLayoutEffect(() => {
     const pending = timers.current;
-    const ids = new Set(held.map((entry) => entry.id));
+    const ids = idsRef.current = new Set(held.map((entry) => entry.id));
     for (const [id, timer] of pending) {
       if (ids.has(id)) continue;
       clearTimeout(timer);
       pending.delete(id);
     }
-    const markLate = (id: string) => setLate((current) => current.has(id) ? current : new Set([...current].filter((each) => ids.has(each)).concat(id)));
+    const markLate = (id: string) => setLate((current) => current.has(id) ? current : new Set([...current, id].filter((each) => idsRef.current.has(each))));
     for (const entry of held) {
       if (entry.mode === "prompt" || late.has(entry.id)) continue;
       if (!isArriving(entry)) markLate(entry.id);
-      else if (!pending.has(entry.id)) pending.set(entry.id, setTimeout(() => markLate(entry.id), ARRIVING_MS));
+      else if (!pending.has(entry.id)) {
+        if (Date.now() - entry.createdAt > ARRIVING_MS) markLate(entry.id);
+        else pending.set(entry.id, setTimeout(() => markLate(entry.id), ARRIVING_MS));
+      }
     }
   }, [held, late]);
   useEffect(() => {

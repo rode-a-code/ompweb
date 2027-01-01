@@ -315,6 +315,7 @@ components/
   TodoList.tsx        `TodoRows`: the plan's task rows (status icon, strike-through, blocker line), used by WorkPanel
   SubagentTranscript.tsx  read-only conversation in the main pane; the parent ChatWindow stays mounted
   MessageView.tsx     renders one message (user/assistant/toolCall/toolResult)
+  MessageImageBlock.tsx  one picture in a message, with its place reserved before it loads
   CommandPalette.tsx  ⌘K/Ctrl+K palette (cmdk): session switch, new session, theme
   ImageLightbox.tsx   full-screen image viewer for chat images (ClickableImage) and shown-image galleries; previous/next/swipe across the transcript's loaded images in reading order (arrow keys, Home/End, no wrap), native modal dialog that owns every key while open
   ShownImage.tsx      show_image transcript card: running placeholder, error line, reserved-box image(s), caption, tap opens the lightbox

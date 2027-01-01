@@ -101,7 +101,7 @@ with a time (`in: "2h30m"` or `at: "23:50"`) and a note, and omp-web sends it th
 note as a new turn when the time comes. That works when the session's omp was
 stopped meanwhile and after a restart of omp-web; a wake-up missed while omp-web was
 down goes out at the next start. The row above the composer says when the session
-wakes up, and tapping it lets you wake it now or cancel. A session can have 10
+wakes up (an alarm clock in it while the session works), and tapping it lets you wake it now or cancel. A session can have 10
 pending wake-ups and 48 in 24 hours. A session on another host has to name a
 duration or a time with its UTC offset.
 

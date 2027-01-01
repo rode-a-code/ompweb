@@ -119,9 +119,9 @@ function storedImageDimensions(hash: string): ImageDimensions | null {
       fd = openSync(path.join(dir, hash), "r");
       const head = Buffer.alloc(IMAGE_HEAD_BYTES);
       size = imageDimensions(head.subarray(0, readSync(fd, head, 0, head.length, 0)));
-      break;
+      if (size) break; // omp may still be writing its blob; our copy is whole.
     } catch {
-      // Not in this folder (or being written): try the other one.
+      // Not in this folder: try the other one.
     } finally {
       if (fd !== undefined) closeSync(fd);
     }

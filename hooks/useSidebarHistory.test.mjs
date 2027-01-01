@@ -112,11 +112,15 @@ function browserHistory({ prior = true, standalone = false } = {}) {
   return result;
 }
 
-async function mount({ open = false, strict = false, active = true, panel = false } = {}) {
+async function mount({ open = false, strict = false, active = true, panel = false, panelLayers = 0 } = {}) {
   const hook = renderHook(({ url }) => {
     const [sidebarOpen, setSidebarOpen] = React.useState(open);
     const [panelOpen, setPanelOpen] = React.useState(panel);
-    const closePanel = React.useCallback(() => setPanelOpen(false), []);
+    const layers = React.useRef(panelLayers);
+    const closePanel = React.useCallback(() => {
+      if (layers.current > 0) return (layers.current -= 1, false);
+      setPanelOpen(false);
+    }, []);
     const [settingsOpen, setSettingsOpen] = React.useState(false);
     const closeSettings = React.useCallback(() => setSettingsOpen(false), []);
     const navigation = useSidebarHistory({ active, ready: true, sidebarOpen, setSidebarOpen, panelOpen, closePanel, settingsOpen, closeSettings, url });
@@ -240,6 +244,20 @@ test("after an in-app Settings close over a conversation, Back opens the sidebar
     world.window.history.back();
     await world.flush();
     assert.equal(world.departed, true);
+  } finally { await shell.unmount(); }
+});
+
+test("Back that closes only a layer inside the panel keeps the panel's own Back step", async () => {
+  const world = browserHistory();
+  const shell = await mount({ open: true, active: false, panel: true, panelLayers: 1 });
+  try {
+    world.window.history.back();
+    await world.flush();
+    assert.equal(shell.api.panelOpen, true);
+    world.window.history.back();
+    await world.flush();
+    assert.equal(shell.api.panelOpen, false);
+    assert.equal(world.departed, false);
   } finally { await shell.unmount(); }
 });
 

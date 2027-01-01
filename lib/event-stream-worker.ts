@@ -1926,10 +1926,10 @@ function outboxList(): LocalOutboxEntry[] {
 /** `added`: the tab whose add this answers. One message, so its composer clears in the frame that shows the bubble:
  * with two, a frame in between could show both, and the chat went up and down again. */
 function broadcastOutbox(added?: { client: Client; n: number }): void {
-  const list = outboxList();
-  for (const client of clients) {
-    post(client, { outbox: list, ...(outboxPartial ? { partial: true } : {}), ...(added?.client === client ? { outboxAdded: added.n } : {}) });
-  }
+  const list = { outbox: outboxList(), ...(outboxPartial ? { partial: true } : {}) };
+  for (const client of clients) if (client !== added?.client) post(client, list);
+  // Also to a tab that said bye meanwhile: back from the bfcache, its composer still waits for the answer.
+  if (added) post(added.client, { ...list, outboxAdded: added.n });
   broadcastOutboxStages();
 }
 

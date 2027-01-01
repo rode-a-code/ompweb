@@ -107,6 +107,8 @@ test("a held message has the same bubble as its saved copy from the first frame,
     assert.deepEqual(held, { toggle, text: true }, message.slice(0, 20));
     assert.deepEqual(saved, held, message.slice(0, 20));
   }
+  const files = bubble(React.createElement(HeldMessageView, { held: { id: "h", mode: "prompt", message: "line one", uploads: ["u1"], createdAt: 1, local: true, state: "sending" } }));
+  assert.equal(files.toggle, true, "the line that counts its files is below the fold");
 });
 
 test("a picture's box has its final size before it loads; only an unknown size holds the full height", () => {

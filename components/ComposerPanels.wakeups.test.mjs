@@ -81,6 +81,8 @@ test("the quiet row with tasks uses short words before the wake part, keeps full
 
   view.rerender(React.createElement(ComposerPanels, { todoPhases: [], subagents: [], wakeups: [wakeup("late", at(30, 11, 0), "missed")] }));
   assert.equal(rowButton(view).textContent, "Waking up…");
+  view.rerender(React.createElement(ComposerPanels, { todoPhases: [], subagents: [], wakeups: [wakeup("late", at(30, 11, 0), "missed"), wakeup("next", dueToday)] }));
+  assert.equal(rowButton(view).textContent, "Waking up… +1");
 
   view.rerender(React.createElement(ComposerPanels, { todoPhases: completed, subagents: [], wakeups: [wakeup("paused", dueToday)], wakeupsPaused: true }));
   assert.equal(rowButton(view).textContent, "9 of 9 done · paused");

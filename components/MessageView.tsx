@@ -22,6 +22,7 @@ import { formatCompactNumber } from "@/lib/format";
 import { stripLineSuffix } from "@/lib/file-links";
 import { TaskResultPanel } from "./MessageView-task-panel";
 import { HubResultPanel } from "./MessageView-hub-panel";
+import { imageBlockSrc, MessageImageBlock } from "./MessageImageBlock";
 import { OriginMessageView } from "./OriginMessageView";
 import { SessionLink } from "./SessionLink";
 import { resolveSessionRef } from "@/lib/session-names";
@@ -57,7 +58,6 @@ import {
   type ToolCallContent,
   type ThinkingContent,
 } from "@/lib/types";
-import { base64ImageDimensions } from "@/lib/image-dimensions";
 import type { HeldMessage } from "@/hooks/useAgentSession-queue";
 import type { OutboxTryReason } from "@/lib/event-stream";
 
@@ -511,55 +511,6 @@ export const MessageView = memo(function MessageView({ message, isStreaming, too
   return null;
 }, areMessageViewPropsEqual);
 
-// lib/types.ts ImageContent uses the Anthropic-style {source:{type,data,media_type,url}}
-// shape; pi-ai on-disk format uses flat {data, mimeType} — handle both.
-function imageBlockSrc(img: ImageContent): string {
-  if (img.url) return img.url;
-  const flat = img as unknown as { data?: string; mimeType?: string };
-  return img.source
-    ? img.source.type === "base64"
-      ? `data:${img.source.media_type};base64,${img.source.data}`
-      : img.source.url ?? ""
-    : flat.data
-      ? `data:${flat.mimeType};base64,${flat.data}`
-      : "";
-}
-
-/** The longest side of a picture in a message; also its reserved height while its size is unknown. */
-const MESSAGE_IMAGE_MAX_HEIGHT = 240;
-
-/** One image block in a message: lazy 480px thumbnail in the transcript, original only in the viewer. Its box has the
- * final size from the first frame: a picture that grows or shrinks on loading moves the chat. */
-function MessageImageBlock({ img, onLoad, border }: { img: ImageContent; onLoad?: () => void; border: string }) {
-  const [loaded, setLoaded] = useState(false);
-  const mediaUrl = img.url || undefined;
-  const { width, height, data } = img;
-  const size = useMemo(() => width && height ? { width, height } : data ? base64ImageDimensions(data) : null, [width, height, data]);
-  const src = mediaUrl ? `${mediaUrl}?thumb=1` : imageBlockSrc(img);
-  if (!src) return null;
-  const scale = size ? Math.min(1, MESSAGE_IMAGE_MAX_HEIGHT / size.width, MESSAGE_IMAGE_MAX_HEIGHT / size.height) : 1;
-  const reserve = !size && !loaded;
-  return (
-    <div style={{ height: reserve ? MESSAGE_IMAGE_MAX_HEIGHT : undefined, minWidth: reserve ? 96 : undefined, display: "flex", alignItems: "center", justifyContent: "center" }}>
-      <ClickableImage
-        src={src}
-        fullSrc={mediaUrl}
-        alt=""
-        onLoad={() => {
-          setLoaded(true);
-          onLoad?.();
-        }}
-        loading="lazy"
-        decoding="async"
-        style={{
-          ...(size ? { width: Math.round(size.width * scale), aspectRatio: `${size.width} / ${size.height}`, maxWidth: "100%" } : { maxWidth: MESSAGE_IMAGE_MAX_HEIGHT }),
-          maxHeight: MESSAGE_IMAGE_MAX_HEIGHT, borderRadius: 6, objectFit: "contain", display: "block", border,
-        }}
-      />
-    </div>
-  );
-}
-
 /**
  * "New session" (fork) action, shared by user and assistant messages.
  *
@@ -636,12 +587,14 @@ function UsageResetDivider() {
 
 /** The bubble of a user message with its "Show full input" toggle. The saved message and the one still on its way share
  * it: both have to be equally tall, or the chat jumps when one takes the other's place. */
-function UserBubble({ bodyRef, content, images, oneLine, held = false, children }: {
+function UserBubble({ bodyRef, content, images, files = 0, oneLine, held = false, children }: {
   bodyRef: RefObject<HTMLDivElement | null>;
   /** The text shown; a change measures the overflow again. */
   content: string;
   /** How many pictures are inside. */
   images: number;
+  /** How many attached files a line below the text counts. */
+  files?: number;
   /** Folds to one line; a bubble with pictures or a header keeps the taller cap. */
   oneLine: boolean;
   /** Not with omp yet: dimmed, and not part of the transcript's text selection. */
@@ -652,7 +605,7 @@ function UserBubble({ bodyRef, content, images, oneLine, held = false, children 
   const [expanded, setExpanded] = useState(false);
   // Expected from the text until it is measured: with the toggle added only then, the chat would be one line short while
   // measuring, the browser would move its scroll position to fit, and nothing would move it back.
-  const [hasOverflow, setHasOverflow] = useState(() => oneLine && (content.length > ONE_LINE_CHARS || content.trim().includes("\n")));
+  const [hasOverflow, setHasOverflow] = useState(() => oneLine && content !== "" && (files > 0 || content.length > ONE_LINE_CHARS || content.trim().includes("\n")));
   // Passed down so bubble images can re-trigger it on load: image loading grows
   // the bubble's scrollHeight without resizing the capped box, so the
   // ResizeObserver below never fires for late-loading images.
@@ -1073,7 +1026,7 @@ export function HeldMessageView({ held, hostLabel, onDelete, onRetry, onRetryNow
   return (
     <div data-held-message={held.state} style={{ marginBottom: 18, display: "flex", flexDirection: "column", alignItems: "flex-end", paddingRight: 6 }}>
       <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", maxWidth: "85%", minWidth: 0 }}>
-        <UserBubble bodyRef={bodyRef} content={held.message} images={held.images?.length ?? 0} oneLine={!held.images?.length && !held.origin} held>
+        <UserBubble bodyRef={bodyRef} content={held.message} images={held.images?.length ?? 0} files={held.uploads?.length} oneLine={!held.images?.length && !held.origin} held>
           {(remeasure) => <>
           {wakeupOrigin ? (
             <div style={{ marginBottom: 6, color: "var(--text-dim)", fontSize: 11 }}>
