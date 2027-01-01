@@ -2547,5 +2547,18 @@
   "lock.afterMinutes": "{count} 分鐘",
   "lock.afterHours.one": "{count} 小時",
   "lock.afterHours.other": "{count} 小時",
-  "lock.never": "永不"
+  "lock.never": "永不",
+  "promptTimeline.label": "你的提示",
+  "promptTimeline.count.one": "{count} 則提示",
+  "promptTimeline.count.other": "{count} 則提示",
+  "promptTimeline.matches": "{shown} / {total}",
+  "promptTimeline.search": "搜尋你的提示",
+  "promptTimeline.clear": "清除搜尋",
+  "promptTimeline.previous": "上一則提示",
+  "promptTimeline.next": "下一則提示",
+  "promptTimeline.noMatches": "沒有符合的提示",
+  "promptTimeline.queued": "排隊中",
+  "promptTimeline.image": "圖片",
+  "promptTimeline.open": "顯示你的提示（{count}）",
+  "promptTimeline.jump": "第 {index} 則提示，共 {total} 則：{text}"
 }

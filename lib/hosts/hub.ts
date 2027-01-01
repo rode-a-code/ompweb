@@ -1175,6 +1175,16 @@ function validResult(op: keyof SessionOps, result: unknown, args: unknown[]): bo
       // The context route reads a different shape per mode.
       const options = isRecord(args[2]) ? args[2] : {};
       if (!isRecord(value)) return false;
+      if (options.prompts) {
+        if ("prompts" in value) {
+          return Array.isArray(value.prompts) && value.prompts.every((row) =>
+            isRecord(row) && typeof row.entryId === "string" && row.entryId.length > 0
+            && (row.timestamp === null || (typeof row.timestamp === "number" && Number.isFinite(row.timestamp)))
+            && typeof row.preview === "string" && typeof row.hasImages === "boolean");
+        }
+        // A daemon from before the prompts mode ignores the option and answers the whole context.
+        return isRecord(value.context);
+      }
       if (options.boundary) return Array.isArray(value.entryIds);
       if (options.sync) return isRecord(value.history) && nullableString(value.leafId) && nullableString(value.tipId);
       return isRecord(value.context);

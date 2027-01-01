@@ -2499,5 +2499,18 @@
   "lock.afterMinutes": "{count} 分钟",
   "lock.afterHours.one": "{count} 小时",
   "lock.afterHours.other": "{count} 小时",
-  "lock.never": "从不"
+  "lock.never": "从不",
+  "promptTimeline.label": "你的提示",
+  "promptTimeline.count.one": "{count} 条提示",
+  "promptTimeline.count.other": "{count} 条提示",
+  "promptTimeline.matches": "{shown} / {total}",
+  "promptTimeline.search": "搜索你的提示",
+  "promptTimeline.clear": "清除搜索",
+  "promptTimeline.previous": "上一条提示",
+  "promptTimeline.next": "下一条提示",
+  "promptTimeline.noMatches": "没有匹配的提示",
+  "promptTimeline.queued": "排队中",
+  "promptTimeline.image": "图片",
+  "promptTimeline.open": "显示你的提示（{count}）",
+  "promptTimeline.jump": "第 {index} 条提示，共 {total} 条：{text}"
 }

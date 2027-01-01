@@ -21,7 +21,10 @@ import { GoalIconButton } from "./ChatInput-banners";
 import { SelectionMenu, buildQuotedDraft } from "./SelectionMenu";
 import { ExtensionDialog } from "./ExtensionDialog";
 import { SubagentTranscript } from "./SubagentTranscript";
-import { ChatMinimap, useMessageRefs } from "./ChatMinimap";
+import { PromptTimeline } from "./PromptTimeline";
+import { useMessageRefs } from "@/hooks/useMessageRefs";
+import { usePromptTimeline } from "@/hooks/usePromptTimeline";
+import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { ComposerPanels, transcriptMinHeight } from "./ComposerPanels";
 import { WorkPanelBody, WorkPopover, useWorkRowVisible, type WakeupAction, type WorkPanelBodyProps } from "./WorkPanel";
 import { hasWork, mergeWakeupAnswer, viewWakeups, workSummary, type WakeupOverride } from "@/lib/work-summary";
@@ -530,6 +533,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
     : undefined, [onOpenWorkspaceFile, fileSource]);
   const { playDoneSound, unlockAudio } = useAudio();
   const isMobile = useIsMobile();
+  const reducedMotion = usePrefersReducedMotion();
   // Phone keyboard up: the transcript keeps the room, so the composer sheds its
   // minimize chevron and the work row (see ComposerPanels).
   const softKeyboardOpen = useSoftKeyboardOpen().open && isMobile;
@@ -579,7 +583,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
   }, [onAgentEnd]);
 
   const {
-    data, loading, error, cacheState, cachedAt, messages, entryIds, showPreCompactionHistory, historyViewLoad, streamState,
+    data, loading, error, cacheState, cachedAt, viewLeafId, messages, entryIds, showPreCompactionHistory, historyViewLoad, streamState,
     agentRunning, bashRunning, pendingBash, deferredBash, modelNames, modelList, modelsLoading, modelError, modelThinkingLevels, modelThinkingLevelMaps, configuredThinkingLevel, observedThinkingLevel, thinkingLevelDisabled, fastModeEnabled, fastModeActive, slowModeSupported, slowModeEnabled, slowModeScope, usageLimit, scheduledPrompt,
     externalRunActive,
     toolPreset, sessionToolPreset,
@@ -1081,6 +1085,28 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
     revealMessage,
     holdScrollPosition: follow.hold,
     onTargetHandled: onSearchTargetHandled,
+  });
+  const loadEarlierHistory = useCallback(() => {
+    if (editingEntryId !== null || showPreCompactionHistory || historyViewLoad?.status === "loading") return false;
+    togglePreCompactionHistory();
+    return true;
+  }, [editingEntryId, showPreCompactionHistory, historyViewLoad, togglePreCompactionHistory]);
+  const promptTimeline = usePromptTimeline({
+    sessionId: session?.id ?? sessionIdRef.current ?? null,
+    viewLeafId,
+    messages,
+    entryIds,
+    heldMessages,
+    hasCompaction: conversationMeta.hasCompaction,
+    showPreCompactionHistory,
+    historyState: historyViewLoad?.status ?? null,
+    ready: !loading && !isEmptyNew,
+    subagentView: Boolean(selectedSubagentId),
+    scroller: scrollContainerRef,
+    revealMessage,
+    holdScroll: follow.hold,
+    loadEarlierHistory,
+    reducedMotion,
   });
 
   // Reset minimized state on session switch (session-scoped)
@@ -1608,9 +1634,9 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
             <NoticeShelf notices={notices} onDismiss={dismissNotice} floating align="right" />
           </div>
         </div>
-        {/* Hide the Firefox scrollbar on desktop only: ChatMinimap provides the
-            position indicator there, but on mobile there is no minimap and
-            users need the scrollbar (Chrome's overlay scrollbar still shows). */}
+        {/* Hide the Firefox scrollbar on desktop only: the prompt timeline provides the
+            position indicator there, but on mobile there is no rail and users need the
+            scrollbar (Chrome's overlay scrollbar still shows). */}
         <div ref={scrollContainerRef} data-selection-scope="chat" tabIndex={-1} role="log" aria-live={streamState.isStreaming ? "off" : "polite"} aria-busy={streamState.isStreaming || undefined} aria-relevant="additions text" aria-label={t("chatWindow.conversation")} className={`flex-1 overflow-y-auto pt-6` + (isMobile ? "" : " scrollbar-none [&::-webkit-scrollbar]:hidden")} style={{ minHeight: 0, scrollPaddingBottom: attachmentOverlay.height }}>
           {/* Its height is what following watches: flow-root keeps the children's margins inside it. */}
           <div style={{ padding: `0 ${CHAT_COLUMN_PADDING}px`, display: "flow-root" }}>
@@ -1726,15 +1752,14 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
             <ArrowDown size={15} strokeWidth={1.8} aria-hidden="true" />
           </button>
         )}
-        {isMobile ? null : (
-          <div style={{ position: "absolute", top: 0, bottom: 0, right: 0, zIndex: 30, display: "flex", alignItems: "center", pointerEvents: "none" }}>
-            <ChatMinimap
-              messages={messages}
-              scrollContainer={scrollContainerRef}
-              messageRefs={messageRefs}
-            />
-          </div>
-        )}
+        <PromptTimeline
+          prompts={promptTimeline.prompts}
+          activeKey={promptTimeline.activeKey}
+          pendingKey={promptTimeline.pendingKey}
+          touch={promptTimeline.touch}
+          scroller={scrollContainerRef}
+          onPick={promptTimeline.onPick}
+        />
         {/* Lies over the transcript and reserves no room in it, offline included: the chat must not move when the pill
             comes or goes. A session the server no longer has clears `data`: nothing is up to date then. */}
         {data && (

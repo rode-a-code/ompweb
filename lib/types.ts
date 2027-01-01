@@ -94,6 +94,10 @@ export interface UserMessage {
   clientMessageId?: string;
   /** Rendered from a `branch_summary` entry, not a real prompt: omp cannot branch at it. */
   branchSummary?: true;
+  /** omp's initiator marker: "agent" for turns omp started itself (not typed by the user). */
+  attribution?: "user" | "agent";
+  /** Delivered mid-run as a steer. */
+  steering?: boolean;
   /** Server-authored provenance, stored outside the native message entry and never supplied by browser commands. */
   origin?: MessageOrigin;
 }

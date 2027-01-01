@@ -3,6 +3,8 @@ import { apiErrorResponse, ifNoneMatchSatisfied, opErrorResponse, resolveSession
 import { createServerTiming, withServerTiming } from "@/lib/load-timing";
 import { getRpcSession } from "@/lib/rpc-manager";
 import { MAX_SYNC_MESSAGES, parseHistoryCursor, selectSessionHistory, type SessionHistoryCursor, type SessionHistoryPage, type SessionSyncResponse } from "@/lib/session-sync";
+import { isRecord } from "@/lib/type-guards";
+import { isOwnPromptMessage, sessionPromptRow, type SessionPromptRow } from "@/lib/prompt-timeline";
 
 /**
  * Serialize once, key the validator on those exact bytes: the ETag cannot
@@ -41,6 +43,14 @@ export async function GET(
   const includePreCompaction = url.searchParams.has("includePreCompaction");
   const sync = url.searchParams.get("sync");
   const boundary = url.searchParams.get("boundary");
+  // Prompt timeline: every own prompt of the leaf's branch, earlier history included.
+  const prompts = url.searchParams.has("prompts");
+  if (prompts && (url.searchParams.get("prompts") !== "1" || url.searchParams.getAll("prompts").length !== 1)) {
+    return Response.json({ error: "Invalid prompts mode", code: "invalid_prompts" }, { status: 400 });
+  }
+  if (prompts && (sync !== null || boundary !== null || shownOnly)) {
+    return Response.json({ error: "Prompts mode cannot be combined with other context modes", code: "invalid_prompts_options" }, { status: 400 });
+  }
   if (shownOnly && (sync !== null || boundary !== null)) {
     return Response.json({ error: "Shown mode requires the full context read", code: "invalid_shown_options" }, { status: 400 });
   }
@@ -76,13 +86,15 @@ export async function GET(
     const resolved = await timing.timeAsync("host-lookup", () => resolveSessionHostOr404(id));
     // A live session resolves to its host even before its file exists; the host then answers 404.
     const result = "response" in resolved ? resolved : await timing.timeAsync("host-read", () => resolved.host.sessionOps.readContext(id, leafId, {
-      deferThinking,
-      deferMedia: deferToolResultImages,
-      deferBodies: deferToolBodies,
-      includePreCompaction,
+      // Prompts mode passes the defer flags and full history so an old daemon's whole-context answer maps.
+      deferThinking: prompts || deferThinking,
+      deferMedia: prompts || deferToolResultImages,
+      deferBodies: prompts || deferToolBodies,
+      includePreCompaction: prompts || includePreCompaction,
       boundary: boundary === "1",
       sync: sync === "1" ? { cursor, limit } : null,
       shownOnly,
+      ...(prompts ? { prompts: true } : {}),
     }));
     if ("response" in result || !result.ok) {
       // OMP may not create the file until the first assistant message is
@@ -104,6 +116,28 @@ export async function GET(
         return respond(response, "no-store");
       }
       return "response" in result ? withServerTiming(result.response, timing) : withServerTiming(opErrorResponse(result), timing);
+    }
+    if (prompts) {
+      const value = result.value;
+      if (isRecord(value) && Array.isArray(value.prompts)) {
+        return respond({ prompts: value.prompts }, "no-store");
+      }
+      // A daemon from before the prompts option answered with the full pre-compaction context.
+      if (isRecord(value) && isRecord(value.context)) {
+        const messages = Array.isArray(value.context.messages) ? value.context.messages : [];
+        const ids = Array.isArray(value.context.entryIds) ? value.context.entryIds : [];
+        const rows: SessionPromptRow[] = [];
+        for (let i = 0; i < messages.length; i += 1) {
+          const message = messages[i];
+          const entryId = ids[i];
+          if (!isRecord(message) || typeof entryId !== "string" || entryId.length === 0) continue;
+          if (!isOwnPromptMessage(message)) continue;
+          const timestamp = typeof message.timestamp === "number" && Number.isFinite(message.timestamp) ? message.timestamp : null;
+          rows.push(sessionPromptRow(entryId, message, timestamp));
+        }
+        return respond({ prompts: rows }, "no-store");
+      }
+      return Response.json({ error: "Session prompts are unavailable", code: "host_bad_result" }, { status: 502 });
     }
     if (boundary === "1") {
       return respond(result.value, "no-store");

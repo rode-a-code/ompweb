@@ -5943,7 +5943,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   return {
     // State
-    data, loading, error, cacheState, cachedAt, activeLeafId, messages, entryIds, showPreCompactionHistory, historyViewLoad, streamState,
+    data, loading, error, cacheState, cachedAt, activeLeafId, viewLeafId: confirmedViewRef.current.leafId, messages, entryIds, showPreCompactionHistory, historyViewLoad, streamState,
     agentRunning, modelNames, modelList, modelsLoading, modelError, modelThinkingLevels, modelThinkingLevelMaps, newSessionModel, toolPreset, sessionToolPreset, thinkingLevel, fastModeEnabled, fastModeActive, slowModeSupported, slowModeEnabled, slowModeScope, usageLimit, scheduledPrompt, autoRetryEnabled, interruptMode, autoCompactionEnabled, steeringMode, followUpMode,
     // A chat in the making shows its own level; a live session the one the user picked until omp confirms it; an
     // earlier branch keeps its own.

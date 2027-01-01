@@ -12,6 +12,7 @@ import { translate, useI18n, type Locale } from "@/lib/i18n";
 import { parseCompactionSummary } from "@/lib/compaction-summary";
 import { isEmptyThinkingBlock, isReplyBlock } from "@/lib/message-display";
 import { isMountNotice, isPassiveToolContext } from "@/lib/chat-transcript-plan";
+import { USAGE_RESET_CONTINUATION } from "@/lib/prompt-timeline";
 import { isShownImageCall } from "@/lib/shown-images";
 import { isRecord } from "@/lib/type-guards";
 import { ShownImage } from "./ShownImage";
@@ -571,8 +572,6 @@ function ForkSessionButton({ entryId, editPrompt, clone, onFork, forking, forkDi
     </>
   );
 }
-const USAGE_RESET_CONTINUATION = "Your usage limit has reset. Continue the task from where you stopped.";
-
 function UsageResetDivider() {
   const { t } = useI18n();
   const line = <span aria-hidden="true" style={{ flex: 1, height: 1, background: "var(--border)" }} />;
@@ -1024,7 +1023,7 @@ export function HeldMessageView({ held, hostLabel, onDelete, onRetry, onRetryNow
   const mode = held.mode === "steer" ? t("heldMessage.modeSteer") : t("heldMessage.modeFollowUp");
   const time = formatTime(held.createdAt, locale);
   return (
-    <div data-held-message={held.state} style={{ marginBottom: 18, display: "flex", flexDirection: "column", alignItems: "flex-end", paddingRight: 6 }}>
+    <div data-held-message={held.state} data-held-id={held.id} style={{ marginBottom: 18, display: "flex", flexDirection: "column", alignItems: "flex-end", paddingRight: 6 }}>
       <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", maxWidth: "85%", minWidth: 0 }}>
         <UserBubble bodyRef={bodyRef} content={held.message} images={held.images?.length ?? 0} files={held.uploads?.length} oneLine={!held.images?.length && !held.origin} held>
           {(remeasure) => <>

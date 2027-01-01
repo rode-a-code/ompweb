@@ -45,6 +45,7 @@ import { projectIdentityKey, sessionPathKey } from "./paths";
 import { resolveProject, type ProjectInfo } from "./worktree";
 import { selectHistoryRange, type SessionHistoryCursor, type SessionHistoryPage } from "./session-sync";
 import { PASSIVE_TOOL_CONTEXT } from "./chat-transcript-plan";
+import { isOwnPromptMessage, sessionPromptRow, type SessionPromptRow } from "./prompt-timeline";
 
 export { getAgentDir };
 
@@ -1059,6 +1060,49 @@ export function getSessionHistoryPage(
     },
   };
   return { history, leafId: index.leafId, tipId: index.tipId };
+}
+
+/**
+ * Every own prompt of one leaf's path, oldest first, including entries hidden by a compaction: the
+ * prompt timeline's server source. Reads only the user-message lines through the history index
+ * (candidates without a journal origin; bodies then apply the shared own-prompt rule).
+ */
+export function getSessionPrompts(filePath: string, leafId?: string): SessionPromptRow[] {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const { index, cache, key } = getSessionHistoryIndex(filePath, leafId, true);
+      const rows: HistoryEntryRange[] = [];
+      for (let i = 0; i < index.selected.length; i += 1) {
+        const entry = index.selected[i]!;
+        const row = index.rows[i];
+        if (!row || row.origin) continue;
+        if (entry.type !== "message" || !isRecord(entry.message) || entry.message.role !== "user") continue;
+        rows.push(row);
+      }
+      if (rows.length === 0) return [];
+      let entries: SessionEntry[];
+      try {
+        entries = readHistoryRanges(filePath, index.version, rows);
+      } catch (error) {
+        cache.delete(key);
+        throw error;
+      }
+      const prompts: SessionPromptRow[] = [];
+      for (let i = 0; i < entries.length; i += 1) {
+        const raw = entries[i];
+        if (!raw || raw.type !== "message" || !isRecord(raw.message)) continue;
+        if (!isOwnPromptMessage(raw.message)) continue;
+        const entryId = typeof raw.id === "string" && raw.id.length > 0 ? raw.id : rows[i]!.id;
+        const timestamp = normalizeMessageTimestamp(raw.message.timestamp)
+          ?? parseEntryTimestamp(typeof raw.timestamp === "string" ? raw.timestamp : "");
+        prompts.push(sessionPromptRow(entryId, raw.message, timestamp ?? null));
+      }
+      return prompts;
+    } catch (error) {
+      if (isHistoryChange(error) && attempt < 2) continue;
+      throw error;
+    }
+  }
 }
 
 /** Parse an indexed line as the page reader always has: the loader's migrations are re-applied from the row (v1

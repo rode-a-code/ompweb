@@ -2575,5 +2575,19 @@
   "lock.afterHours.one": "{count} hodině",
   "lock.afterHours.few": "{count} hodinách",
   "lock.afterHours.other": "{count} hodinách",
-  "lock.never": "Nikdy"
+  "lock.never": "Nikdy",
+  "promptTimeline.label": "Vaše prompty",
+  "promptTimeline.count.one": "{count} prompt",
+  "promptTimeline.count.few": "{count} prompty",
+  "promptTimeline.count.other": "{count} promptů",
+  "promptTimeline.matches": "{shown} z {total}",
+  "promptTimeline.search": "Hledat ve vašich promptech",
+  "promptTimeline.clear": "Vymazat hledání",
+  "promptTimeline.previous": "Předchozí prompt",
+  "promptTimeline.next": "Další prompt",
+  "promptTimeline.noMatches": "Žádný prompt neodpovídá",
+  "promptTimeline.queued": "Ve frontě",
+  "promptTimeline.image": "Obrázek",
+  "promptTimeline.open": "Zobrazit vaše prompty ({count})",
+  "promptTimeline.jump": "Prompt {index} z {total}: {text}"
 }

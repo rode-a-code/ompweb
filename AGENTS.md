@@ -119,7 +119,7 @@ app/api/
   session-categories/route.ts     GET `{ categories, sessions }`; PATCH one edit (`{ op: add | update | move | delete }`), so an old list never undoes another device's edits
   sessions/search/route.ts        GET ?q= — NDJSON { scores } batches (titles + transcripts); closing the request stops the scan
   sessions/[id]/route.ts          GET/PATCH/DELETE session; GET ?meta=1 answers the navigation shape (tree + leaf, no transcript), ?includeState=alive the split liveness shape (`running` = a turn in flight, `alive` = the child exists; every other `includeState` value keeps the historical `running` = live-wrapper meaning); ?deferThinking=1 / ?deferMedia=1 / ?deferBodies=1 defer thinking, images and large tool bodies (default off)
-  sessions/[id]/context/route.ts  GET ?leafId= — context for a specific leaf; answers a strong ETag for the exact bytes and 304 on a matching If-None-Match; ?deferThinking=1 / ?deferMedia=1 / ?deferBodies=1 defer thinking, images and large tool bodies (also on sync=1); ?shown=1 returns only show_image calls and results for the gallery (rejected with sync/boundary)
+  sessions/[id]/context/route.ts  GET ?leafId= — context for a specific leaf; answers a strong ETag for the exact bytes and 304 on a matching If-None-Match; ?deferThinking=1 / ?deferMedia=1 / ?deferBodies=1 defer thinking, images and large tool bodies (also on sync=1); ?shown=1 returns only show_image calls and results for the gallery (rejected with sync/boundary); ?prompts=1 returns `{ prompts }` — every own prompt of the leaf's branch, earlier history included, from the host's history index (rejected with sync/boundary/shown; an old daemon's whole-context answer is mapped to the same rows)
   sessions/[id]/entries/[entryId]/thinking/route.ts  GET ?blockIndex= — deferred thinking block text, read through the history index
   sessions/[id]/entries/[entryId]/tool-body/route.ts GET ?toolCallId= — full tool-call input of an assistant entry (normalizes omp's raw {id,name,arguments} shape); 404 tool_body_not_found
   sessions/[id]/tool-results/[toolCallId]/route.ts   GET — full deferred tool result content and its UI diff/patch details (last duplicate id wins; payload details capped at 16 MB, 413 tool_result_too_large)
@@ -272,7 +272,8 @@ lib/
   session-lock-types.ts  shared: lock status, frames, requests, error codes
   lock-store.ts        browser: lock state, deadline, pending lock, touches, hidden ids
   rpc-manager.ts       session registry + startRpcSession over RpcProcess (spawn via a Host)
-  session-reader.ts    session .jsonl parsing + path cache + buildSessionContext
+  session-reader.ts    session .jsonl parsing + path cache + buildSessionContext; getSessionPrompts (the prompt timeline's own prompts through the history index)
+  prompt-timeline.ts   shared (browser + daemon) own-prompt rule, preview, TimelinePrompt merge/sampling/filter/time helpers
   session-usage.ts     daemon side: a session's usage from its files whole (the main transcript and every helper transcript, by the Usage page's rules), read incrementally with a reader kept per transcript; the op `readSessionUsage` behind the context panel's full-session totals
   session-search.ts    shared fuzzy/phrase query scorer for sidebar search (title weights ≫ transcript)
   session-content-search.ts  server: per-file transcript text cache (size+mtime) + searchSessions()
@@ -339,7 +340,7 @@ components/
   ProtectMenuItem.tsx "Protect" / "Remove protection" in the "…" menus
   NotificationBell.tsx desktop top-bar bell: unread badge + floating NotificationList popover
   ConnectionDiagnostics.tsx right-panel Connection tab: transport in use, status, latency stats (opt-in, Settings → Interface & Behavior)
-  ChatMinimap.tsx     scroll minimap alongside the message list
+  PromptTimeline.tsx  prompt timeline: sampled right rail (desktop), count/search panel, touch count handle; jumps through ChatWindow
   MarkdownBody.tsx    markdown renderer
   ModelsConfig.tsx    modal for models/auth configuration
   McpConfig.tsx       project MCP server editor (Settings → MCP tab)
@@ -372,6 +373,7 @@ hooks/
   useWordPrediction.ts     debounced omp predict_word ghost text + feedback
   useBtw.ts                /btw records/active panel/history dialog fed by btw_* SSE frames
   useChatSearchHighlights.ts  find-in-page for the sidebar search: CSS Custom Highlight API paint + jump to a picked hit
+  usePromptTimeline.ts  prompt timeline state: `?prompts=1` rows + loaded/held merge, active prompt on scroll, pending jump (earlier history load, reveal, scroll)
 
 bin/
   bun-runtime.js      resolves the Bun binary (npm `@oven/bun-*`, else PATH, minimum version check); used by the launcher, scripts and nix
@@ -2161,6 +2163,11 @@ during the wait.
   stop SVG SMIL animations, which CSS cannot).
 - A jump to a sidebar search hit calls `follow.hold()`, so the next frame does
   not pull the reader back to the bottom.
+
+### Prompt timeline (`components/PromptTimeline.tsx`, `hooks/usePromptTimeline.ts`, `lib/prompt-timeline.ts`)
+- The right-edge rail lists only the owner's own prompts (role user, no `origin`, no `branchSummary`, `attribution !== "agent"`, not the usage-reset continuation or `<task-notification`/`<system-reminder`/`<system-notice` text; typed steers and image-only prompts stay). Desktop: sampled bars (max 20) open a searchable count panel after a 350 ms hover; click jumps. Touch: a count handle (44 px tap area) fades in while scrolling; the panel opens as an overlay without focusing the search field. Nothing in the chat shifts; the desktop 36 px column clearance stays.
+- `GET /api/sessions/[id]/context?prompts=1[&leafId=]` reads the viewed branch's prompts through the host op `readContext` (`options.prompts`) and the incremental history index (`getSessionPrompts`), so pre-compaction prompts are listed without loading their messages. An old daemon ignores the option and the route maps its whole context. Picks reveal loaded prompts through `revealMessage` (`follow.hold`, transient ring); an earlier-history pick loads full history (`togglePreCompactionHistory`) first.
+- Live prompts merge from `messages` (optimistic, echoed, correlated, confirmed) and held outbox entries (`usePromptTimeline`), deduped by `clientMessageId` or tail text/time on older omp; nothing rebuilds on streaming tokens.
 
 ### Search hits in the chat (`/api/sessions/[id]/matches`, `hooks/useChatSearchHighlights.ts`)
 - While the sidebar search has a query, each session row's chevron lists its

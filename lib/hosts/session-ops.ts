@@ -53,6 +53,7 @@ import {
   getSessionEntriesForDisplayAsync,
   getSessionEntryBody,
   getSessionHistoryPage,
+  getSessionPrompts,
   getSessionToolResultBody,
   invalidateSessionCaches,
   invalidateSessionListCache,
@@ -96,6 +97,8 @@ export interface ContextReadOptions extends SessionReadOptions {
   sync: { cursor: SessionHistoryCursor | null; limit: number } | null;
   /** Only the `show_image` calls and results (the gallery's light read). */
   shownOnly?: boolean;
+  /** Prompt timeline (`?prompts=1`): every own prompt of the leaf's branch, earlier history included. */
+  prompts?: boolean;
 }
 
 /** A tool result's full body (images as media URLs) plus its raw details. */
@@ -488,12 +491,13 @@ export const sessionOps: SessionOps = {
     }
   },
 
-  async readContext(id, leafId, { deferThinking, deferMedia: deferToolResultImages, deferBodies: deferToolBodies = false, includePreCompaction, boundary, sync, shownOnly = false }) {
+  async readContext(id, leafId, { deferThinking, deferMedia: deferToolResultImages, deferBodies: deferToolBodies = false, includePreCompaction, boundary, sync, shownOnly = false, prompts = false }) {
     const filePath = await resolveSessionPath(id);
     if (!filePath) return sessionNotFound();
     try {
       const header = readSessionHeader(filePath);
       if (header === null) return unreadableSession(filePath);
+      if (prompts) return ok({ prompts: getSessionPrompts(filePath, leafId) });
       if (boundary) return ok(getSessionContextBoundary(filePath));
       if (sync) {
         return ok(getSessionHistoryPage(filePath, sync.cursor, sync.limit, leafId, {

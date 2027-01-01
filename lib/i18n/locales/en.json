@@ -2547,5 +2547,18 @@
   "lock.afterMinutes": "{count} minutes",
   "lock.afterHours.one": "{count} hour",
   "lock.afterHours.other": "{count} hours",
-  "lock.never": "Never"
+  "lock.never": "Never",
+  "promptTimeline.label": "Your prompts",
+  "promptTimeline.count.one": "{count} prompt",
+  "promptTimeline.count.other": "{count} prompts",
+  "promptTimeline.matches": "{shown} of {total}",
+  "promptTimeline.search": "Search your prompts",
+  "promptTimeline.clear": "Clear search",
+  "promptTimeline.previous": "Previous prompt",
+  "promptTimeline.next": "Next prompt",
+  "promptTimeline.noMatches": "No prompts match",
+  "promptTimeline.queued": "Queued",
+  "promptTimeline.image": "Image",
+  "promptTimeline.open": "Show your prompts ({count})",
+  "promptTimeline.jump": "Prompt {index} of {total}: {text}"
 }

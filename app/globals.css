@@ -6847,3 +6847,301 @@ html[data-touch-targets="accessible"] :is(.extension-choice, .extension-field) {
 @media (prefers-reduced-motion: reduce) {
   .work-pill, .work-spinner, .work-seg > i.now, .work-popover, .work-fold-chevron { animation: none; transition: none; }
 }
+
+/* Prompt timeline (components/PromptTimeline): the owner's prompts beside the chat. All of it lies over the
+   transcript and reserves no room in it; the rail sits in the 36px the transcript column already keeps free. */
+.prompt-timeline {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  z-index: 37;
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+}
+.prompt-timeline-rail {
+  display: flex;
+  flex-direction: column;
+  width: 28px;
+  margin-right: 8px;
+  pointer-events: auto;
+  user-select: none;
+}
+.prompt-timeline-tick {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: flex-end;
+  width: 100%;
+  height: 11px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  cursor: pointer;
+}
+.prompt-timeline-tick > span {
+  width: 10px;
+  height: 2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-dim) 55%, transparent);
+  transition: width var(--dur-fast) var(--ease-out-warm), background-color var(--dur-fast) var(--ease-out-warm);
+}
+.prompt-timeline-tick[data-lit] > span {
+  width: 18px;
+  background: var(--text);
+}
+.prompt-timeline-tick[aria-current="true"] > span {
+  width: 22px;
+  background: var(--accent);
+}
+.prompt-timeline-tick[aria-busy="true"] > span,
+.prompt-timeline-row[aria-busy="true"] {
+  animation: prompt-timeline-pulse 1.2s ease-in-out infinite;
+}
+@keyframes prompt-timeline-pulse {
+  50% { opacity: 0.35; }
+}
+.prompt-timeline-slot {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 36px;
+  display: flex;
+  align-items: center;
+}
+.prompt-timeline-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(360px, calc(100vw / var(--ui-scale) - 60px));
+  /* Sized by the number of prompts, not of matches: a search resizes nothing. */
+  height: min(calc(70vh / var(--ui-scale)), 70%, var(--prompt-timeline-height));
+  overflow: hidden;
+  pointer-events: auto;
+  color: var(--text);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-pop);
+  animation: ui-fade-in var(--dur-fast) var(--ease-out-warm) both;
+}
+.prompt-timeline-panel:focus {
+  outline: none;
+}
+.prompt-timeline-header {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  height: 52px;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+.prompt-timeline-count {
+  margin-right: 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.prompt-timeline-search {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 36px;
+  padding: 0 4px 0 8px;
+  color: var(--text-muted);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+}
+.prompt-timeline-search:focus-within {
+  border-color: var(--accent);
+}
+.prompt-timeline-search > svg {
+  flex-shrink: 0;
+}
+.prompt-timeline-search input {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  text-overflow: ellipsis;
+}
+.prompt-timeline-search input:focus-visible {
+  outline: none;
+}
+.prompt-timeline-clear,
+.prompt-timeline-button {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.prompt-timeline-clear:hover,
+.prompt-timeline-button:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.prompt-timeline-button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.prompt-timeline-list {
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.prompt-timeline-list:focus {
+  outline: none;
+}
+.prompt-timeline-rows {
+  position: relative;
+}
+.prompt-timeline-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 56px;
+  overflow: hidden;
+  padding: 3px 12px 3px 14px;
+  cursor: pointer;
+}
+.prompt-timeline-row:hover {
+  background: var(--bg-hover);
+}
+.prompt-timeline-row[aria-selected="true"] {
+  background: var(--bg-selected);
+}
+.prompt-timeline-row[aria-current="true"]::before {
+  content: "";
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 4px;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+.prompt-timeline-text {
+  display: -webkit-box;
+  height: 36px;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.prompt-timeline-text mark {
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+  color: inherit;
+  font-weight: 600;
+}
+.prompt-timeline-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 14px;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 14px;
+  white-space: nowrap;
+}
+.prompt-timeline-tag {
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 12px;
+}
+.prompt-timeline-empty {
+  padding: 16px 12px;
+  color: var(--text-muted);
+  font-size: 13px;
+  text-align: center;
+}
+/* Touch: a 44px target around a 28px count, shown while the chat scrolls. */
+.prompt-timeline-handle {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 44px;
+  height: 44px;
+  padding: 0 4px 0 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  touch-action: manipulation;
+  transition: opacity var(--dur-slow) var(--ease-out-warm);
+}
+.prompt-timeline-handle[data-shown],
+.prompt-timeline-handle[data-open],
+.prompt-timeline-handle:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+.prompt-timeline-handle > span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 5px;
+  color: var(--text);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  box-shadow: var(--shadow-pop);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.prompt-timeline-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  touch-action: none;
+}
+.prompt-timeline-sheet {
+  position: fixed;
+  z-index: 81;
+}
+.prompt-timeline-sheet .prompt-timeline-panel {
+  width: 100%;
+  height: 100%;
+}
+.prompt-timeline-sheet .prompt-timeline-button {
+  width: 40px;
+  height: 40px;
+}
+@media (pointer: coarse) {
+  /* Below 16px a phone browser zooms the page into the focused field. */
+  .prompt-timeline-search input {
+    font-size: 16px;
+  }
+}

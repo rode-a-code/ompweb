@@ -2499,5 +2499,18 @@
   "lock.afterMinutes": "{count} 分",
   "lock.afterHours.one": "{count} 時間",
   "lock.afterHours.other": "{count} 時間",
-  "lock.never": "なし"
+  "lock.never": "なし",
+  "promptTimeline.label": "自分のプロンプト",
+  "promptTimeline.count.one": "プロンプト {count} 件",
+  "promptTimeline.count.other": "プロンプト {count} 件",
+  "promptTimeline.matches": "{shown} / {total} 件",
+  "promptTimeline.search": "自分のプロンプトを検索",
+  "promptTimeline.clear": "検索をクリア",
+  "promptTimeline.previous": "前のプロンプト",
+  "promptTimeline.next": "次のプロンプト",
+  "promptTimeline.noMatches": "一致するプロンプトはありません",
+  "promptTimeline.queued": "待機中",
+  "promptTimeline.image": "画像",
+  "promptTimeline.open": "自分のプロンプトを表示（{count} 件）",
+  "promptTimeline.jump": "プロンプト {index} / {total}: {text}"
 }
