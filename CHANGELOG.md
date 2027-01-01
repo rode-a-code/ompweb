@@ -4,6 +4,21 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ---
 
+## [v0.9.0-rode.30] - 2027-01-01
+
+### Fixed
+- **Sending a message moves the chat once, not several times.** A long message first appeared in full and folded to its first line a moment later, the message box emptied one step after that, and the saved copy of the message had a slightly different height. Now the message appears folded from the start, in the same step in which the box empties, and the saved copy takes its place without a shift.
+- **A message sent while the session works is listed at once** above the message box, no longer only after the server has answered.
+- **Pictures keep their place while they load**, so the text below them no longer moves.
+
+### Added
+- **The "Activity" tab is in the right panel on phones too**, with wake-ups, tasks and subagents. Back closes an open message box in it first, then the panel.
+- **The pill shows a small alarm clock** when the session has set a wake-up, with the time if there is room. Tap the pill for the note, "Wake now" and "Cancel".
+
+### Changed
+- **The row above the message box is shorter**: "3 working · 5 of 9 · 1m 12s", and "9 of 9 done · 9 subs finished" with the wake-up time behind it. When it gets tight, the text is cut and the time stays.
+- **The session list no longer shows a clock** for a wake-up; you see it in the session itself.
+
 ## [v0.9.0-rode.29] - 2026-12-31
 
 ### Added
