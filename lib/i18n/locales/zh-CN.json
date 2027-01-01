@@ -2450,6 +2450,8 @@
   "hostResources.unloadBackground": "它启动的程序也会一起停止：{count} 个。",
   "hostResources.sessionsUnsupported": "更新或重启此主机的 ompweb 后即可查看已加载的会话。",
   "hostResources.sessionsUnavailable": "无法读取已加载的会话。",
+  "hostResources.running": "运行中",
+  "hostResources.runningCount": "{count} 个运行中",
   "pwa.install": "安装应用",
   "pwa.installAction": "安装",
   "pwa.installHint": "将 omp web 添加到此设备，像应用一样打开",

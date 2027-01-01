@@ -2523,6 +2523,8 @@
   "hostResources.unloadBackground": "Spolu s ní se ukončí programy, které spustila: {count}.",
   "hostResources.sessionsUnsupported": "Aktualizujte nebo restartujte ompweb tohoto hostitele, abyste viděli jeho načtené relace.",
   "hostResources.sessionsUnavailable": "Načtené relace se nepodařilo přečíst.",
+  "hostResources.running": "Probíhající",
+  "hostResources.runningCount": "běží {count}",
   "pwa.install": "Nainstalovat aplikaci",
   "pwa.installAction": "Nainstalovat",
   "pwa.installHint": "Přidejte omp web do tohoto zařízení a otevírejte ho jako aplikaci",

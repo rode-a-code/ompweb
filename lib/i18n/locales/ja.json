@@ -2450,6 +2450,8 @@
   "hostResources.unloadBackground": "このセッションが起動したプログラムも停止します（{count} 個）。",
   "hostResources.sessionsUnsupported": "このホストの ompweb を更新または再起動すると、読み込み中のセッションが表示されます。",
   "hostResources.sessionsUnavailable": "読み込み中のセッションを読み取れませんでした。",
+  "hostResources.running": "実行中",
+  "hostResources.runningCount": "{count} 件を実行中",
   "pwa.install": "アプリをインストール",
   "pwa.installAction": "インストール",
   "pwa.installHint": "omp web をこのデバイスに追加して、アプリのように開けます",

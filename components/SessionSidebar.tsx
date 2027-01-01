@@ -8,7 +8,7 @@ import { formatApiError } from "@/lib/i18n/api-error";
 import { DirectoryPicker } from "./DirectoryPicker";
 import { ProjectLaunchConfigDialog } from "./ProjectLaunchConfigDialog";
 import { ProviderUsageBar } from "./ProviderUsageBar";
-import { HostResourcesBar } from "./HostResources";
+import { HostResourcesBar, type RunningSession } from "./HostResources";
 import { Tooltip } from "./ui/primitives";
 import { toast } from "./ui/toast";
 import { workspaceKeyOf } from "@/lib/workspace-memory";
@@ -75,6 +75,7 @@ import {
 import { OmpWebTitle, SIDEBAR_BUTTON_TRANSITION, SidebarIconButton, SidebarPortalMenu } from "./SessionSidebar-chrome";
 import { HostGroup, isSessionDrag, PinnedSessionsGroup, ProjectRow, RecentSessionsList, SubagentRowsContext, WorkersGroup, type HostNodeLabel, type SubagentRowsProps } from "./SessionSidebar-rows";
 import { sessionNeverUsed } from "@/lib/session-never-used";
+import { firstMessageLabel } from "@/lib/session-title";
 import { EditSessionCategoriesContext, SCROLLING_MENU_STYLE, SessionCategoryEditorDialog } from "./SessionCategories";
 import { useSessionCategories } from "@/hooks/useSessionCategories";
 import { activeCategoryFilter, filterByCategory, UNCATEGORIZED, type SessionCategory } from "@/lib/session-categories";
@@ -99,6 +100,33 @@ function sparingLockedRuns(runs: RecentRunEntry[], update: (shown: RecentRunEntr
   const next = update(shown);
   if (next === shown) return runs;
   return [...next, ...runs.filter((run) => ids.has(run.sessionId))].sort((a, b) => b.completedAt - a.completedAt);
+}
+
+/** The runs under way as the sidebar lists them, for its Host resources section: each running session of the list in
+ * list order (a run whose file is not on disk yet is its placeholder row, named after its workspace), the ones waiting
+ * for an answer first. A session the lock hides is left out. */
+function runningRows(sessions: SessionInfo[], running: ReadonlySet<string>, waiting: ReadonlySet<string>, locked: ReadonlySet<string>, hosts: ReadonlyArray<{ id: string; label: string }> | null): RunningSession[] {
+  const rows: RunningSession[] = [];
+  for (const session of sessions) {
+    if (!running.has(session.id) || locked.has(session.id)) continue;
+    const workspace = projectLabel(session.projectRoot || session.cwd);
+    // Listed rows are named as SessionItem names them; a placeholder has no first message yet.
+    const title = session.name || (session.path ? firstMessageLabel(session.firstMessage).slice(0, 50) : "") || workspace || session.id.slice(0, 12);
+    const hostId = remoteHostId(session.hostId);
+    rows.push({ id: session.id, title, workspace, host: hostId ? hosts?.find((row) => row.id === hostId)?.label || hostId : null, awaitingInput: waiting.has(session.id), session });
+  }
+  return rows.sort((a, b) => Number(b.awaitingInput) - Number(a.awaitingInput));
+}
+
+/** Whether two running lists say the same (the same sessions, placed alike): an unchanged one keeps its identity, so
+ * the section does not render again for a frame that moved nothing. */
+function sameRunningRows(a: RunningSession[], b: RunningSession[]): boolean {
+  return a === b || (a.length === b.length && a.every((row, index) => {
+    const other = b[index];
+    return row.id === other.id && row.title === other.title && row.workspace === other.workspace && row.host === other.host && row.awaitingInput === other.awaitingInput
+      && row.session.cwd === other.session.cwd && row.session.projectRoot === other.session.projectRoot && row.session.hostId === other.session.hostId
+      && row.session.poolId === other.session.poolId && row.session.projectId === other.session.projectId && row.session.projectKey === other.session.projectKey;
+  }));
 }
 
 declare global {
@@ -1055,6 +1083,15 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     }
     return placeholders.length ? [...base, ...placeholders] : base;
   }, [allSessions, optimisticSession, optimisticProjectRoot, runningSessionIds, runningSessionPlaces, exitedSessions, projectRootFor, selectedCwd, selectedHostId, relativeTimeNow, selectedSessionId, pinnedSessionIds, lockedIds]);
+  // What the Host resources section counts and lists: the live running set as it stands on screen (never the
+  // section's own poll), handed over as one array that changes only when a row on it does.
+  const runningCandidates = useMemo(
+    () => runningRows(visibleSessions, runningSessionIds, awaitingInputIds, lockedIds, hosts),
+    [visibleSessions, runningSessionIds, awaitingInputIds, lockedIds, hosts],
+  );
+  const runningSeenRef = useRef<RunningSession[]>(runningCandidates);
+  const runningSessions = sameRunningRows(runningSeenRef.current, runningCandidates) ? runningSeenRef.current : runningCandidates;
+  runningSeenRef.current = runningSessions;
   const visibleProjects = useMemo(() => {
     // Until the locked list arrives, the workspaces on screen may still hold protected ones.
     let base = lock.locked ? projects.filter((project) => !isHiddenPlace(project)) : projects;
@@ -2571,7 +2608,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
 
       {/* Provider usage bar — pinned above Settings */}
       {/* Remounted by a lock or unlock: what it polled before names sessions of the other state. */}
-      {hostResourcesVisible && <HostResourcesBar key={lock.locked ? "locked" : "open"} onOpenSession={handleSelectSessionFromList} />}
+      {hostResourcesVisible && <HostResourcesBar key={lock.locked ? "locked" : "open"} running={runningSessions} onOpenSession={handleSelectSessionFromList} />}
       {usageVisible && <ProviderUsageBar />}
       {/* Pinned footer: Settings */}
       <div style={{ borderTop: "1px solid var(--border)", flexShrink: 0 }}>

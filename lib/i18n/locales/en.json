@@ -2498,6 +2498,8 @@
   "hostResources.unloadBackground": "Programs it started stop with it: {count}.",
   "hostResources.sessionsUnsupported": "Update or restart this host's ompweb to see its loaded sessions.",
   "hostResources.sessionsUnavailable": "Could not read the loaded sessions.",
+  "hostResources.running": "Running",
+  "hostResources.runningCount": "{count} running",
   "pwa.install": "Install app",
   "pwa.installAction": "Install",
   "pwa.installHint": "Add omp web to this device and open it like an app",

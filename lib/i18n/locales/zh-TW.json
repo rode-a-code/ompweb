@@ -2498,6 +2498,8 @@
   "hostResources.unloadBackground": "它啟動的程式也會一起停止：{count} 個。",
   "hostResources.sessionsUnsupported": "更新或重新啟動此主機的 ompweb 後即可查看已載入的對話。",
   "hostResources.sessionsUnavailable": "無法讀取已載入的對話。",
+  "hostResources.running": "執行中",
+  "hostResources.runningCount": "{count} 個執行中",
   "pwa.install": "安裝應用程式",
   "pwa.installAction": "安裝",
   "pwa.installHint": "將 omp web 加入此裝置，像應用程式一樣開啟",
