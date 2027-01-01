@@ -171,7 +171,7 @@ test("fetches the branch's prompt rows, merges isolated prompts and queued entri
 test("picking a loaded prompt waits for revealMessage, holds scroll, scrolls to the row and clears pending", async () => {
   installFetch();
   const scroller = fakeScroller();
-  scroller.addRow(0, 40, 80);
+  const row = scroller.addRow(0, 40, 80);
   nextPrompts = [{ entryId: "u1", timestamp: 1, preview: "hello", hasImages: false }];
   let revealCalls = [];
   let holds = 0;
@@ -204,12 +204,15 @@ test("picking a loaded prompt waits for revealMessage, holds scroll, scrolls to 
     view.rerender({ ...props, revealMessage: reveal(true) });
   });
   assert.equal(scroller.scrolled.length, 1);
-  assert.equal(scroller.scrolled[0].top, 24, "row top 40 minus the 16px jump offset");
+  assert.deepEqual(scroller.scrolled[0], { top: 24, behavior: "instant" }, "row top 40 minus the 16px jump offset");
   assert.equal(holds, 1);
-  assert.equal(view.result.current.pendingKey, "u1", "pulses until the scroll settles");
+  assert.equal(view.result.current.pendingKey, "u1", "pulses until the jump settles");
+  row.top = 116;
+  row.bottom = 156;
   await act(async () => {
-    await wait(160);
+    await wait(320);
   });
+  assert.equal(scroller.scrolled[1]?.top, 124, "rows drawn above it moved it by 100px: aligned again");
   assert.equal(view.result.current.pendingKey, null);
 });
 
@@ -255,7 +258,7 @@ test("picking an earlier-history prompt loads the full history first, then jumps
   assert.ok(revealCalls.includes(0));
   assert.equal(scroller.scrolled.length, 1);
   await act(async () => {
-    await wait(160);
+    await wait(320);
   });
   assert.equal(view.result.current.pendingKey, null);
 });
@@ -289,11 +292,12 @@ test("picking a queued prompt scrolls to its held bubble without revealing a mes
   assert.equal(view.result.current.activeKey, "h1");
 });
 
-test("tracks the prompt at the viewport fold after scrolling stops", async () => {
+test("the current prompt is the one whose answer is at the top of the view, updated after scrolling stops", async () => {
   installFetch();
   const scroller = fakeScroller({ scrollTop: 0, scrollHeight: 2000, clientHeight: 500 });
-  const row0 = scroller.addRow(0, -400, -360);
-  scroller.addRow(2, 40, 80);
+  scroller.addRow(0, -400, -360);
+  scroller.addRow(1, -350, 30);
+  const second = scroller.addRow(2, 40, 80);
   scroller.addRow(4, 300, 340);
   const messages = [
     { role: "user", content: "first", timestamp: 1 }, { role: "assistant", content: [] },
@@ -304,13 +308,13 @@ test("tracks the prompt at the viewport fold after scrolling stops", async () =>
     initialProps: baseProps(scroller, { sessionId: "s5", messages, entryIds: ["u1", "a1", "u2", "a2", "u3", "a3"] }),
   });
   await flush();
-  assert.equal(view.result.current.activeKey, "u2", "first rendered row at or below the fold");
+  assert.equal(view.result.current.activeKey, "u1", "the answer to the first prompt is still being read");
 
-  row0.top = 20;
-  row0.bottom = 60;
+  second.top = 16;
+  second.bottom = 56;
   await act(async () => {
     scroller.emit("scroll");
     await wait(180);
   });
-  assert.equal(view.result.current.activeKey, "u1", "updates once the 120 ms idle read runs");
+  assert.equal(view.result.current.activeKey, "u2", "updates once the 120 ms idle read runs");
 });

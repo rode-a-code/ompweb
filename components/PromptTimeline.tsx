@@ -23,7 +23,7 @@ const MIN_BARS = 3;
 /** Row pitch of the rail in CSS pixels (`.prompt-timeline-tick`). */
 const BAR_PITCH = 11;
 /** Fixed row and header heights of the panel (`.prompt-timeline-row`, `.prompt-timeline-header`). */
-const ROW_HEIGHT = 56;
+const ROW_HEIGHT = 68;
 const HEADER_HEIGHT = 52;
 const PANEL_WIDTH = 360;
 const HOVER_OPEN_MS = 350;
@@ -277,6 +277,8 @@ function RailTimeline({ prompts, activeKey, pendingKey, onPick }: Omit<FormProps
   const openTimer = useRef<number | null>(null);
   const closeTimer = useRef<number | null>(null);
   const hoverRef = useRef<string | null>(null);
+  /** What had the focus before the panel took it: the composer, or the bar the panel was opened from. */
+  const returnFocusRef = useRef<HTMLElement | null>(null);
   const insideRef = useRef(false);
   const scrubbingRef = useRef(false);
   const open = panel !== null;
@@ -318,8 +320,10 @@ function RailTimeline({ prompts, activeKey, pendingKey, onPick }: Omit<FormProps
     stopClose();
     // The panel leaves from under the pointer without a leave event.
     insideRef.current = false;
-    if (slotRef.current?.contains(document.activeElement)) {
-      railRef.current?.querySelector<HTMLButtonElement>('button[tabindex="0"]')?.focus({ preventScroll: true });
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && slotRef.current?.contains(focused)) {
+      if (returnFocusRef.current?.isConnected) returnFocusRef.current.focus({ preventScroll: true });
+      else focused.blur();
     }
     setPanel(null);
   }, [stopOpen, stopClose]);
@@ -445,7 +449,16 @@ function RailTimeline({ prompts, activeKey, pendingKey, onPick }: Omit<FormProps
       }}
     >
       {panel && (
-        <div ref={slotRef} className="prompt-timeline-slot" style={{ ["--prompt-timeline-height" as string]: `${contentHeight(prompts.length)}px` }} onPointerEnter={enter} onPointerLeave={leave}>
+        <div
+          ref={slotRef}
+          className="prompt-timeline-slot"
+          style={{ ["--prompt-timeline-height" as string]: `${contentHeight(prompts.length)}px` }}
+          onPointerEnter={enter}
+          onPointerLeave={leave}
+          onFocus={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) returnFocusRef.current = event.relatedTarget instanceof HTMLElement ? event.relatedTarget : null;
+          }}
+        >
           <TimelinePanel
             prompts={prompts}
             activeKey={activeKey}

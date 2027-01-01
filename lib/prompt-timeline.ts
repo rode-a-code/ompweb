@@ -3,6 +3,8 @@
 // session-reader and the browser import the same functions so the list, the chat and the
 // saved transcript agree on what counts as one of the user's own prompts.
 
+import { splitOriginHeader } from "./message-origin";
+
 /** One row of the prompt timeline, as `components/PromptTimeline.tsx` renders it. */
 export interface TimelinePrompt {
   /** entryId, else the client message id. Stable from queued to saved where the ids allow it. */
@@ -105,6 +107,8 @@ export function isOwnPromptMessage(message: PromptCandidate): boolean {
   if (message.attribution === "agent") return false;
   const text = promptText(message.content);
   if (text === USAGE_RESET_CONTINUATION && promptImageCount(message.content) === 0) return false;
+  // A wake-up or another session's message whose origin record is missing still carries its fixed first line.
+  if (splitOriginHeader(text)) return false;
   const trimmed = text.trimStart();
   if (SYNTHETIC_PROMPT_PREFIXES.some((prefix) => trimmed.startsWith(prefix))) return false;
   return true;
@@ -353,7 +357,10 @@ export function filterTimelinePrompts(prompts: readonly TimelinePrompt[], rawQue
   return results;
 }
 
-/** Absolute label and full `title` for a prompt's time: HH:MM today, else the date (title has time). */
+/** A date younger than this is clear without its year. */
+const YEARLESS_MS = 330 * 24 * 60 * 60 * 1000;
+
+/** Absolute label and full `title` for a prompt's time: the time today, day and time within the last months, else the date. */
 export function formatPromptTime(
   at: number | null,
   now = Date.now(),
@@ -366,7 +373,8 @@ export function formatPromptTime(
   const full = new Intl.DateTimeFormat(locale, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(date);
   const sameDay = date.getFullYear() === current.getFullYear() && date.getMonth() === current.getMonth() && date.getDate() === current.getDate();
   if (sameDay) return { label: time, title: full };
-  const sameYear = date.getFullYear() === current.getFullYear();
-  const label = new Intl.DateTimeFormat(locale, sameYear ? { month: "short", day: "numeric" } : { year: "numeric", month: "short", day: "numeric" }).format(date);
+  const label = new Intl.DateTimeFormat(locale, now - at < YEARLESS_MS
+    ? { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }
+    : { year: "numeric", month: "short", day: "numeric" }).format(date);
   return { label, title: full };
 }

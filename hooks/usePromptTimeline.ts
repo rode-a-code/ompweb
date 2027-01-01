@@ -11,10 +11,12 @@ import type { HeldMessage } from "@/hooks/useAgentSession-queue";
 
 /** Idle time after the last scroll event before the current prompt is read. */
 const PROMPT_RAIL_IDLE_MS = 120;
-/** A chat row at or below this many px from the scroller's top edge owns the current prompt. */
-const PROMPT_FOLD_OFFSET_PX = 15;
 /** The picked row is aligned this far below the scroller's top edge. */
 const PROMPT_JUMP_OFFSET_PX = 16;
+/** The row crossing this line below the scroller's top edge is the one being read: a picked row sits just above it. */
+const PROMPT_FOLD_OFFSET_PX = PROMPT_JUMP_OFFSET_PX + 8;
+/** How long after a jump its row is aligned once more: rows above it get their real height only when drawn. */
+const PROMPT_SETTLE_MS = 250;
 const COARSE_POINTER_QUERY = "(pointer: coarse)";
 const SCROLL_KEYS: Record<string, true> = { ArrowUp: true, ArrowDown: true, PageUp: true, PageDown: true, Home: true, End: true, " ": true };
 
@@ -199,18 +201,17 @@ export function usePromptTimeline({
     const atBottom = element.scrollHeight - element.scrollTop - element.clientHeight <= AT_BOTTOM_PX;
     let messageIndex: number | null = null;
     if (!atBottom) {
-      const containerTop = element.getBoundingClientRect().top;
-      let firstVisible: HTMLElement | null = null;
-      for (const row of element.querySelectorAll<HTMLElement>("[data-message-index]")) {
-        const rect = row.getBoundingClientRect();
-        if (rect.bottom <= containerTop + 1) continue;
-        if (firstVisible === null) firstVisible = row;
-        if (rect.top >= containerTop + PROMPT_FOLD_OFFSET_PX) {
-          firstVisible = row;
-          break;
-        }
+      const fold = element.getBoundingClientRect().top + PROMPT_FOLD_OFFSET_PX;
+      const rows = element.querySelectorAll<HTMLElement>("[data-message-index]");
+      // The last row that starts above the fold; the first row when all start below it.
+      let low = 0;
+      let high = rows.length - 1;
+      while (low < high) {
+        const middle = Math.ceil((low + high) / 2);
+        if (rows[middle].getBoundingClientRect().top <= fold) low = middle;
+        else high = middle - 1;
       }
-      const attr = firstVisible?.dataset.messageIndex;
+      const attr = rows[low]?.dataset.messageIndex;
       if (attr !== undefined && /^\d+$/.test(attr)) messageIndex = Number(attr);
     }
     const next = activePromptKey(promptsRef.current, indexByKeyRef.current, messageIndex, atBottom);
@@ -319,35 +320,34 @@ export function usePromptTimeline({
     }
     if (scrolledRef.current === pending.id) return;
     if (!revealMessage(index)) return;
-    const element = scroller.current;
-    const row = element?.querySelector<HTMLElement>(`[data-message-index="${index}"]`);
     scrolledRef.current = pending.id;
-    if (element) {
-      holdRef.current();
-      if (row !== null && row !== undefined) {
-        const containerRect = element.getBoundingClientRect();
-        const rowRect = row.getBoundingClientRect();
-        const top = Math.max(0, element.scrollTop + (rowRect.top - containerRect.top) - PROMPT_JUMP_OFFSET_PX);
-        element.scrollTo({ top, behavior: reducedMotionRef.current ? "auto" : "smooth" });
-        if (typeof row.animate === "function") {
-          const ring = { outline: "2px solid var(--accent)", outlineOffset: "-2px" };
-          row.animate([ring, { ...ring, offset: 0.4 }, { ...ring, outlineColor: "transparent" }], {
-            duration: 1500,
-            easing: reducedMotionRef.current ? "step-end" : "linear",
-          });
-        }
-      } else {
-        element.scrollTo({ top: element.scrollHeight, behavior: reducedMotionRef.current ? "auto" : "smooth" });
-      }
+    holdRef.current();
+    // Instant: a smooth scroll would race the lazy-load sentinel the reveal just put on screen.
+    const align = () => {
+      const element = scroller.current;
+      const row = element?.querySelector<HTMLElement>(`[data-message-index="${index}"]`);
+      if (!element || !row) return null;
+      const offset = row.getBoundingClientRect().top - element.getBoundingClientRect().top - PROMPT_JUMP_OFFSET_PX;
+      if (Math.abs(offset) > 1) element.scrollTo({ top: Math.max(0, element.scrollTop + offset), behavior: "instant" });
+      return row;
+    };
+    const row = align();
+    if (row && typeof row.animate === "function") {
+      const ring = { outline: "2px solid var(--accent)", outlineOffset: "-2px" };
+      row.animate([ring, { ...ring, offset: 0.4 }, { ...ring, outlineColor: "transparent" }], {
+        duration: 1500,
+        easing: reducedMotionRef.current ? "step-end" : "linear",
+      });
     }
     window.clearTimeout(settleTimerRef.current ?? undefined);
     settleTimerRef.current = window.setTimeout(() => {
       settleTimerRef.current = null;
       if (pendingRef.current?.id !== pending.id) return;
+      align();
       pendingRef.current = null;
       setPending(null);
       lockActive(pending.key, 400);
-    }, reducedMotionRef.current ? 100 : 550);
+    }, PROMPT_SETTLE_MS);
   }, [pending, entryIds, revealMessage, historyState, showPreCompactionHistory, lockActive, scheduleRead, scroller]);
 
   // Track the current prompt while scrolling, and cancel a jump the reader interrupts.

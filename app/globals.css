@@ -7021,9 +7021,14 @@ html[data-touch-targets="accessible"] :is(.extension-choice, .extension-field) {
   position: absolute;
   left: 0;
   right: 0;
-  height: 56px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  height: 68px; /* ROW_HEIGHT in PromptTimeline.tsx */
   overflow: hidden;
-  padding: 3px 12px 3px 14px;
+  padding: 0 12px 0 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
   cursor: pointer;
 }
 .prompt-timeline-row:hover {
@@ -7044,7 +7049,8 @@ html[data-touch-targets="accessible"] :is(.extension-choice, .extension-field) {
 }
 .prompt-timeline-text {
   display: -webkit-box;
-  height: 36px;
+  flex-shrink: 0;
+  max-height: 36px;
   overflow: hidden;
   font-size: 13px;
   line-height: 18px;

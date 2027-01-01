@@ -1053,8 +1053,9 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
     if (turnIndex < 0) return true;
     const rows = planTranscriptRows(shown.messages, turns, neverFoldActivity);
     const needed = rows.length - Math.max(0, rows.findIndex((row) => index >= row.start && index < row.end));
+    // A page per call, so a jump far up keeps the browser answering while hundreds of rows are drawn.
     if (needed > visibleCount) {
-      setVisibleCount(needed);
+      setVisibleCount(Math.min(needed, getNextVisibleCount(visibleCount)));
       return false;
     }
     const turn = turns[turnIndex];
