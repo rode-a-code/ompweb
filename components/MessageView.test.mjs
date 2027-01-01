@@ -93,31 +93,34 @@ test("Delete confirmation never claims omp has not seen a message that may have 
   }
 });
 
-test("a queued message on its way stays hidden for a second; known-unqueued ones and prompts show at once", (t) => {
-  const base = { id: "held", message: "Queued text.", createdAt: Date.now(), local: true };
-  const shown = (held) => {
-    const view = render(React.createElement(HeldMessageView, { held }));
-    const count = view.container.querySelectorAll("[data-held-message]").length;
-    view.unmount();
-    return count;
+test("a held message has the same bubble as its saved copy from the first frame, so the swap moves nothing", () => {
+  const bubble = (element) => {
+    const view = document.createElement("div");
+    view.innerHTML = renderToStaticMarkup(element);
+    const body = view.querySelector(".message-user-body, [data-user-body]") ?? view;
+    const toggle = [...view.querySelectorAll("button")].some((button) => /Show full input/.test(button.textContent));
+    return { toggle, text: body.textContent.includes("line one") };
   };
-  for (const mode of ["followUp", "steer"]) {
-    for (const state of ["sending", "held", "delivering"]) assert.equal(shown({ ...base, mode, state }), 0, `${mode} ${state}`);
-    for (const state of ["failed", "waiting_host"]) assert.equal(shown({ ...base, mode, state }), 1, `${mode} ${state}`);
+  for (const [message, toggle] of [["line one", false], ["line one\nline two\nline three", true], [`line one ${"word ".repeat(30)}`, true]]) {
+    const held = bubble(React.createElement(HeldMessageView, { held: { id: "h", mode: "prompt", message, createdAt: 1, local: true, state: "sending" } }));
+    const saved = bubble(React.createElement(MessageView, { message: { role: "user", content: message, timestamp: 1 } }));
+    assert.deepEqual(held, { toggle, text: true }, message.slice(0, 20));
+    assert.deepEqual(saved, held, message.slice(0, 20));
   }
-  assert.equal(shown({ ...base, mode: "prompt", state: "sending" }), 1);
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const props = { held: { ...base, mode: "followUp", state: "sending" } };
-  const view = render(React.createElement(HeldMessageView, props));
-  const count = () => view.container.querySelectorAll("[data-held-message]").length;
-  act(() => t.mock.timers.tick(999));
-  assert.equal(count(), 0);
-  act(() => view.rerender(React.createElement(HeldMessageView, { ...props, held: { ...props.held, state: "delivering" } })));
-  act(() => t.mock.timers.tick(1));
-  assert.equal(count(), 1, "the timer survives state changes along the way");
-  act(() => view.rerender(React.createElement(HeldMessageView, { ...props, held: { ...props.held, state: "held" } })));
-  assert.equal(count(), 1, "a shown bubble stays shown");
-  view.unmount();
+});
+
+test("a picture's box has its final size before it loads; only an unknown size holds the full height", () => {
+  const box = (image) => {
+    const view = document.createElement("div");
+    view.innerHTML = renderToStaticMarkup(React.createElement(MessageView, { message: { role: "user", content: [{ type: "text", text: "look" }, { type: "image", mimeType: "image/png", ...image }], timestamp: 1 } }));
+    const img = view.querySelector("img");
+    return { width: img.style.width, ratio: img.style.aspectRatio, reserved: img.closest("div").style.height };
+  };
+  const url = `/api/media/${"a".repeat(64)}`;
+  assert.deepEqual(box({ url, width: 800, height: 300 }), { width: "240px", ratio: "800 / 300", reserved: "" });
+  assert.deepEqual(box({ url, width: 300, height: 1200 }), { width: "60px", ratio: "300 / 1200", reserved: "" }, "a tall one is limited by its height");
+  assert.deepEqual(box({ url, width: 40, height: 20 }), { width: "40px", ratio: "40 / 20", reserved: "" }, "a small one is not enlarged");
+  assert.equal(box({ url }).reserved, "240px");
 });
 
 test("a held message shows the worker's stage: connecting, a failed try with a countdown and Try now, then sending", (t) => {

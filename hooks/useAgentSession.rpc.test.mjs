@@ -91,8 +91,7 @@ class FakeSharedWorker {
           world.lastOutboxAdd = message;
           const commit = () => {
             world.outbox.push(message.entry);
-            this.port.onmessage?.({ data: { outbox: world.outbox.map((entry) => ({ ...entry, state: "sending" })) } });
-            this.port.onmessage?.({ data: { outboxAdded: message.n } });
+            this.port.onmessage?.({ data: { outbox: world.outbox.map((entry) => ({ ...entry, state: "sending" })), outboxAdded: message.n } });
             void dispatchOutbox();
           };
           if (world.outboxCommit) world.outboxCommit(commit);

@@ -881,7 +881,6 @@
   "heldMessage.notSent": "未傳送",
   "heldMessage.notSentReason": "未傳送：{reason}",
   "heldMessage.mayHaveBeenSent": "未傳送：可能已送出，請檢查對話紀錄",
-  "heldMessage.modePrompt": "提示詞",
   "heldMessage.modeFollowUp": "後續訊息",
   "heldMessage.modeSteer": "引導訊息",
   "heldMessage.files": "已附加 {count} 個檔案",

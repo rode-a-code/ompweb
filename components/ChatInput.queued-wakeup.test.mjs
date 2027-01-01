@@ -41,3 +41,22 @@ test("the expanded queue list names a wake-up without its bracketed header", () 
   assert.doesNotMatch(document.body.textContent, /\[Wake-up you set/);
   assert.match(document.body.textContent, /ordinary follow-up/);
 });
+
+test("a steer on its way into omp's queue has its row at once, without actions, and is never listed twice", () => {
+  const arriving = { id: "steer-1", mode: "steer", message: "please also check the phone", state: "sending", createdAt: 1, local: true };
+  const strip = (props) => {
+    const { container } = render(React.createElement(ChatInput, { async onSend() { return { status: "accepted" }; }, onAbort() {}, onRemoveQueuedMessage: async () => [], isStreaming: true, ...props }));
+    return container.querySelector('[aria-label="Queued prompts"]');
+  };
+  const early = strip({ queuedMessages: { followUp: [], steering: [] }, heldMessages: [arriving], arrivingMessages: [arriving] });
+  assert.match(early.textContent, /Queued steer.*please also check the phone/);
+  assert.equal(early.querySelector("[data-queued-status]"), null, "one line: a status line would make the row taller for a moment");
+  assert.deepEqual([...early.querySelectorAll("button")].map((button) => button.disabled), [true, true]);
+
+  const listed = strip({
+    queuedMessages: { followUp: [], steering: [arriving.message], clientMessageIds: { followUp: [], steering: ["steer-1"] } },
+    heldMessages: [arriving], arrivingMessages: [arriving],
+  });
+  assert.equal(listed.textContent.split("please also check the phone").length, 2);
+  assert.deepEqual([...listed.querySelectorAll("button")].map((button) => button.disabled), [false, false]);
+});

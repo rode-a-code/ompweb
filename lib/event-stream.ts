@@ -123,7 +123,7 @@ export type OutboxEvent = { entries: LocalOutboxEntry[] } | { stages: OutboxStag
 export type StoredOutboxEntry = OutboxEntry & { replaces?: string };
 
 /** The worker about the outbox: an add committed, the whole list, the stages of the sending entries, or one the server stored. */
-type OutboxMessage = { outboxAdded: number; error?: string } | { outboxDropped: number; error?: string } | { outboxReconciled: number; error?: string } | { outbox: LocalOutboxEntry[]; partial?: true } | { outboxStages: OutboxStages } | { outboxStored: StoredOutboxEntry };
+type OutboxMessage = { outboxAdded: number; error: string } | { outboxDropped: number; error?: string } | { outboxReconciled: number; error?: string } | { outbox: LocalOutboxEntry[]; partial?: true; outboxAdded?: number } | { outboxStages: OutboxStages } | { outboxStored: StoredOutboxEntry };
 
 /** `retry`: the user pressed Try now on a held message; the worker sends its entry again at once, as after `online`. */
 type WakeReason = "init" | "visible" | "hidden" | "online" | "network" | "retry";
@@ -170,16 +170,21 @@ class Transport {
       else if ("cmd" in message) this.answer(message);
       else if ("up" in message) this.uploads.get(message.up)?.(message);
       else if ("diag" in message) this.diagnostics.get(message.diag)?.(message.data);
-      else if ("outboxAdded" in message || "outboxDropped" in message || "outboxReconciled" in message) {
+      else if ("outbox" in message) {
+        outboxEntries = message.outbox;
+        outboxPartial = message.partial === true;
+        for (const listener of outboxListeners) listener({ entries: message.outbox });
+        // This tab's add is in the list: React renders the bubble and the cleared composer together.
+        if (message.outboxAdded !== undefined) {
+          this.outboxWrites.get(message.outboxAdded)?.resolve();
+          this.outboxWrites.delete(message.outboxAdded);
+        }
+      } else if ("outboxAdded" in message || "outboxDropped" in message || "outboxReconciled" in message) {
         const n = "outboxAdded" in message ? message.outboxAdded : "outboxDropped" in message ? message.outboxDropped : message.outboxReconciled;
         const pending = this.outboxWrites.get(n);
         if (message.error !== undefined) pending?.reject(new Error(message.error));
         else pending?.resolve();
         this.outboxWrites.delete(n);
-      } else if ("outbox" in message) {
-        outboxEntries = message.outbox;
-        outboxPartial = message.partial === true;
-        for (const listener of outboxListeners) listener({ entries: message.outbox });
       } else if ("outboxStages" in message) {
         outboxStages = message.outboxStages;
         for (const listener of outboxListeners) listener({ stages: message.outboxStages });

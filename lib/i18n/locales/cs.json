@@ -891,7 +891,6 @@
   "heldMessage.notSent": "Neodesláno",
   "heldMessage.notSentReason": "Neodesláno: {reason}",
   "heldMessage.mayHaveBeenSent": "Neodesláno: zpráva mohla být odeslána; zkontrolujte přepis",
-  "heldMessage.modePrompt": "Pokyn",
   "heldMessage.modeFollowUp": "Navazující zpráva",
   "heldMessage.modeSteer": "Směrování",
   "heldMessage.files": "Přiložené soubory: {count}",

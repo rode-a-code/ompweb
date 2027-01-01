@@ -4193,6 +4193,23 @@ html[data-touch-targets="accessible"] .selection-menu-item {
     min-height: 40px;
   }
 }
+/* The line below a message that is still on its way: its state, as tall as the buttons the saved message has there, so the
+   chat stays put when one takes the other's place. Long states are cut; only a failed one wraps, its reason must be read. */
+.held-message-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  width: 100%;
+  min-height: 28px;
+  margin-top: 3px;
+  font-size: 12px;
+}
+.held-message-footer:not(.is-failed) { white-space: nowrap; }
+.held-message-footer.is-failed { flex-wrap: wrap; }
+.held-message-footer:not(.is-failed) .held-message-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+html[data-touch-targets="accessible"] .held-message-footer { min-height: 44px; }
+
 .message-overflow-toggle {
   display: inline-flex;
   align-items: center;

@@ -38,11 +38,12 @@
 //                 { up: id, received, done, proof? } | { up: id, error: { status, code, message } }  (an upload's progress, failure)
 //                 { up: id, http: true }  (SSE mode: the tab uploads it over HTTP itself)
 //                 { diag: n, data }  (ConnectionDiagnostics, lib/event-stream.ts)
-//                 { outboxAdded: n, error?: string }  (committed to IndexedDB, or refused with error: keep the draft)
+//                 { outboxAdded: n, error }  (refused: keep the draft; an accepted add is answered in the list, below)
 //                 { outboxDropped: n, error?: string }  (deletion committed, or refused: keep the bubble and draft)
-//                 { outbox: LocalOutboxEntry[], partial?: true }  (every entry, in submission order: on attach once loaded
-//                   if any, back from the bfcache, and on every change; partial: the last shared read failed, so earlier
-//                   entries of other workers may be missing and the tab must not keepalive from it)
+//                 { outbox: LocalOutboxEntry[], partial?: true, outboxAdded?: n }  (every entry, in submission order: on
+//                   attach once loaded if any, back from the bfcache, and on every change; partial: the last shared read
+//                   failed, so earlier entries of other workers may be missing and the tab must not keepalive from it;
+//                   outboxAdded: this tab's add n is committed to IndexedDB and in the list)
 //                 { outboxStages: { [id]: OutboxStage } }  (each sending entry's leg as far as the worker knows it: waiting
 //                   for an earlier entry, no connection, a failed try and when the next goes, the request's acked bytes;
 //                   in memory only, never in IndexedDB; on attach after the list, and on every change)
@@ -1922,9 +1923,13 @@ function outboxList(): LocalOutboxEntry[] {
   return [...outboxItems.values()].map((item) => item.entry).sort(compareOutbox);
 }
 
-function broadcastOutbox(): void {
+/** `added`: the tab whose add this answers. One message, so its composer clears in the frame that shows the bubble:
+ * with two, a frame in between could show both, and the chat went up and down again. */
+function broadcastOutbox(added?: { client: Client; n: number }): void {
   const list = outboxList();
-  for (const client of clients) post(client, outboxPartial ? { outbox: list, partial: true } : { outbox: list });
+  for (const client of clients) {
+    post(client, { outbox: list, ...(outboxPartial ? { partial: true } : {}), ...(added?.client === client ? { outboxAdded: added.n } : {}) });
+  }
   broadcastOutboxStages();
 }
 
@@ -2029,8 +2034,7 @@ function addOutbox(client: Client, n: number, entry: LocalOutboxEntry): void {
     if (reused) {
       if (!outboxItems.has(reused.id)) outboxItems.set(reused.id, { entry: reused, inFlight: false, retryTimer: undefined, retryMs: RECONNECT_MIN_MS });
       await refreshOutbox();
-      broadcastOutbox();
-      post(client, { outboxAdded: n });
+      broadcastOutbox({ client, n });
       // A peer may commit and exit before sending; replaying the existing ID remains idempotent.
       sendOutbox(reused.sessionId);
       return;
@@ -2040,8 +2044,7 @@ function addOutbox(client: Client, n: number, entry: LocalOutboxEntry): void {
     // Include earlier entries from every worker before the tab can clear its composer or run pagehide keepalives; a failed
     // read only delays the send (sendOutbox reads again before any network attempt).
     await refreshOutbox();
-    broadcastOutbox();
-    post(client, { outboxAdded: n });
+    broadcastOutbox({ client, n });
     sendOutbox(item.entry.sessionId);
   });
 }

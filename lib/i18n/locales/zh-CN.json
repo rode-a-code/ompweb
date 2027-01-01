@@ -861,7 +861,6 @@
   "heldMessage.notSent": "未发送",
   "heldMessage.notSentReason": "未发送：{reason}",
   "heldMessage.mayHaveBeenSent": "未发送：可能已经发送，请查看对话记录",
-  "heldMessage.modePrompt": "提示",
   "heldMessage.modeFollowUp": "后续消息",
   "heldMessage.modeSteer": "引导",
   "heldMessage.files": "已附加 {count} 个文件",

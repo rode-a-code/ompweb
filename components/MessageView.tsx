@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useState, useId, useRef, useEffect, useLayoutEffect, useMemo, useCallback, useContext, type ComponentProps } from "react";
+import { memo, useState, useId, useRef, useEffect, useLayoutEffect, useMemo, useCallback, useContext, type ComponentProps, type ReactNode, type RefObject } from "react";
 import { AlarmClock, Copy, Check, GitFork, CornerUpLeft, ChevronRight, ChevronDown, Brain, EyeOff, CircleAlert, CircleSlash, Clock, LoaderCircle, FileText, Search, FileEdit, Terminal, CheckSquare, Bot, Code2, Globe, MessagesSquare, Wrench, Volume2, Square, Trash2, Paperclip, RotateCcw, ImageUp, ListOrdered, WifiOff, Lock, Hourglass, TimerOff, TriangleAlert, CircleQuestionMark, RefreshCw } from "lucide-react";
 import { MarkdownBody } from "./MarkdownBody";
 import { WorkspaceFileContext } from "@/lib/workspace-file-context";
@@ -57,6 +57,7 @@ import {
   type ToolCallContent,
   type ThinkingContent,
 } from "@/lib/types";
+import { base64ImageDimensions } from "@/lib/image-dimensions";
 import type { HeldMessage } from "@/hooks/useAgentSession-queue";
 import type { OutboxTryReason } from "@/lib/event-stream";
 
@@ -268,6 +269,9 @@ const USER_BUBBLE_MAX_HEIGHT = 300;
 // existing "Show full input" toggle expands it). Messages with images keep the
 // taller cap so their thumbnails stay visible while collapsed.
 const USER_BUBBLE_COLLAPSED_HEIGHT = "calc(var(--chat-user-font-size) * var(--chat-line-height) + 16px)";
+
+/** A longer text most likely does not fit the one line on a phone. */
+const ONE_LINE_CHARS = 40;
 
 function formatMessageSize(chars: number): string {
   return chars >= 1_000_000 ? `${(chars / 1_000_000).toFixed(1)} MB` : `${Math.round(chars / 1_000)} KB`;
@@ -521,17 +525,22 @@ function imageBlockSrc(img: ImageContent): string {
       : "";
 }
 
-/** Today's tall user-photo cap; holding it while the lazy thumbnail loads keeps the chat from jumping. */
+/** The longest side of a picture in a message; also its reserved height while its size is unknown. */
 const MESSAGE_IMAGE_MAX_HEIGHT = 240;
 
-/** One image block in a message: lazy 480px thumbnail in the transcript, original only in the viewer. */
+/** One image block in a message: lazy 480px thumbnail in the transcript, original only in the viewer. Its box has the
+ * final size from the first frame: a picture that grows or shrinks on loading moves the chat. */
 function MessageImageBlock({ img, onLoad, border }: { img: ImageContent; onLoad?: () => void; border: string }) {
   const [loaded, setLoaded] = useState(false);
   const mediaUrl = img.url || undefined;
+  const { width, height, data } = img;
+  const size = useMemo(() => width && height ? { width, height } : data ? base64ImageDimensions(data) : null, [width, height, data]);
   const src = mediaUrl ? `${mediaUrl}?thumb=1` : imageBlockSrc(img);
   if (!src) return null;
+  const scale = size ? Math.min(1, MESSAGE_IMAGE_MAX_HEIGHT / size.width, MESSAGE_IMAGE_MAX_HEIGHT / size.height) : 1;
+  const reserve = !size && !loaded;
   return (
-    <div style={{ height: loaded ? undefined : MESSAGE_IMAGE_MAX_HEIGHT, minWidth: loaded ? undefined : 96, display: "flex", alignItems: "center", justifyContent: "center" }}>
+    <div style={{ height: reserve ? MESSAGE_IMAGE_MAX_HEIGHT : undefined, minWidth: reserve ? 96 : undefined, display: "flex", alignItems: "center", justifyContent: "center" }}>
       <ClickableImage
         src={src}
         fullSrc={mediaUrl}
@@ -542,7 +551,10 @@ function MessageImageBlock({ img, onLoad, border }: { img: ImageContent; onLoad?
         }}
         loading="lazy"
         decoding="async"
-        style={{ maxWidth: 240, maxHeight: MESSAGE_IMAGE_MAX_HEIGHT, borderRadius: 6, objectFit: "contain", display: "block", border }}
+        style={{
+          ...(size ? { width: Math.round(size.width * scale), aspectRatio: `${size.width} / ${size.height}`, maxWidth: "100%" } : { maxWidth: MESSAGE_IMAGE_MAX_HEIGHT }),
+          maxHeight: MESSAGE_IMAGE_MAX_HEIGHT, borderRadius: 6, objectFit: "contain", display: "block", border,
+        }}
       />
     </div>
   );
@@ -622,6 +634,96 @@ function UsageResetDivider() {
   );
 }
 
+/** The bubble of a user message with its "Show full input" toggle. The saved message and the one still on its way share
+ * it: both have to be equally tall, or the chat jumps when one takes the other's place. */
+function UserBubble({ bodyRef, content, images, oneLine, held = false, children }: {
+  bodyRef: RefObject<HTMLDivElement | null>;
+  /** The text shown; a change measures the overflow again. */
+  content: string;
+  /** How many pictures are inside. */
+  images: number;
+  /** Folds to one line; a bubble with pictures or a header keeps the taller cap. */
+  oneLine: boolean;
+  /** Not with omp yet: dimmed, and not part of the transcript's text selection. */
+  held?: boolean;
+  children: (remeasure: () => void) => ReactNode;
+}) {
+  const { t } = useI18n();
+  const [expanded, setExpanded] = useState(false);
+  // Expected from the text until it is measured: with the toggle added only then, the chat would be one line short while
+  // measuring, the browser would move its scroll position to fit, and nothing would move it back.
+  const [hasOverflow, setHasOverflow] = useState(() => oneLine && (content.length > ONE_LINE_CHARS || content.trim().includes("\n")));
+  // Passed down so bubble images can re-trigger it on load: image loading grows
+  // the bubble's scrollHeight without resizing the capped box, so the
+  // ResizeObserver below never fires for late-loading images.
+  const updateOverflow = useCallback(() => {
+    const element = bodyRef.current;
+    if (element) setHasOverflow(isMessageOverflowing(element));
+  }, [bodyRef]);
+  useLayoutEffect(() => {
+    const element = bodyRef.current;
+    if (!element) return;
+    const observedElement = element;
+    observedElement.addEventListener("scroll", updateOverflow, { passive: true });
+    // Measured before the first paint: React renders what an observer's report sets only after it, and the toggles of every
+    // long message would then come in a frame late and push the chat up.
+    updateOverflow();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateOverflow) : null;
+    observer?.observe(observedElement);
+    return () => {
+      observedElement.removeEventListener("scroll", updateOverflow);
+      observer?.disconnect();
+    };
+  }, [bodyRef, content, images, updateOverflow]);
+  return (
+    <>
+      <div
+        className="chat-message-card chat-user-bubble"
+        ref={bodyRef}
+        data-selection-scope={held ? undefined : "message"}
+        data-overflow={hasOverflow && !expanded ? "true" : undefined}
+        tabIndex={held ? undefined : -1}
+        style={{
+          maxWidth: "100%",
+          minWidth: 0,
+          background: "var(--user-bg)",
+          border: "none",
+          borderLeft: "3px solid var(--accent)",
+          borderRadius: "var(--radius-card)",
+          boxShadow: "none",
+          padding: "8px 12px",
+          fontSize: "var(--chat-user-font-size)",
+          lineHeight: "var(--chat-line-height)",
+          color: held ? "var(--text-muted)" : "var(--text)",
+          opacity: held ? 0.7 : undefined,
+          wordBreak: "break-word",
+          maxHeight: expanded ? "none" : oneLine ? USER_BUBBLE_COLLAPSED_HEIGHT : USER_BUBBLE_MAX_HEIGHT,
+          overflowY: "auto",
+        }}
+      >
+        {children(updateOverflow)}
+      </div>
+      {/* Expanding removes the cap, so the bubble stops overflowing; keep the toggle to collapse it again.
+          Collapsing restores the cap: assume overflow until the next measurement so the focused toggle stays mounted. */}
+      {(hasOverflow || expanded) && (
+        <button
+          type="button"
+          className="message-overflow-toggle ui-focus-ring"
+          aria-expanded={expanded}
+          aria-label={expanded ? t("messageView.collapseInput") : t("messageView.showFullInput")}
+          onClick={() => {
+            if (expanded) setHasOverflow(true);
+            setExpanded(!expanded);
+          }}
+        >
+          <span>{expanded ? t("messageView.collapseInput") : t("messageView.showFullInput")}</span>
+          <ChevronDown size={12} strokeWidth={1.8} aria-hidden="true" style={{ transform: expanded ? "rotate(180deg)" : "none" }} />
+        </button>
+      )}
+    </>
+  );
+}
+
 function UserMessageView({ message, cwd, onOpenFile, sessionId, entryId, onFork, forking, forkDisabled, onEdit, editing, editDisabled }: {
   message: UserMessage;
   cwd?: string;
@@ -637,8 +739,6 @@ function UserMessageView({ message, cwd, onOpenFile, sessionId, entryId, onFork,
 }) {
   const { t, locale } = useI18n();
   const bodyRef = useRef<HTMLDivElement>(null);
-  const [expanded, setExpanded] = useState(false);
-  const [hasOverflow, setHasOverflow] = useState(false);
   // Rows are keyed by index, so bind the dialog to the entry it was opened for.
   const [confirmingEditId, setConfirmingEditId] = useState<string | null>(null);
 
@@ -654,28 +754,6 @@ function UserMessageView({ message, cwd, onOpenFile, sessionId, entryId, onFork,
     typeof message.content === "string"
       ? []
       : message.content.filter((b): b is ImageContent => b.type === "image");
-  // Hoisted so bubble images can re-trigger it on load: image loading grows
-  // the bubble's scrollHeight without resizing the capped box, so the
-  // ResizeObserver below never fires for late-loading images.
-  const updateOverflow = useCallback(() => {
-    const element = bodyRef.current;
-    if (element) setHasOverflow(isMessageOverflowing(element));
-  }, []);
-  useLayoutEffect(() => {
-    const element = bodyRef.current;
-    if (!element) return;
-    const observedElement = element;
-    observedElement.addEventListener("scroll", updateOverflow, { passive: true });
-    // Measured before the first paint: React renders what an observer's report sets only after it, and the toggles of every
-    // long message would then come in a frame late and push the chat up.
-    updateOverflow();
-    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateOverflow) : null;
-    observer?.observe(observedElement);
-    return () => {
-      observedElement.removeEventListener("scroll", updateOverflow);
-      observer?.disconnect();
-    };
-  }, [content, imageBlocks.length, updateOverflow]);
 
   const time = formatTime(message.timestamp, locale);
   const canFork = !!entryId && !!onFork;
@@ -689,60 +767,23 @@ function UserMessageView({ message, cwd, onOpenFile, sessionId, entryId, onFork,
       style={{ marginBottom: 18, display: "flex", flexDirection: "column", alignItems: "flex-end", paddingRight: 6 }}
     >
       <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", maxWidth: "85%", minWidth: 0 }}>
-        <div
-          className="chat-message-card chat-user-bubble"
-          ref={bodyRef}
-          data-selection-scope="message"
-          data-overflow={hasOverflow && !expanded ? "true" : undefined}
-          tabIndex={-1}
-          style={{
-            maxWidth: "100%",
-            minWidth: 0,
-            background: "var(--user-bg)",
-            border: "none",
-            borderLeft: "3px solid var(--accent)",
-            borderRadius: "var(--radius-card)",
-            boxShadow: "none",
-            padding: "8px 12px",
-            fontSize: "var(--chat-user-font-size)",
-            lineHeight: "var(--chat-line-height)",
-            color: "var(--text)",
-            wordBreak: "break-word",
-            maxHeight: expanded ? "none" : imageBlocks.length > 0 ? USER_BUBBLE_MAX_HEIGHT : USER_BUBBLE_COLLAPSED_HEIGHT,
-            overflowY: "auto",
-          }}
-        >
-          {imageBlocks.length > 0 && (
-            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: content ? 8 : 0 }}>
-              {imageBlocks.map((img, i) => (
-                <MessageImageBlock
-                  key={i}
-                  img={img}
-                  onLoad={updateOverflow}
-                  border="1px solid color-mix(in srgb, var(--accent) 18%, transparent)"
-                />
-              ))}
-            </div>
-          )}
-          {content && <div data-message-text data-entry-id={entryId}><SafeMarkdownBody className="markdown-user-message" cwd={cwd} onOpenFile={onOpenFile} sourceSessionId={sessionId}>{content}</SafeMarkdownBody></div>}
-        </div>
-        {/* Expanding removes the cap, so the bubble stops overflowing; keep the toggle to collapse it again.
-            Collapsing restores the cap: assume overflow until the next measurement so the focused toggle stays mounted. */}
-        {(hasOverflow || expanded) && (
-          <button
-            type="button"
-            className="message-overflow-toggle ui-focus-ring"
-            aria-expanded={expanded}
-            aria-label={expanded ? t("messageView.collapseInput") : t("messageView.showFullInput")}
-            onClick={() => {
-              if (expanded) setHasOverflow(true);
-              setExpanded(!expanded);
-            }}
-          >
-            <span>{expanded ? t("messageView.collapseInput") : t("messageView.showFullInput")}</span>
-            <ChevronDown size={12} strokeWidth={1.8} aria-hidden="true" style={{ transform: expanded ? "rotate(180deg)" : "none" }} />
-          </button>
-        )}
+        <UserBubble bodyRef={bodyRef} content={content} images={imageBlocks.length} oneLine={imageBlocks.length === 0}>
+          {(remeasure) => <>
+            {imageBlocks.length > 0 && (
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: content ? 8 : 0 }}>
+                {imageBlocks.map((img, i) => (
+                  <MessageImageBlock
+                    key={i}
+                    img={img}
+                    onLoad={remeasure}
+                    border="1px solid color-mix(in srgb, var(--accent) 18%, transparent)"
+                  />
+                ))}
+              </div>
+            )}
+            {content && <div data-message-text data-entry-id={entryId}><SafeMarkdownBody className="markdown-user-message" cwd={cwd} onOpenFile={onOpenFile} sourceSessionId={sessionId}>{content}</SafeMarkdownBody></div>}
+          </>}
+        </UserBubble>
 
         {/* Bottom row: action buttons + timestamp — inside the bubble's column,
             spanning its width, so the timestamp aligns with its right edge. */}
@@ -806,11 +847,8 @@ function UserMessageView({ message, cwd, onOpenFile, sessionId, entryId, onFork,
 const heldActionStyle = {
   display: "flex", alignItems: "center", gap: 4, padding: "3px 8px", height: 24, minHeight: 24,
   background: "none", border: "none", borderRadius: 5, color: "var(--text-dim)", cursor: "pointer",
-  fontSize: 12, whiteSpace: "nowrap",
+  fontSize: 12, whiteSpace: "nowrap", flexShrink: 0,
 } as const;
-
-/** How long a queued (follow-up or steer) held message stays hidden: omp's queue chip usually replaces it sooner. */
-const QUEUED_HELD_REVEAL_MS = 1000;
 
 /** A stage shows how long it has lasted from this long on. */
 const HELD_STAGE_CLOCK_MS = 5000;
@@ -980,7 +1018,7 @@ export function HeldStatus({ held, hostLabel, onRetry, onRetryNow, announce = tr
       {announce && <span role="status" className="sr-only">{status.announced}</span>}
       <span aria-hidden={announce ? true : undefined} style={{ display: "inline-flex", alignItems: "center", gap: 4, color: statusColor, minWidth: 0 }}>
         <StatusIcon size={12} strokeWidth={1.8} className={status.spin ? "activity-row-spinner" : undefined} style={{ flexShrink: 0 }} />
-        <span>{status.text}{elapsed ? ` · ${elapsed}` : ""}</span>
+        <span className="held-message-status" title={status.text}>{status.text}{elapsed ? ` · ${elapsed}` : ""}</span>
       </span>
       {status.retry && onRetryNow && (
         <button type="button" className="ui-focus-ring" style={{ ...heldActionStyle, color: "var(--accent)" }} onClick={onRetryNow}>
@@ -1026,34 +1064,17 @@ export function HeldMessageView({ held, hostLabel, onDelete, onRetry, onRetryNow
   const { t, locale } = useI18n();
   const wakeupOrigin = held.origin?.kind === "wakeup" ? held.origin : null;
   const wakeupBody = wakeupOrigin ? splitOriginHeader(held.message)?.body ?? held.message : held.message;
+  const bodyRef = useRef<HTMLDivElement>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
-  // A queued message that is on its way would flash here before becoming omp's queue chip; one known not to be queued
-  // (failed, host offline) shows at once, and an idle prompt always does. Once shown, it stays shown.
-  const deferred = held.mode !== "prompt" && held.state !== "failed" && held.state !== "waiting_host";
-  const [revealed, setRevealed] = useState(!deferred);
-  useEffect(() => {
-    if (revealed) return;
-    if (!deferred) return setRevealed(true);
-    const timer = setTimeout(() => setRevealed(true), QUEUED_HELD_REVEAL_MS);
-    return () => clearTimeout(timer);
-  }, [revealed, deferred]);
-  if (!revealed && deferred) return null;
   const failed = held.state === "failed";
   const canDelete = !!onDelete && (failed || held.state === "waiting_host" || held.state === "held");
-  const mode = held.mode === "steer" ? t("heldMessage.modeSteer") : held.mode === "followUp" ? t("heldMessage.modeFollowUp") : t("heldMessage.modePrompt");
+  const mode = held.mode === "steer" ? t("heldMessage.modeSteer") : t("heldMessage.modeFollowUp");
   const time = formatTime(held.createdAt, locale);
   return (
     <div data-held-message={held.state} style={{ marginBottom: 18, display: "flex", flexDirection: "column", alignItems: "flex-end", paddingRight: 6 }}>
       <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", maxWidth: "85%", minWidth: 0 }}>
-        <div
-          className="chat-message-card chat-user-bubble"
-          style={{
-            maxWidth: "100%", minWidth: 0, background: "var(--user-bg)", border: "none", borderLeft: "3px solid var(--accent)",
-            borderRadius: "var(--radius-card)", padding: "8px 12px", fontSize: "var(--chat-user-font-size)",
-            lineHeight: "var(--chat-line-height)", color: "var(--text-muted)", opacity: 0.7, wordBreak: "break-word",
-            maxHeight: USER_BUBBLE_MAX_HEIGHT, overflowY: "auto",
-          }}
-        >
+        <UserBubble bodyRef={bodyRef} content={held.message} images={held.images?.length ?? 0} oneLine={!held.images?.length && !held.origin} held>
+          {(remeasure) => <>
           {wakeupOrigin ? (
             <div style={{ marginBottom: 6, color: "var(--text-dim)", fontSize: 11 }}>
               <AlarmClock size={11} strokeWidth={1.8} aria-hidden style={{ display: "inline", verticalAlign: "-1.5px", marginRight: 4 }} />
@@ -1072,7 +1093,7 @@ export function HeldMessageView({ held, hostLabel, onDelete, onRetry, onRetryNow
           {held.images?.length ? (
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: held.message ? 8 : 0 }}>
               {held.images.map((image, i) => (
-                <img key={i} src={`data:${image.mimeType};base64,${image.data}`} alt="" style={{ maxWidth: 120, maxHeight: 120, borderRadius: 6, objectFit: "contain", display: "block" }} />
+                <MessageImageBlock key={i} img={image} onLoad={remeasure} border="1px solid color-mix(in srgb, var(--accent) 18%, transparent)" />
               ))}
             </div>
           ) : null}
@@ -1085,9 +1106,11 @@ export function HeldMessageView({ held, hostLabel, onDelete, onRetry, onRetryNow
               {t("heldMessage.files", { count: held.uploads.length })}
             </div>
           ) : null}
-        </div>
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "flex-end", gap: 6, marginTop: 3, width: "100%", fontSize: 12 }}>
-          <span style={{ padding: "1px 6px", border: "1px solid var(--border)", borderRadius: 999, color: "var(--text-dim)" }}>{mode}</span>
+          </>}
+        </UserBubble>
+        {/* One line, as tall as the saved message's buttons, whatever the state says: only a failed message may wrap, its reason has to be readable. */}
+        <div className={`message-user-footer held-message-footer${failed ? " is-failed" : ""}`}>
+          {held.mode !== "prompt" && <span style={{ flexShrink: 0, padding: "1px 6px", border: "1px solid var(--border)", borderRadius: 999, color: "var(--text-dim)" }}>{mode}</span>}
           <HeldStatus held={held} hostLabel={hostLabel} onRetry={onRetry} onRetryNow={onRetryNow} />
           {canDelete && <>
             <button type="button" className="ui-focus-ring" style={heldActionStyle} onClick={() => setConfirmingDelete(true)} aria-label={t("heldMessage.deleteTitle")}>
@@ -1104,7 +1127,7 @@ export function HeldMessageView({ held, hostLabel, onDelete, onRetry, onRetryNow
               onConfirm={() => { setConfirmingDelete(false); onDelete!(held.id); }}
             />
           </>}
-          {time && <span style={{ fontSize: 10, color: "var(--text-dim)" }}>{time}</span>}
+          {time && <span style={{ flexShrink: 0, fontSize: 10, color: "var(--text-dim)" }}>{time}</span>}
         </div>
       </div>
     </div>

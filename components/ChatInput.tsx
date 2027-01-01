@@ -42,7 +42,7 @@ import {
   type AttachedUpload,
 } from "./ChatInput-uploads";
 import { discardUpload, retryOutboxNow, uploadFile, UploadFailedError, type UploadHandle } from "@/lib/event-stream";
-import { queuedHeldMessages, type HeldMessage } from "@/hooks/useAgentSession-queue";
+import { queuedHeldMessages, queuedOnTheWay, queuedText, type HeldMessage } from "@/hooks/useAgentSession-queue";
 import { HeldStatus } from "./MessageView";
 import { randomUUID } from "@/lib/random-uuid";
 import { MAX_UPLOAD_BYTES, MAX_UPLOADS_PER_MESSAGE } from "@/lib/upload-limits";
@@ -270,6 +270,8 @@ interface Props {
   queuedMessages?: QueuedMessages | null;
   /** This browser's unconfirmed outbox entries (first leg): a queued prompt matching one shows its live status. */
   heldMessages?: readonly HeldMessage[];
+  /** Steers and follow-ups on their way into omp's queue: the strip lists them at once. */
+  arrivingMessages?: readonly HeldMessage[];
   /** Retry a failed outbox entry, as the held bubble's Retry does. */
   onRetryHeldMessage?: (id: string) => void;
   inputHistory?: string[];
@@ -414,7 +416,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   onAbortCompaction, isCompacting, compactResult,
   configuredThinkingLevel, observedThinkingLevel, thinkingLevelDisabled, useDraftThinkingDefault, onThinkingLevelChange, availableThinkingLevels, thinkingLevelMap, modelNameOverride,
   toolPreset, onToolPresetChange, sessionToolPreset, isNewSession,
-  retryInfo, queuedMessages, heldMessages = [], onRetryHeldMessage, inputHistory = [], onAbortRetry, scheduledPrompt, onCancelScheduledPrompt, onSendScheduledPromptNow,
+  retryInfo, queuedMessages, heldMessages = [], arrivingMessages = [], onRetryHeldMessage, inputHistory = [], onAbortRetry, scheduledPrompt, onCancelScheduledPrompt, onSendScheduledPromptNow,
   slashCommands, slashCommandsLoading, onLoadSlashCommands,
   onBuiltinCommand,
   onAudioUnlock,
@@ -1963,19 +1965,28 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   // ── Queued follow-up bar ────────────────────────────────────────────────
   // Texts are mirrored locally; mutations wait for native acknowledgement.
   const queuedHeld = queuedHeldMessages(queuedMessages, heldMessages);
+  const onTheWay = queuedOnTheWay(queuedMessages, arrivingMessages);
+  // Not in omp's queue yet: nothing to edit, delete or steer there.
+  const onTheWayEntry = <K extends "follow-up" | "steer">(kind: K) => (held: HeldMessage) => (
+    { kind, text: queuedText(held), origin: held.origin ?? null, held: null, onTheWay: true }
+  );
   const queuedEntries = [
     ...(queuedMessages?.followUp ?? []).map((text, index) => ({
       kind: "follow-up" as const,
       text,
       origin: queuedMessages?.messageOrigins?.followUp[index] ?? null,
       held: queuedHeld.followUp[index] ?? null,
+      onTheWay: false,
     })),
+    ...onTheWay.followUp.map(onTheWayEntry("follow-up")),
     ...(queuedMessages?.steering ?? []).map((text, index) => ({
       kind: "steer" as const,
       text,
       origin: queuedMessages?.messageOrigins?.steering[index] ?? null,
       held: queuedHeld.steering[index] ?? null,
+      onTheWay: false,
     })),
+    ...onTheWay.steering.map(onTheWayEntry("steer")),
   ];
   const firstQueued = queuedEntries[0] ?? null;
   const queuedCount = queuedEntries.length;
@@ -3266,14 +3277,14 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                     {queuedOriginPrefix(firstQueued?.origin, t)}
                     {queuedOriginText(firstQueued?.origin, firstQueued?.text ?? "")}
                   </span>
-                  <QueuedActionButton disabled={queueActionPending || !onRemoveQueuedMessage} onClick={handleQueuedEdit} title={t("chatInput.queuedEditTitle")}>
+                  <QueuedActionButton disabled={firstQueued?.onTheWay || queueActionPending || !onRemoveQueuedMessage} onClick={handleQueuedEdit} title={t("chatInput.queuedEditTitle")}>
                     {t("chatInput.queuedEdit")}
                   </QueuedActionButton>
-                  <QueuedActionButton disabled={queueActionPending || !onRemoveQueuedMessage} onClick={handleQueuedDelete} title={t("chatInput.queuedDeleteTitle")}>
+                  <QueuedActionButton disabled={firstQueued?.onTheWay || queueActionPending || !onRemoveQueuedMessage} onClick={handleQueuedDelete} title={t("chatInput.queuedDeleteTitle")}>
                     {t("chatInput.queuedDelete")}
                   </QueuedActionButton>
                   {firstQueued?.kind === "follow-up" && (
-                    <QueuedActionButton disabled={submissionBlocked || queueActionPending || !onPromoteQueuedToSteer} onClick={handleQueuedSteer} title={t("chatInput.queuedSteerTitle")} accent>
+                    <QueuedActionButton disabled={submissionBlocked || firstQueued?.onTheWay || queueActionPending || !onPromoteQueuedToSteer} onClick={handleQueuedSteer} title={t("chatInput.queuedSteerTitle")} accent>
                       {t("chatInput.queuedSteerAction")}
                     </QueuedActionButton>
                   )}
@@ -3435,14 +3446,14 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                         >
                           {queuedOriginText(entry.origin, entry.text)}
                         </span>
-                        <QueuedActionButton disabled={queueActionPending || !onRemoveQueuedMessage} onClick={() => void handleQueueAction(entry, "edit")} title={t("chatInput.queuedEditTitle")}>
+                        <QueuedActionButton disabled={entry.onTheWay || queueActionPending || !onRemoveQueuedMessage} onClick={() => void handleQueueAction(entry, "edit")} title={t("chatInput.queuedEditTitle")}>
                           {t("chatInput.queuedEdit")}
                         </QueuedActionButton>
-                        <QueuedActionButton disabled={queueActionPending || !onRemoveQueuedMessage} onClick={() => handleItemDelete(entry)} title={t("chatInput.queuedDeleteTitle")}>
+                        <QueuedActionButton disabled={entry.onTheWay || queueActionPending || !onRemoveQueuedMessage} onClick={() => handleItemDelete(entry)} title={t("chatInput.queuedDeleteTitle")}>
                           {t("chatInput.queuedDelete")}
                         </QueuedActionButton>
                         {entry.kind === "follow-up" && (
-                          <QueuedActionButton disabled={submissionBlocked || queueActionPending || !onPromoteQueuedToSteer} onClick={() => void handleQueueAction(entry, "steer")} title={t("chatInput.queuedSteerTitle")} accent>
+                          <QueuedActionButton disabled={submissionBlocked || entry.onTheWay || queueActionPending || !onPromoteQueuedToSteer} onClick={() => void handleQueueAction(entry, "steer")} title={t("chatInput.queuedSteerTitle")} accent>
                             {t("chatInput.queuedSteerAction")}
                           </QueuedActionButton>
                         )}

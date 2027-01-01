@@ -153,6 +153,28 @@ export function mergeHeldMessages(sessionId: string | null, local: LocalOutboxEn
   return [...held, ...bridges.slice(next), ...firstLeg];
 }
 
+/** The messages on their way into omp's queue that it does not list yet: the composer's strip shows them from the frame
+ * that clears the composer, so the row of the queue is there once instead of appearing a round trip later. */
+export function queuedOnTheWay(queued: QueuedMessages | null | undefined, arriving: readonly HeldMessage[]): { steering: HeldMessage[]; followUp: HeldMessage[] } {
+  const waiting = (kind: "steering" | "followUp") => {
+    const ids = queued?.clientMessageIds?.[kind] ?? [];
+    // A slot omp reports without an id is an arriving message with the same text.
+    const texts = (queued?.[kind] ?? []).filter((_, index) => !ids[index]);
+    return arriving.filter((entry) => {
+      if ((entry.mode === "steer") !== (kind === "steering") || ids.includes(entry.id)) return false;
+      const listed = texts.indexOf(queuedText(entry));
+      if (listed >= 0) texts.splice(listed, 1);
+      return listed < 0;
+    });
+  };
+  return { steering: waiting("steering"), followUp: waiting("followUp") };
+}
+
+/** The text omp's queue lists a message under: it labels an image-only one. */
+export function queuedText(entry: HeldMessage): string {
+  return !entry.message && (entry.images?.length ?? 0) > 0 ? "[Image]" : entry.message;
+}
+
 /** The unconfirmed outbox record (this browser's first-leg entry) behind each of omp's queued prompts, aligned with the
  * queue's slots and null where there is none: the composer's strip shows that record's live status until the server
  * confirms it. A slot with a native client message id that this browser's outbox sent is confirmed: omp reports the
@@ -168,7 +190,7 @@ export function queuedHeldMessages(queued: QueuedMessages | null | undefined, he
       if (ids[index]) return null;
       const found = local.find((entry) => !used.has(entry.id)
         && (kind === "steering" ? entry.mode === "steer" : entry.mode === "followUp" || entry.mode === "prompt")
-        && (entry.message === text || (text === "[Image]" && !entry.message && (entry.images?.length ?? 0) > 0)));
+        && queuedText(entry) === text);
       if (!found) return null;
       used.add(found.id);
       return found;

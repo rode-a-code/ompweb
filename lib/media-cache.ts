@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { getBlobsDir, getDiagnosticsDir } from "./omp/paths";
 import { isRecord } from "./type-guards";
+import { IMAGE_HEAD_BYTES, imageDimensions, type ImageDimensions } from "./image-dimensions";
 
 /**
  * Tool-result images reach the browser as `/api/media/<sha256>` URLs instead of
@@ -103,6 +104,35 @@ export function storeMediaCopy(hash: string, bytes: Uint8Array): void {
   if (HASH_RE.test(hash)) writeAtomic(path.join(mediaDir(), hash), bytes);
 }
 
+// Content-addressed, so a size never changes.
+const dimensions = new Map<string, ImageDimensions>();
+const MAX_DIMENSIONS = 2000;
+
+/** The pixel size of a stored image, from its first bytes: the chat reserves its box before the picture loads. */
+function storedImageDimensions(hash: string): ImageDimensions | null {
+  const known = dimensions.get(hash);
+  if (known !== undefined) return known;
+  let size: ImageDimensions | null = null;
+  for (const dir of [getBlobsDir(), mediaDir()]) {
+    let fd: number | undefined;
+    try {
+      fd = openSync(path.join(dir, hash), "r");
+      const head = Buffer.alloc(IMAGE_HEAD_BYTES);
+      size = imageDimensions(head.subarray(0, readSync(fd, head, 0, head.length, 0)));
+      break;
+    } catch {
+      // Not in this folder (or being written): try the other one.
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+  }
+  if (size) {
+    if (dimensions.size >= MAX_DIMENSIONS) dimensions.delete(dimensions.keys().next().value!);
+    dimensions.set(hash, size);
+  }
+  return size;
+}
+
 function imageBlockAsUrl(block: unknown): unknown {
   if (!isRecord(block) || block.type !== "image") return block;
   let data: unknown;
@@ -129,7 +159,7 @@ function imageBlockAsUrl(block: unknown): unknown {
       return block; // Disk trouble: keep showing the inline image.
     }
   }
-  return { type: "image", ...(typeof mimeType === "string" ? { mimeType } : {}), url: `/api/media/${hash}` };
+  return { type: "image", ...(typeof mimeType === "string" ? { mimeType } : {}), url: `/api/media/${hash}`, ...storedImageDimensions(hash) };
 }
 
 /** Tool-result content with every image replaced by a media URL. */

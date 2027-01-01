@@ -58,6 +58,9 @@ export interface ImageContent {
   data?: string;
   mimeType?: string;
   url?: string;
+  /** Pixel size, where the server could read it: the box is reserved before the picture loads. */
+  width?: number;
+  height?: number;
   source?: {
     type: "base64" | "url";
     media_type?: string;

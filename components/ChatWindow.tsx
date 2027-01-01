@@ -37,6 +37,7 @@ import { CHAT_COLUMN_MAX_WIDTH, MINIMAP_WIDTH } from "@/lib/chat-layout";
 import { promptCacheInfo } from "@/lib/prompt-cache";
 import { WorkspaceState } from "./AppShell-layout";
 import { useAgentSession, type AgentPhase, type NoticeItem, type SubagentInfo } from "@/hooks/useAgentSession";
+import { useArrivingQueued } from "@/hooks/useArrivingQueued";
 import { useAudio } from "@/hooks/useAudio";
 import { useChatSearchHighlights } from "@/hooks/useChatSearchHighlights";
 import type { SearchMatchTarget } from "./SessionSearchMatches";
@@ -1274,6 +1275,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
     : null;
   // A prompt omp has not echoed yet has no turn: its bubble comes before the status line.
   const promptPending = runStatus !== null && runStart >= turns.length;
+  const { arriving: arrivingMessages, bubbles: heldBubbles } = useArrivingQueued(heldMessages);
   const renderHeld = (held: (typeof heldMessages)[number]) => (
     <HeldMessageView key={held.id} held={held} hostLabel={hostLabel} onDelete={deleteHeldMessage} onRetry={retryHeldMessage} onRetryNow={retryOutboxNow} />
   );
@@ -1371,6 +1373,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
       advisorModel={advisorModelMeta}
       queuedMessages={queuedMessages}
       heldMessages={heldMessages}
+      arrivingMessages={arrivingMessages}
       onRetryHeldMessage={retryHeldMessage}
       inputHistory={inputHistory}
       advisorActive={advisorActive}
@@ -1685,14 +1688,14 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
             <ChatLiveTail
               status={runStatus}
               fold={runFold}
-              held={promptPending ? heldMessages.filter((held) => held.mode === "prompt").map(renderHeld) : null}
+              held={promptPending ? heldBubbles.filter((held) => held.mode === "prompt").map(renderHeld) : null}
               deferredBash={deferredBash}
               pendingBash={pendingBash}
               sessionId={session?.id ?? sessionIdRef.current ?? undefined}
             />
 
             {/* After the live turn, in submission order: what omp does not have yet. */}
-            {(promptPending ? heldMessages.filter((held) => held.mode !== "prompt") : heldMessages).map(renderHeld)}
+            {(promptPending ? heldBubbles.filter((held) => held.mode !== "prompt") : heldBubbles).map(renderHeld)}
 
             {/* Room for the attachment chips over the transcript's bottom edge: the last line ends above them. */}
             <div data-attachment-room style={{ height: attachmentOverlay.height }} />

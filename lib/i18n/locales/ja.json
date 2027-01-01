@@ -861,7 +861,6 @@
   "heldMessage.notSent": "未送信",
   "heldMessage.notSentReason": "未送信: {reason}",
   "heldMessage.mayHaveBeenSent": "未送信: 送信された可能性があります。会話を確認してください",
-  "heldMessage.modePrompt": "プロンプト",
   "heldMessage.modeFollowUp": "フォローアップ",
   "heldMessage.modeSteer": "ステア",
   "heldMessage.files": "添付ファイル {count} 件",

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { EMPTY_SERVER_OUTBOX, applyOutboxSnapshot, markOutboxUncertain, mergeHeldMessages, queuedHeldMessages, rememberLocalOutbox, rememberOutboxEntries } from "./useAgentSession-queue.ts";
+import { EMPTY_SERVER_OUTBOX, applyOutboxSnapshot, markOutboxUncertain, mergeHeldMessages, queuedHeldMessages, queuedOnTheWay, rememberLocalOutbox, rememberOutboxEntries } from "./useAgentSession-queue.ts";
 import { readQueueSnapshot } from "../lib/client-message-ids";
 
 const local = (id, createdAt, enqueueOrder) => ({ id, sessionId: "s", scope: "scope", mode: "followUp", message: id, state: "sending", createdAt, enqueueOrder });
@@ -111,4 +111,15 @@ test("only this chat's entries from the worker's all-session list are remembered
   assert.deepEqual([...remembered.known.keys()], ["here"]);
   assert.equal(rememberLocalOutbox(EMPTY_SERVER_OUTBOX, [elsewhere, local("here", 200, 2)], null).known.size, 0, "a chat with no session yet remembers nothing");
   assert.equal(rememberOutboxEntries(EMPTY_SERVER_OUTBOX, [elsewhere], true).known.has("elsewhere"), true, "the unfiltered remember is what let it pin the payload");
+});
+
+test("messages on their way are listed until omp's queue has each of them, by id or, without one, by text", () => {
+  const steer = (id, message, extra) => ({ id, mode: "steer", message, state: "sending", createdAt: 1, local: true, ...extra });
+  const ids = (way) => ({ steering: way.steering.map((each) => each.id), followUp: way.followUp.map((each) => each.id) });
+  const arriving = [steer("s1", "same"), steer("s2", "same"), { ...steer("f1", "later"), mode: "followUp" }, steer("s3", "", { images: [{}] })];
+  assert.deepEqual(ids(queuedOnTheWay(null, arriving)), { steering: ["s1", "s2", "s3"], followUp: ["f1"] });
+  assert.deepEqual(ids(queuedOnTheWay({ steering: ["same"], followUp: [], clientMessageIds: { steering: ["s2"], followUp: [] } }, arriving)),
+    { steering: ["s1", "s3"], followUp: ["f1"] }, "an id in the queue stands for that message only");
+  assert.deepEqual(ids(queuedOnTheWay({ steering: ["same", "[Image]"], followUp: ["same"] }, arriving)), { steering: ["s2"], followUp: ["f1"] },
+    "one slot without an id takes one message of its kind");
 });

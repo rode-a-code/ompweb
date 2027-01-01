@@ -882,7 +882,6 @@
   "heldMessage.notSent": "Not sent",
   "heldMessage.notSentReason": "Not sent: {reason}",
   "heldMessage.mayHaveBeenSent": "Not sent: it may have been sent; check the transcript",
-  "heldMessage.modePrompt": "Prompt",
   "heldMessage.modeFollowUp": "Follow-up",
   "heldMessage.modeSteer": "Steer",
   "heldMessage.files": "{count} file(s) attached",

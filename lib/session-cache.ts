@@ -1,3 +1,4 @@
+import { base64ImageDimensions } from "./image-dimensions";
 import type { SessionData } from "@/hooks/useAgentSession-stream";
 import { splitTurns } from "./chat-transcript-plan";
 import { parseCategoryAssignments, parseCategoryList, type SessionCategories } from "./session-categories";
@@ -329,63 +330,9 @@ const utf8 = new TextEncoder();
 const PLACEHOLDER_IMAGE_WIDTH = 240;
 const PLACEHOLDER_IMAGE_HEIGHT = 160;
 
-function readUint24LE(bytes: Uint8Array, offset: number): number {
-  return bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16);
-}
-
-/** Pixel dimensions from the first bytes of an inline image, so its placeholder keeps the displayed box. */
-function imageDimensions(base64: string): { width: number; height: number } | null {
-  if (typeof atob !== "function") return null;
-  let bytes: Uint8Array;
-  try {
-    const head = base64.length > 131072 ? base64.slice(0, 131072) : base64;
-    const binary = atob(head);
-    bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  } catch {
-    return null;
-  }
-  const valid = (width: number, height: number) => width > 0 && height > 0 && width <= 65535 && height <= 65535
-    ? { width, height } : null;
-  if (bytes.length >= 24 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
-    const width = ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0;
-    const height = ((bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]) >>> 0;
-    return valid(width, height);
-  }
-  if (bytes.length >= 10 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
-    return valid(bytes[6] | (bytes[7] << 8), bytes[8] | (bytes[9] << 8));
-  }
-  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
-    let i = 2;
-    while (i + 9 < bytes.length) {
-      if (bytes[i] !== 0xff) { i += 1; continue; }
-      const marker = bytes[i + 1];
-      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { i += 2; continue; }
-      if (marker === 0xda || marker === 0xd9) break;
-      const length = (bytes[i + 2] << 8) | bytes[i + 3];
-      if (length < 2) break;
-      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
-        return valid((bytes[i + 7] << 8) | bytes[i + 8], (bytes[i + 5] << 8) | bytes[i + 6]);
-      }
-      i += 2 + length;
-    }
-    return null;
-  }
-  if (bytes.length >= 30 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
-    && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
-    if (bytes[12] === 0x56 && bytes[13] === 0x50 && bytes[14] === 0x38 && bytes[15] === 0x58) {
-      return valid(readUint24LE(bytes, 24) + 1, readUint24LE(bytes, 27) + 1);
-    }
-    if (bytes[12] === 0x56 && bytes[13] === 0x50 && bytes[14] === 0x38 && bytes[15] === 0x20) {
-      return valid((bytes[26] | (bytes[27] << 8)) & 0x3fff, (bytes[28] | (bytes[29] << 8)) & 0x3fff);
-    }
-  }
-  return null;
-}
-
 /** A data-URL placeholder with the original image's aspect ratio, small enough to keep in the cache. */
 function imagePlaceholderUrl(base64: string): string {
-  const size = imageDimensions(base64) ?? { width: PLACEHOLDER_IMAGE_WIDTH, height: PLACEHOLDER_IMAGE_HEIGHT };
+  const size = base64ImageDimensions(base64) ?? { width: PLACEHOLDER_IMAGE_WIDTH, height: PLACEHOLDER_IMAGE_HEIGHT };
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size.width}" height="${size.height}" viewBox="0 0 ${size.width} ${size.height}"><rect width="100%" height="100%" fill="#888" fill-opacity="0.16"/></svg>`;
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }

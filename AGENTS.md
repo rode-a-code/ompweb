@@ -274,6 +274,7 @@ lib/
   session-categories.ts        pure category helpers: types, limits, parse/set/move/forget, the sidebar filter (client + tests)
   session-category-registry.ts on-disk categories and assignments (~/.omp/agent/omp-web/session-categories.json)
   session-category-store.ts    browser copy of the categories: server publishes, optimistic writes with rollback
+  image-dimensions.ts  pure: pixel size (EXIF turn included) of a PNG, GIF, JPEG or WebP from its first bytes
   session-cache.ts     browser: IndexedDB copy of the session list, the workspaces and the newest tip view of recent transcripts (`ompweb-session-cache`; paints a screen before the server answers; cached workspaces only paint: they never prune expansion keys or fix the auto-selected project; Settings toggle `ompweb.sessionCache.enabled`)
   load-timing.ts       shared load-timing schema (enums and numbers only, never a free string) and the `Server-Timing` helper
   load-timing-client.ts  browser: `startSessionLoad()` opens a session record, `markLoad()` marks plus resource timings fill it and the app-load record; a session record ends at `transcript-painted` (after React's commit, not when the data arrives); each is POSTed to `/api/load-timings` a second after it ends
@@ -1558,7 +1559,10 @@ during the wait.
   A prompt's bubble leaves when the server sees omp's reply and echo;
   the hook shows omp's echoed user message (`echoedUserMessage`) until the
   transcript catch-up has its saved copy (same timestamp and text), so there is
-  no gap. A follow-up or steer becomes omp's queue chip. Stream connections
+  no gap. A follow-up or steer becomes omp's queue chip: for the first second
+  (`useArrivingQueued`) the composer's strip lists it itself (`queuedOnTheWay`,
+  actions disabled, no status line), from the render that clears the composer;
+  only later, or when it failed or its host is away, is it a bubble. Stream connections
   opened for held messages (`connectEvents(sid, "connected")`) talk to omp only
   after `connected`, since any command would start a wrapper.
 
@@ -2109,7 +2113,17 @@ during the wait.
 - The first painted frame of a transcript has its final heights: the fonts are
   loaded before the first render (`lib/theme-fonts.ts`), and what adds a line
   (a long question's "Show full input") is measured in a layout effect. State
-  set from a `ResizeObserver` renders only after the paint, a frame late.
+  set from a `ResizeObserver` renders only after the paint, a frame late. That
+  line is also expected from the text before it is measured: a layout that is
+  shorter only while measuring makes the browser lower `scrollTop`, and as the
+  final size did not change no observer puts it back.
+- Sending moves the chat once. The held message and its saved copy are one
+  component (`UserBubble`: same one-line cap, toggle and one-line footer), so
+  the swap changes no height; the worker answers an add with the list that holds
+  it (`{ outbox, outboxAdded }`), so the composer shrinks in the frame that shows
+  the bubble; a picture's box has its final size before it loads
+  (`MessageImageBlock`: `width`/`height` from `lib/media-cache.ts`, or read from
+  inline data, `lib/image-dimensions.ts`).
 - Only the jump button scrolls smoothly, and it respects
   `prefers-reduced-motion` (`usePrefersReducedMotion` is also the only way to
   stop SVG SMIL animations, which CSS cannot).
