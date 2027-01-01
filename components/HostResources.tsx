@@ -414,12 +414,12 @@ const RunningSessions = memo(function RunningSessions({ running, loaded, t, onOp
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 3, padding: "0 0 4px", minWidth: 0 }}>
       <div style={{ padding: "2px 6px", fontSize: 10, fontWeight: 700, letterSpacing: "0.05em", textTransform: "uppercase", color: "var(--text-dim)" }}>{t("hostResources.running")}</div>
-      <ul aria-label={t("hostResources.running")} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 5 }}>
+      <ul aria-label={t("hostResources.running")} style={{ listStyle: "none", margin: 0, padding: "0 6px", display: "flex", flexDirection: "column", gap: 5 }}>
         {running.map((item) => {
           const memory = loaded?.find((host) => host.id === (item.session.hostId ?? LOCAL_HOST_ID))?.loaded?.sessions.find((session) => session.sessionId === item.id)?.memoryBytes ?? null;
           const details = [item.workspace, item.host, memory === null ? null : formatBytes(memory)].filter(Boolean).join(" · ");
           return (
-            <li key={item.id}>
+            <li key={item.id} style={{ display: "flex", minWidth: 0 }}>
               <button
                 type="button"
                 className="ui-focus-ring host-resources-session"
@@ -473,7 +473,7 @@ export const HostResourcesBar = memo(function HostResourcesBar({ running, onOpen
     <section aria-label={title} style={{ display: "flex", flexDirection: "column", gap: 2, padding: "8px 8px 6px", borderTop: "1px solid var(--border)", background: "var(--bg-panel)", flexShrink: 0, minHeight: 0, maxHeight: "30vh" }}>
       <button
         type="button"
-        className="ui-focus-ring"
+        className="ui-focus-ring host-resources-toggle"
         aria-expanded={!collapsed}
         onClick={() => setCollapsed((value) => {
           try {

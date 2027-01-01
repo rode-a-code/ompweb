@@ -4,6 +4,16 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ---
 
+## [v0.9.0-rode.32] - 2027-01-01
+
+### Changed
+- **The bars at the right edge of the chat list only the prompts you typed yourself.** Until now they took every message stored as a user message: messages from other sessions, GitHub events, wake-ups, the automatic "continue" after a usage limit, and sometimes the agent's replies. Rest the mouse on them for the list, with the number of prompts at the top, a search field and arrows to the previous and next one. Click a prompt, or press Enter, to jump to it. Prompts from before a compaction are listed too; the chat loads them when you pick one.
+  - **On the phone** a small round button with the number appears at the right edge while you scroll. Tap it for the same list.
+  - A jump far up no longer freezes the page, and it ends on the right prompt.
+
+### Added
+- **Running sessions in Host resources.** The header in the sidebar shows how many sessions run right now, also while the section is closed, and turns to the accent colour when one waits for your answer. Opened, it lists them first, from all hosts, the waiting ones on top; tap one to open it. Protected sessions are not counted there while the lock is on.
+
 ## [v0.9.0-rode.31] - 2027-01-01
 
 ### Added

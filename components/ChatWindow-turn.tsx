@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, type ReactNode, type RefObject } from "react";
+import { memo, type ReactNode } from "react";
 import { ChevronDown, Layers } from "lucide-react";
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, ToolResultMessage } from "@/lib/types";
 import { useI18n } from "@/lib/i18n";
@@ -31,11 +31,10 @@ export interface TurnContext {
   editingEntryId: string | null;
   handleFork: (entryId: string, editPrompt: boolean, clone?: boolean) => void;
   handleEdit: (entryId: string, content: string) => Promise<boolean>;
-  /** Saved user and assistant messages: their index in the transcript and in the navigation refs. */
-  refByMessage: Map<AgentMessage, { index: number; ref: number }>;
+  /** Saved message -> its index in the transcript (`data-message-index`). */
+  messageIndexByMessage: Map<AgentMessage, number>;
   /** Where a saved message can be forked (lib/chat-fork.ts). */
   forkByMessage: Map<AgentMessage, ForkTarget>;
-  messageRefs: RefObject<(HTMLDivElement | null)[]>;
   onToggleTurn: (turnKey: string, open: boolean) => void;
   onToggleActivity: (activityKey: string) => void;
 }
@@ -161,20 +160,6 @@ function renderTurn(props: TurnViewProps, tn: (key: string, count: number) => st
   }
   // The model is named once per turn, and again where it changes.
   let previousModel: AssistantMessage | undefined;
-  const attached = new Set<number>();
-
-  const refFor = (indices: number[]) => {
-    const refs: number[] = [];
-    for (const index of indices) {
-      const saved = ctx.refByMessage.get(messages[index]);
-      if (!saved || attached.has(index)) continue;
-      attached.add(index);
-      refs.push(saved.ref);
-    }
-    return refs.length === 0 ? undefined : (element: HTMLDivElement | null) => {
-      for (const ref of refs) ctx.messageRefs.current[ref] = element;
-    };
-  };
 
   // `piece`: blocks inside an activity row, which never name the model. `noTime`: more of the message follows.
   const view = (index: number, options: { override?: AssistantMessage; piece?: boolean; noTime?: boolean } = {}) => {
@@ -229,7 +214,7 @@ function renderTurn(props: TurnViewProps, tn: (key: string, count: number) => st
 
   // Every entry sits in the same wrapper however the turn renders, so saving and folding never remount one.
   const entry = (index: number, key: string, content: ReactNode) => (
-    <div key={key} data-message-index={ctx.refByMessage.get(messages[index])?.index} ref={refFor([index])}>{content}</div>
+    <div key={key} data-message-index={ctx.messageIndexByMessage.get(messages[index])}>{content}</div>
   );
 
   const rendered: ReactNode[] = [];
@@ -270,14 +255,14 @@ function renderTurn(props: TurnViewProps, tn: (key: string, count: number) => st
     if (!visible) return;
     if (visible.kind === "activity") {
       if (direct) {
-        body.push(<div key={key} ref={refFor(visible.pieces.map((piece) => piece.index))}>{activityPieces(visible.pieces, key)}</div>);
+        body.push(<div key={key}>{activityPieces(visible.pieces, key)}</div>);
         return;
       }
       const rowKey = `${turnKey}/${key}`;
       const expanded = openKeys.has(rowKey);
       const label = [tn("chatWindow.stepCount", visible.stepCount), duration].filter(Boolean).join(" · ");
       body.push(
-        <div key={key} ref={refFor(visible.pieces.map((piece) => piece.index))} style={{ marginBottom: 4 }}>
+        <div key={key} style={{ marginBottom: 4 }}>
           <DisclosureRow expanded={expanded} onToggle={() => ctx.onToggleActivity(rowKey)} label={label} />
           {expanded && <div style={{ marginTop: 3 }}>{activityPieces(visible.pieces, key)}</div>}
         </div>,
@@ -295,11 +280,8 @@ function renderTurn(props: TurnViewProps, tn: (key: string, count: number) => st
   });
 
   if (header) {
-    // Jumps to a message the closed turn hides land on the header.
-    const hidden: number[] = [];
-    for (let index = turn.start; index < turn.end; index += 1) hidden.push(index);
     rendered.push(
-      <div key="header" ref={refFor(hidden)}>
+      <div key="header">
         <TurnHeader open={open} onToggle={() => ctx.onToggleTurn(turnKey, !open)} steps={fold.steps} comments={fold.comments} stats={stats.whole} />
       </div>,
     );

@@ -23,8 +23,10 @@ const SCROLL_KEYS: Record<string, true> = { ArrowUp: true, ArrowDown: true, Page
 interface PendingJump {
   id: number;
   key: string;
-  entryId: string;
+  /** The loaded prompt's message index; null while an earlier-history prompt waits for its entry id to load. */
+  messageIndex: number | null;
   waitingHistory: boolean;
+  retried: boolean;
 }
 
 function subscribeCoarsePointer(callback: () => void): () => void {
@@ -63,6 +65,10 @@ export interface UsePromptTimelineOptions {
   hasCompaction: boolean;
   showPreCompactionHistory: boolean;
   historyState: "loading" | "failed" | null;
+  /** The first server answer is still in flight; the screen shows the browser's cached copy. */
+  awaitingSessionLoad: boolean;
+  /** The server's live session state is known (the screen is not showing a cached or stale copy). */
+  sessionLive: boolean;
   /** The chat scroller is mounted (not loading and not the empty new-chat screen). */
   ready: boolean;
   /** A subagent's transcript is on screen: no prompt timeline. */
@@ -98,6 +104,8 @@ export function usePromptTimeline({
   hasCompaction,
   showPreCompactionHistory,
   historyState,
+  awaitingSessionLoad,
+  sessionLive,
   ready,
   subagentView,
   scroller,
@@ -115,10 +123,12 @@ export function usePromptTimeline({
   const [reloadVersion, setReloadVersion] = useState(0);
   const previousEntriesRef = useRef<readonly string[]>([]);
   const previousKeyRef = useRef("");
+  const failedKeyRef = useRef<string | null>(null);
+  const wasLiveRef = useRef(sessionLive);
 
   // A branch switch, history edit/rewind or view toggle replaces the loaded entry list: refetch the
   // server rows. A pure append (new messages during a run) needs no request; the new prompts merge
-  // from the loaded messages.
+  // from the loaded messages. After a failed request, the next change retries it.
   useEffect(() => {
     const previous = previousEntriesRef.current;
     const previousKey = previousKeyRef.current;
@@ -126,13 +136,25 @@ export function usePromptTimeline({
     previousKeyRef.current = sessionKey;
     if (!sessionId || previousKey !== sessionKey) return;
     const pureAppend = previous.length <= entryIds.length && previous.every((id, index) => id === entryIds[index]);
-    if (!pureAppend) setReloadVersion((version) => version + 1);
+    if (!pureAppend || failedKeyRef.current === sessionKey) setReloadVersion((version) => version + 1);
   }, [entryIds, sessionId, sessionKey]);
+
+  // Coming back to the live session (a cached view's first server answer, or a stale retry) is another
+  // chance for a view whose prompt request failed.
+  useEffect(() => {
+    const wasLive = wasLiveRef.current;
+    wasLiveRef.current = sessionLive;
+    if (sessionLive && !wasLive && failedKeyRef.current === sessionKey) {
+      failedKeyRef.current = null;
+      setReloadVersion((version) => version + 1);
+    }
+  }, [sessionLive, sessionKey]);
 
   useEffect(() => {
     if (!sessionId) return;
     const controller = new AbortController();
     const requestKey = sessionKey;
+    if (failedKeyRef.current === requestKey) failedKeyRef.current = null;
     const leaf = viewLeafId ? `&leafId=${encodeURIComponent(viewLeafId)}` : "";
     fetch(`/api/sessions/${encodeURIComponent(sessionId)}/context?prompts=1${leaf}`, { signal: controller.signal })
       .then(async (response) => {
@@ -140,12 +162,16 @@ export function usePromptTimeline({
         return parsePromptRows(await response.json());
       })
       .then((rows) => {
-        if (!controller.signal.aborted) setFetched({ key: requestKey, rows });
+        if (controller.signal.aborted) return;
+        if (failedKeyRef.current === requestKey) failedKeyRef.current = null;
+        setFetched({ key: requestKey, rows });
       })
       .catch(() => {
-        // Unavailable (old daemon without the option, unsaved session, offline): the loaded
-        // messages below are the fallback list.
-        if (!controller.signal.aborted) setFetched({ key: requestKey, rows: [] });
+        if (controller.signal.aborted) return;
+        // Unavailable (old daemon without the option, unsaved session, offline): keep good rows of
+        // this view and retry on the next view change or when the session is live again.
+        failedKeyRef.current = requestKey;
+        setFetched((current) => current.key === requestKey ? current : { key: requestKey, rows: [] });
       });
     return () => controller.abort();
   }, [sessionId, viewLeafId, sessionKey, reloadVersion]);
@@ -163,7 +189,7 @@ export function usePromptTimeline({
     });
   }, [sessionId, subagentView, fetched, sessionKey, messages, entryIds, heldMessages, viewLeafId, hasCompaction, showPreCompactionHistory]);
 
-  const indexByKey = useMemo(() => loadedPromptIndex(prompts, entryIds), [prompts, entryIds]);
+  const indexByKey = useMemo(() => loadedPromptIndex(prompts), [prompts]);
 
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [pending, setPending] = useState<PendingJump | null>(null);
@@ -256,7 +282,7 @@ export function usePromptTimeline({
       if (historyStateRef.current === "loading" || !loadEarlierRef.current()) return;
       const id = ++requestRef.current;
       scrolledRef.current = 0;
-      const next: PendingJump = { id, key: prompt.key, entryId: prompt.key, waitingHistory: true };
+      const next: PendingJump = { id, key: prompt.key, messageIndex: null, waitingHistory: true, retried: false };
       pendingRef.current = next;
       setPending(next);
       setActiveKey(prompt.key);
@@ -288,7 +314,7 @@ export function usePromptTimeline({
     }
     const id = ++requestRef.current;
     scrolledRef.current = 0;
-    const next: PendingJump = { id, key: prompt.key, entryId: prompt.key, waitingHistory: false };
+    const next: PendingJump = { id, key: prompt.key, messageIndex: prompt.messageIndex, waitingHistory: false, retried: false };
     pendingRef.current = next;
     setPending(next);
     setActiveKey(prompt.key);
@@ -301,21 +327,30 @@ export function usePromptTimeline({
   // lazy window and opens folds; false while that is pending, so this re-runs when it changes).
   useEffect(() => {
     if (!pending) return;
-    const index = entryIds.indexOf(pending.entryId);
-    if (index < 0) {
+    // The list may have moved since the pick; a prompt saved meanwhile has a new key and keeps its place.
+    const prompt = prompts.find((candidate) => candidate.key === pending.key);
+    const index = !prompt ? pending.messageIndex : prompt.loaded && !prompt.queued ? prompt.messageIndex : null;
+    if (index === null) {
       if (pending.waitingHistory) {
-        if (historyState === "failed" || (showPreCompactionHistory && historyState !== "loading")) {
-          pendingRef.current = null;
-          setPending(null);
-          activeLockRef.current = null;
-          scheduleRead();
+        if (historyState === "failed") {
+          cancelPending();
+          return;
         }
-        return;
+        if (historyState === "loading") return;
+        if (showPreCompactionHistory) {
+          cancelPending();
+          return;
+        }
+        // A cached view answers display-only: wait for the first server answer, then try once more.
+        if (awaitingSessionLoad) return;
+        if (!pending.retried && loadEarlierRef.current()) {
+          const next = { ...pending, retried: true };
+          pendingRef.current = next;
+          setPending(next);
+          return;
+        }
       }
-      pendingRef.current = null;
-      setPending(null);
-      activeLockRef.current = null;
-      scheduleRead();
+      cancelPending();
       return;
     }
     if (scrolledRef.current === pending.id) return;
@@ -348,7 +383,7 @@ export function usePromptTimeline({
       setPending(null);
       lockActive(pending.key, 400);
     }, PROMPT_SETTLE_MS);
-  }, [pending, entryIds, revealMessage, historyState, showPreCompactionHistory, lockActive, scheduleRead, scroller]);
+  }, [pending, prompts, revealMessage, historyState, showPreCompactionHistory, awaitingSessionLoad, lockActive, cancelPending, scroller]);
 
   // Track the current prompt while scrolling, and cancel a jump the reader interrupts.
   useEffect(() => {

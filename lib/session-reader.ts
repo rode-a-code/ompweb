@@ -45,7 +45,7 @@ import { projectIdentityKey, sessionPathKey } from "./paths";
 import { resolveProject, type ProjectInfo } from "./worktree";
 import { selectHistoryRange, type SessionHistoryCursor, type SessionHistoryPage } from "./session-sync";
 import { PASSIVE_TOOL_CONTEXT } from "./chat-transcript-plan";
-import { isOwnPromptMessage, sessionPromptRow, type SessionPromptRow } from "./prompt-timeline";
+import { isOwnPromptMessage, sessionPromptRow, type PromptCandidate, type SessionPromptRow } from "./prompt-timeline";
 
 export { getAgentDir };
 
@@ -737,6 +737,10 @@ function historyEntryMetadata(entry: SessionEntry): SessionEntry {
         details: isRecord(message.details) ? { phases: message.details.phases } : undefined,
       } : {}),
     };
+  } else if (entry.type === "custom_message") {
+    compact.customType = entry.customType;
+    compact.display = entry.display;
+    if (entry.attribution === "user" || entry.attribution === "agent") compact.attribution = entry.attribution;
   } else if (entry.type === "label") {
     compact.targetId = entry.targetId;
     compact.label = entry.label;
@@ -1076,7 +1080,10 @@ export function getSessionPrompts(filePath: string, leafId?: string): SessionPro
         const entry = index.selected[i]!;
         const row = index.rows[i];
         if (!row || row.origin) continue;
-        if (entry.type !== "message" || !isRecord(entry.message) || entry.message.role !== "user") continue;
+        const userMessage = entry.type === "message" && isRecord(entry.message) && entry.message.role === "user";
+        const skillPrompt = entry.type === "custom_message" && entry.customType === "skill-prompt"
+          && entry.display !== false && entry.attribution !== "agent";
+        if (!userMessage && !skillPrompt) continue;
         rows.push(row);
       }
       if (rows.length === 0) return [];
@@ -1090,12 +1097,29 @@ export function getSessionPrompts(filePath: string, leafId?: string): SessionPro
       const prompts: SessionPromptRow[] = [];
       for (let i = 0; i < entries.length; i += 1) {
         const raw = entries[i];
-        if (!raw || raw.type !== "message" || !isRecord(raw.message)) continue;
-        if (!isOwnPromptMessage(raw.message)) continue;
+        if (!raw) continue;
+        let candidate: PromptCandidate;
+        let timestamp: number | null;
+        if (raw.type === "message" && isRecord(raw.message)) {
+          candidate = raw.message;
+          timestamp = normalizeMessageTimestamp(raw.message.timestamp)
+            ?? parseEntryTimestamp(typeof raw.timestamp === "string" ? raw.timestamp : "") ?? null;
+        } else if (raw.type === "custom_message") {
+          candidate = {
+            role: "custom",
+            customType: raw.customType,
+            content: raw.content,
+            display: raw.display,
+            details: raw.details,
+            attribution: raw.attribution,
+          };
+          timestamp = parseEntryTimestamp(typeof raw.timestamp === "string" ? raw.timestamp : "") ?? null;
+        } else {
+          continue;
+        }
+        if (!isOwnPromptMessage(candidate)) continue;
         const entryId = typeof raw.id === "string" && raw.id.length > 0 ? raw.id : rows[i]!.id;
-        const timestamp = normalizeMessageTimestamp(raw.message.timestamp)
-          ?? parseEntryTimestamp(typeof raw.timestamp === "string" ? raw.timestamp : "");
-        prompts.push(sessionPromptRow(entryId, raw.message, timestamp ?? null));
+        prompts.push(sessionPromptRow(entryId, candidate, timestamp));
       }
       return prompts;
     } catch (error) {
@@ -2133,6 +2157,7 @@ export function entryToUiMessage(
         details: entry.details,
         timestamp: parseEntryTimestamp(entry.timestamp),
         ...(isClientMessageId(entry.clientMessageId) ? { clientMessageId: entry.clientMessageId } : {}),
+        ...(entry.attribution === "user" || entry.attribution === "agent" ? { attribution: entry.attribution } : {}),
       };
     default:
       // model_change, thinking_level_change, service_tier_change, label,

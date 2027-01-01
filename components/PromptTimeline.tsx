@@ -439,6 +439,22 @@ function RailTimeline({ prompts, activeKey, pendingKey, onPick }: Omit<FormProps
     return () => window.removeEventListener("pointerdown", onPointerDown, true);
   }, [open, stopClose]);
 
+  // A hovered panel leaves the focus in the composer: Escape closes it there too, before it could stop a run.
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+      const target = event.target instanceof Element ? event.target : null;
+      // The panel and the bars handle their own; a dialog or menu that has the focus goes first.
+      if (rootRef.current?.contains(target) || target?.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, [open, close]);
+
   return (
     <div
       ref={rootRef}

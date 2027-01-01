@@ -10,6 +10,8 @@ This fork tracks [ompweb-dev/ompweb](https://github.com/ompweb-dev/ompweb) and s
 - Wake-ups: a session can wake itself later (`wake_me`, `cancel_wakeup`), part of the agent tools. Not in upstream.
 - Lock: sessions and workspaces marked "Protect" are hidden and refused by the server until a browser enters the PIN (`lib/session-lock*.ts`, `docs/specs/2027-01-01-session-lock-design.md`). Not in upstream: a new API route from a merge needs its entry in `lib/session-lock-routes.ts`.
 - Notification levels per session and workspace (`lib/notification-level*.ts`). Not in upstream.
+- Prompt timeline: the bars beside the chat list only typed prompts, with count, search and jump (`components/PromptTimeline.tsx`, `docs/specs/2027-01-01-prompt-timeline-design.md`). Replaces upstream's `ChatMinimap`, which is deleted here.
+- Running sessions: count in the sidebar's Host resources header, list inside it. Not in upstream.
 - Agent tools (sessions messaging each other, GitHub tools) on by default with a chain limit of 25. Upstream: off, 5. Settings files that still hold upstream's defaults are read as the fork's; a choice saved since v0.9.0-rode.18 is kept (`defaultsVersion` in `omp-web-settings.json`).
 
 ## Install and update

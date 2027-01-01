@@ -22,7 +22,6 @@ import { SelectionMenu, buildQuotedDraft } from "./SelectionMenu";
 import { ExtensionDialog } from "./ExtensionDialog";
 import { SubagentTranscript } from "./SubagentTranscript";
 import { PromptTimeline } from "./PromptTimeline";
-import { useMessageRefs } from "@/hooks/useMessageRefs";
 import { usePromptTimeline } from "@/hooks/usePromptTimeline";
 import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { ComposerPanels, transcriptMinHeight } from "./ComposerPanels";
@@ -36,7 +35,7 @@ import { retryOutboxNow } from "@/lib/event-stream";
 import { useSessionLoadProgress } from "@/lib/session-load-progress";
 import { BtwHistoryDialog, type BtwPanelProps } from "./BtwPanel";
 import OmpWebLogo from "./OmpWebLogo";
-import { CHAT_COLUMN_MAX_WIDTH, MINIMAP_WIDTH } from "@/lib/chat-layout";
+import { CHAT_COLUMN_MAX_WIDTH, PROMPT_RAIL_WIDTH } from "@/lib/chat-layout";
 import { promptCacheInfo } from "@/lib/prompt-cache";
 import { notificationLevelForSession } from "@/lib/notification-level-store";
 import type { MarkedPlace } from "@/lib/workspace-mark";
@@ -197,9 +196,9 @@ function hasSelectionIn(element: HTMLElement | null): boolean {
 
 const CHAT_COLUMN_PADDING = 16;
 // Symmetric centering halves maxWidth reduction across both sides; compensate
-// so the right clearance (padding + half-reduction) equals the minimap width.
-const MINIMAP_CLEARANCE = 2 * (MINIMAP_WIDTH - CHAT_COLUMN_PADDING);
-const CHAT_COLUMN_MAX_WIDTH_DESKTOP = `min(${CHAT_COLUMN_MAX_WIDTH}px, calc(100% - ${MINIMAP_CLEARANCE}px))`;
+// so the right clearance (padding + half-reduction) equals the prompt rail width.
+const PROMPT_RAIL_CLEARANCE = 2 * (PROMPT_RAIL_WIDTH - CHAT_COLUMN_PADDING);
+const CHAT_COLUMN_MAX_WIDTH_DESKTOP = `min(${CHAT_COLUMN_MAX_WIDTH}px, calc(100% - ${PROMPT_RAIL_CLEARANCE}px))`;
 // Trigger the next history page while the sentinel is still this far below
 // the top edge, so a normal upward scroll seamlessly continues into the newly
 // loaded messages. Triggering only at the very top made the load invisible:
@@ -357,8 +356,6 @@ interface TranscriptProps {
   onToggleTurn: (turnKey: string, open: boolean) => void;
   onToggleActivity: (activityKey: string) => void;
   toolResults: Map<string, ToolResultMessage>;
-  visibleRefIndexByMessage: Map<number, number>;
-  messageRefs: React.RefObject<(HTMLDivElement | null)[]>;
   streaming: AgentMessage | null;
   tokensPerSecond: number | null;
   sessionBusy: boolean;
@@ -419,19 +416,18 @@ export function useFoldOverrides(preference: ProcessDetails) {
  */
 const Transcript = memo(function Transcript({
   messages, entryIds, saved, savedEntryIds, turns, turnKeys, runStart, keptOpen, openTurns, openRows, processDetails, onToggleTurn, onToggleActivity,
-  toolResults, visibleRefIndexByMessage, messageRefs, streaming, tokensPerSecond, sessionBusy, isCompacting, isNew, forkingEntryId, editingEntryId,
+  toolResults, streaming, tokensPerSecond, sessionBusy, isCompacting, isNew, forkingEntryId, editingEntryId,
   handleFork, handleEdit, modelNames, messageCwd, onOpenFile, sessionId, toolCallsDefaultCollapsed, hideToolActivity, neverFoldActivity,
   showToolCallsUnfolded, expandThinkingByDefault, hideThinkingBlock, visibleCount, following, sentinelRef, handleLoadMoreClick,
 }: TranscriptProps) {
   const { t } = useI18n();
-  const refByMessage = useMemo(() => {
-    const map = new Map<AgentMessage, { index: number; ref: number }>();
+  const messageIndexByMessage = useMemo(() => {
+    const map = new Map<AgentMessage, number>();
     saved.forEach((message, index) => {
-      const ref = visibleRefIndexByMessage.get(index);
-      if (ref !== undefined) map.set(message, { index, ref });
+      map.set(message, index);
     });
     return map;
-  }, [saved, visibleRefIndexByMessage]);
+  }, [saved]);
   // omp's `branch` command accepts a user entry only; see lib/chat-fork.ts.
   const forkByMessage = useMemo(() => {
     const map = new Map<AgentMessage, ForkTarget>();
@@ -443,10 +439,10 @@ const Transcript = memo(function Transcript({
   const ctx = useMemo<TurnContext>(() => ({
     modelNames, cwd: messageCwd, onOpenFile, sessionId, toolCallsDefaultCollapsed, expandThinkingByDefault, hideThinking: hideThinkingBlock,
     showToolCalls: showToolCallsUnfolded, hideToolActivity, neverFold: neverFoldActivity, isNew, sessionBusy, isCompacting, forkingEntryId,
-    editingEntryId, handleFork, handleEdit, refByMessage, forkByMessage, messageRefs, onToggleTurn, onToggleActivity,
+    editingEntryId, handleFork, handleEdit, messageIndexByMessage, forkByMessage, onToggleTurn, onToggleActivity,
   }), [modelNames, messageCwd, onOpenFile, sessionId, toolCallsDefaultCollapsed, expandThinkingByDefault, hideThinkingBlock, showToolCallsUnfolded,
-    hideToolActivity, neverFoldActivity, isNew, sessionBusy, isCompacting, forkingEntryId, editingEntryId, handleFork, handleEdit, refByMessage,
-    forkByMessage, messageRefs, onToggleTurn, onToggleActivity]);
+    hideToolActivity, neverFoldActivity, isNew, sessionBusy, isCompacting, forkingEntryId, editingEntryId, handleFork, handleEdit, messageIndexByMessage,
+    forkByMessage, onToggleTurn, onToggleActivity]);
 
   // Rows are plain descriptors: history outside the window allocates no elements.
   const rows = useMemo(() => planTranscriptRows(messages, turns, neverFoldActivity), [messages, turns, neverFoldActivity]);
@@ -969,14 +965,10 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
   const conversationMeta = useMemo(() => {
     const toolResultsMap = collectToolResults(messages);
     let hasCompaction = false;
-    const visibleRefIndexByMessage = new Map<number, number>();
-    let refIdx = 0;
-
-    messages.forEach((message, index) => {
+    messages.forEach((message) => {
       if (message.role === "custom" && message.customType === "compaction") hasCompaction = true;
-      if (message.role === "user" || message.role === "assistant") visibleRefIndexByMessage.set(index, refIdx++);
     });
-    return { toolResultsMap, hasCompaction, visibleRefIndexByMessage };
+    return { toolResultsMap, hasCompaction };
   }, [messages]);
   // Runtime tool results span committed messages plus the tool calls omp is
   // still executing. A committed result always wins; the live snapshot only
@@ -989,10 +981,6 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
     for (const [toolCallId, result] of conversationMeta.toolResultsMap) merged.set(toolCallId, result);
     return merged;
   }, [liveToolResults, conversationMeta]);
-  // The ref array is sized by the count of user/assistant messages — exactly
-  // what conversationMeta's visibleRefIndexByMessage already tallies, so no
-  // separate filter pass (which would re-run on every streaming frame).
-  const messageRefs = useMessageRefs(conversationMeta.visibleRefIndexByMessage.size);
   // ---- The running turn ----
   const streaming = streamState.streamingMessage as AgentMessage | null;
   // The prompt this tab showed before omp echoed it: nothing is placed before it.
@@ -1101,6 +1089,8 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
     hasCompaction: conversationMeta.hasCompaction,
     showPreCompactionHistory,
     historyState: historyViewLoad?.status ?? null,
+    awaitingSessionLoad: cacheState === "cached",
+    sessionLive: cacheState === "live",
     ready: !loading && !isEmptyNew,
     subagentView: Boolean(selectedSubagentId),
     scroller: scrollContainerRef,
@@ -1698,8 +1688,6 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
               onToggleTurn={toggleTurn}
               onToggleActivity={toggleActivity}
               toolResults={toolResultsWithLive}
-              visibleRefIndexByMessage={conversationMeta.visibleRefIndexByMessage}
-              messageRefs={messageRefs}
               streaming={streaming}
               tokensPerSecond={tokensPerSecond}
               sessionBusy={sessionBusy}

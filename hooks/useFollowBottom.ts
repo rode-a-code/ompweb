@@ -118,7 +118,7 @@ export function useFollowBottom(scrollRef: RefObject<HTMLDivElement | null>, res
     element.addEventListener("touchstart", markIntent, { passive: true });
     element.addEventListener("touchmove", markIntent, { passive: true });
     element.addEventListener("click", onClick);
-    // Scrollbar drags, minimap clicks and keys can come from outside the scroller.
+    // Scrollbar drags, prompt rail clicks and keys can come from outside the scroller.
     window.addEventListener("pointerdown", markIntent, { passive: true });
     window.addEventListener("keydown", onKeyDown);
     document.addEventListener("selectionchange", onSelectionChange);

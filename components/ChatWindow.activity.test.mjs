@@ -34,8 +34,8 @@ function context(overrides) {
   return {
     modelNames: { "p:one": "Model One", "p:two": "Model Two" }, cwd: undefined, sessionId: "s", toolCallsDefaultCollapsed: true, expandThinkingByDefault: false,
     hideThinking: false, showToolCalls: false, hideToolActivity: true, neverFold: false, isNew: false, sessionBusy: false, isCompacting: false,
-    forkingEntryId: null, editingEntryId: null, handleFork() {}, handleEdit: async () => true, refByMessage: new Map(), forkByMessage: new Map(),
-    messageRefs: { current: [] }, onToggleTurn() {}, onToggleActivity() {}, ...overrides,
+    forkingEntryId: null, editingEntryId: null, handleFork() {}, handleEdit: async () => true, messageIndexByMessage: new Map(), forkByMessage: new Map(),
+    onToggleTurn() {}, onToggleActivity() {}, ...overrides,
   };
 }
 

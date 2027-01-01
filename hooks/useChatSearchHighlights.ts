@@ -115,8 +115,23 @@ export function useChatSearchHighlights({ container, query: rawQuery, target, re
       onTargetHandled?.();
       return;
     }
-    // Not rendered yet: the effect re-runs once the render window includes it.
-    if (!revealMessage(messageIndex)) return;
+    // Not rendered yet: the effect re-runs once the render window includes it. A wheel or touch while
+    // pages are still being revealed means the reader took over: drop the target instead of jumping back later.
+    if (!revealMessage(messageIndex)) {
+      const drop = () => {
+        if (handledRef.current === target) return;
+        handledRef.current = target;
+        onTargetHandled?.();
+      };
+      element.addEventListener("wheel", drop, { passive: true });
+      element.addEventListener("touchstart", drop, { passive: true });
+      element.addEventListener("touchmove", drop, { passive: true });
+      return () => {
+        element.removeEventListener("wheel", drop);
+        element.removeEventListener("touchstart", drop);
+        element.removeEventListener("touchmove", drop);
+      };
+    }
     handledRef.current = target;
     currentRef.current = { query: rawQuery, target };
     onTargetHandled?.();

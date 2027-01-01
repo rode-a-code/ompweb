@@ -155,6 +155,7 @@ export interface CustomMessage {
   details?: unknown;
   timestamp?: number;
   clientMessageId?: string;
+  attribution?: "user" | "agent";
 }
 
 export interface BashExecutionMessage {
@@ -386,6 +387,7 @@ export interface CustomMessageEntry extends SessionEntryBase {
   content: string | (TextContent | ImageContent)[];
   details?: unknown;
   display: boolean;
+  attribution?: "user" | "agent";
 }
 
 export interface LabelEntry extends SessionEntryBase {

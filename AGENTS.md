@@ -2136,7 +2136,7 @@ during the wait.
   end before each paint while following. Never add a second pin (effect, rAF,
   `scrollIntoView`): competing pins are what made the chat jump.
 - "Following" is a flag, not geometry: only the reader's own scrolling
-  (wheel, touch, keys, scrollbar, minimap — `followAfterScroll`,
+  (wheel, touch, keys, scrollbar, prompt rail — `followAfterScroll`,
   `lib/chat-follow.ts`) or opening a disclosure stops it. It resumes on
   sending, on scrolling (or wheeling) down to the end, and when a height change
   leaves the reader there (content shrank, or the chat cannot scroll —
@@ -2165,7 +2165,7 @@ during the wait.
   not pull the reader back to the bottom.
 
 ### Prompt timeline (`components/PromptTimeline.tsx`, `hooks/usePromptTimeline.ts`, `lib/prompt-timeline.ts`)
-- The right-edge rail lists only the owner's own prompts (role user, no `origin`, no `branchSummary`, `attribution !== "agent"`, not the usage-reset continuation or `<task-notification`/`<system-reminder`/`<system-notice` text; typed steers and image-only prompts stay). Desktop: sampled bars (max 20) open a searchable count panel after a 350 ms hover; click jumps. Touch: a count handle (44 px tap area) fades in while scrolling; the panel opens as an overlay without focusing the search field. Nothing in the chat shifts; the desktop 36 px column clearance stays.
+- The right-edge rail lists only the owner's own prompts (role user, no `origin`, no `branchSummary`, `attribution !== "agent"`, not the usage-reset continuation or `<task-notification`/`<system-reminder`/`<system-notice` text; typed steers and image-only prompts stay; displayed `skill-prompt` custom messages not attributed to the agent stay too, with text `/skill:name args` else `details.prompt`). Desktop: sampled bars (max 20) open a searchable count panel after a 350 ms hover; click jumps. Touch: a count handle (44 px tap area) fades in while scrolling; the panel opens as an overlay without focusing the search field. Nothing in the chat shifts; the desktop 36 px column clearance stays.
 - `GET /api/sessions/[id]/context?prompts=1[&leafId=]` reads the viewed branch's prompts through the host op `readContext` (`options.prompts`) and the incremental history index (`getSessionPrompts`), so pre-compaction prompts are listed without loading their messages. An old daemon ignores the option and the route maps its whole context. Picks reveal loaded prompts through `revealMessage` (`follow.hold`, transient ring); an earlier-history pick loads full history (`togglePreCompactionHistory`) first.
 - Live prompts merge from `messages` (optimistic, echoed, correlated, confirmed) and held outbox entries (`usePromptTimeline`), deduped by `clientMessageId` or tail text/time on older omp; nothing rebuilds on streaming tokens.
 

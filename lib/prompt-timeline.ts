@@ -18,6 +18,8 @@ export interface TimelinePrompt {
   queued: boolean;
   /** In the chat the page holds; false: earlier history, loaded by the pick. */
   loaded: boolean;
+  /** Index of a loaded prompt's message in the chat, also before it has an entryId; null when not loaded. */
+  messageIndex: number | null;
 }
 
 /** One own prompt of a session file, as `GET /api/sessions/[id]/context?prompts=1` returns it. */
@@ -44,6 +46,9 @@ export interface PromptCandidate {
   attribution?: unknown;
   clientMessageId?: unknown;
   timestamp?: unknown;
+  customType?: unknown;
+  display?: unknown;
+  details?: unknown;
 }
 
 /** Text blocks joined with newlines, as the chat shows a user message; "" for image-only / missing content. */
@@ -98,9 +103,16 @@ export function promptPreview(content: unknown): string {
 }
 
 /** The single rule for "the owner typed this": role user, no origin/branch summary/agent attribution,
- *  not the usage-reset continuation, not an injected system tag notice. Typed steers and image-only
- *  messages stay. */
+ *  not the usage-reset continuation, not an injected system tag notice; typed steers, image-only
+ *  messages and displayed skill prompts not attributed to the agent stay. */
 export function isOwnPromptMessage(message: PromptCandidate): boolean {
+  if (message.role === "custom") {
+    return message.customType === "skill-prompt"
+      && message.display !== false
+      && message.attribution !== "agent"
+      && (message.origin === undefined || message.origin === null)
+      && message.branchSummary !== true;
+  }
   if (message.role !== "user") return false;
   if (message.origin !== undefined && message.origin !== null) return false;
   if (message.branchSummary === true) return false;
@@ -114,12 +126,26 @@ export function isOwnPromptMessage(message: PromptCandidate): boolean {
   return true;
 }
 
+/** The prompt text as the reader typed it: user content as stored, or a typed skill invocation. */
+export function ownPromptText(message: PromptCandidate): unknown {
+  if (message.role !== "custom" || message.customType !== "skill-prompt") return message.content;
+  const details = message.details !== null && typeof message.details === "object"
+    ? message.details as Record<string, unknown>
+    : {};
+  const name = typeof details.name === "string" ? details.name.trim() : "";
+  if (name) {
+    const args = typeof details.args === "string" ? details.args.trim() : "";
+    return `/skill:${name}${args ? ` ${args}` : ""}`;
+  }
+  return typeof details.prompt === "string" && details.prompt.trim() ? details.prompt : "";
+}
+
 /** A server prompt row from a parsed session message; `timestamp` is the normalized UI time. */
 export function sessionPromptRow(entryId: string, message: PromptCandidate, timestamp: number | null): SessionPromptRow {
   return {
     entryId,
     timestamp,
-    preview: promptPreview(message.content),
+    preview: promptPreview(ownPromptText(message)),
     hasImages: messageHasImages(message),
   };
 }
@@ -197,6 +223,7 @@ export function mergeTimelinePrompts({
       images: row.hasImages === true,
       queued: false,
       loaded,
+      messageIndex: loaded ? loadedIndex.get(row.entryId) ?? null : null,
     });
   }
 
@@ -215,11 +242,12 @@ export function mergeTimelinePrompts({
     }
     prompts.push({
       key,
-      text: promptPreview(message.content),
+      text: promptPreview(ownPromptText(message)),
       at: typeof message.timestamp === "number" && Number.isFinite(message.timestamp) ? message.timestamp : null,
       images: messageHasImages(message),
       queued: false,
       loaded: true,
+      messageIndex: i,
     });
   }
 
@@ -235,7 +263,7 @@ export function mergeTimelinePrompts({
       if (!isOwnPromptMessage(message)) continue;
       if (typeof message.clientMessageId === "string" && message.clientMessageId.length > 0) continue;
       const at = typeof message.timestamp === "number" && Number.isFinite(message.timestamp) ? message.timestamp : null;
-      if (at !== null && Math.abs(at - entry.createdAt) <= 60_000 && promptPreview(message.content) === text) {
+      if (at !== null && Math.abs(at - entry.createdAt) <= 60_000 && promptPreview(ownPromptText(message)) === text) {
         duplicate = true;
         break;
       }
@@ -249,6 +277,7 @@ export function mergeTimelinePrompts({
       images,
       queued: true,
       loaded: false,
+      messageIndex: null,
     });
   }
 
@@ -256,17 +285,11 @@ export function mergeTimelinePrompts({
 }
 
 /** Index each loaded prompt key -> its message index in the chat's message list. */
-export function loadedPromptIndex(prompts: readonly TimelinePrompt[], entryIds: readonly string[]): Map<string, number> {
-  const positions = new Map<string, number>();
-  for (let i = 0; i < entryIds.length; i += 1) {
-    const id = entryIds[i];
-    if (typeof id === "string" && id.length > 0) positions.set(id, i);
-  }
+export function loadedPromptIndex(prompts: readonly TimelinePrompt[]): Map<string, number> {
   const index = new Map<string, number>();
   for (const prompt of prompts) {
-    if (!prompt.loaded || prompt.queued) continue;
-    const at = positions.get(prompt.key);
-    if (at !== undefined) index.set(prompt.key, at);
+    if (!prompt.loaded || prompt.queued || prompt.messageIndex === null) continue;
+    index.set(prompt.key, prompt.messageIndex);
   }
   return index;
 }

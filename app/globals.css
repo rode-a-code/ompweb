@@ -6175,6 +6175,14 @@ html[data-touch-targets="accessible"] :is(.extension-choice, .extension-field) {
   cursor: pointer;
 }
 .host-resources-session:hover { background: var(--bg-hover); }
+@media (pointer: coarse) {
+  .host-resources-session { min-height: 40px; justify-content: center; }
+  /* The section's own padding takes the tap too: a 40 px target without a taller header. Opened, the list starts
+     right below it. */
+  .host-resources-toggle { position: relative; }
+  .host-resources-toggle::after { content: ""; position: absolute; inset: -8px -8px 0; }
+  .host-resources-toggle[aria-expanded="false"]::after { bottom: -6px; }
+}
 
 .host-resources-host {
   display: flex;

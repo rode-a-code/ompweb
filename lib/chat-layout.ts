@@ -3,7 +3,7 @@
  *  composer cannot drift apart. */
 export const CHAT_COLUMN_MAX_WIDTH = 960;
 
-/** Width of the minimap strip overlaid on the right edge of the chat scroll
- *  area (desktop only). Used to constrain the centered transcript column so
- *  it never extends under the minimap on narrow viewports. */
-export const MINIMAP_WIDTH = 36;
+/** Width of the prompt rail column overlaid on the right edge of the chat
+ *  scroll area (desktop only). Used to constrain the centered transcript column
+ *  so it never extends under the rail on narrow viewports. */
+export const PROMPT_RAIL_WIDTH = 36;
