@@ -160,13 +160,22 @@ async function storeShell(copy) {
 }
 
 /**
+ * A page load asked for anew. Android restores a closed app with a request that prefers the browser's HTTP cache, which
+ * would bring back the page (and with it the app version) saved for that address days ago without asking the server.
+ * Built from the address: a browser refuses to copy a navigation request with changes. A redirect stays the browser's.
+ */
+const freshPage = (request) => fetch(request.url, {
+  cache: "no-cache", credentials: "include", redirect: "manual", headers: { accept: request.headers.get("accept") ?? "text/html" },
+});
+
+/**
  * Network first, so a slow link still gets the server's answer; the cached shell answers only when the server cannot be
  * reached. The page streams from the network while the shell is stored from a clone, kept alive by waitUntil.
  */
 async function shellFromNetwork(event) {
   let response;
   try {
-    response = await fetch(event.request);
+    response = await freshPage(event.request);
   } catch (error) {
     const cached = await caches.match(SHELL_URL, { cacheName: SHELL_CACHE, ignoreVary: true }) ?? await fromEarlierVersion(SHELL_URL, "ompweb-shell-");
     if (!cached) throw error;

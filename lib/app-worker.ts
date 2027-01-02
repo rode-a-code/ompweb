@@ -6,17 +6,31 @@
  * A new worker version installs and waits, unless no earlier version cached anything yet (then it takes over at once,
  * see public/sw.js). A waiting one is applied only when the user clicks Reload in the update toast (applyAppUpdate): that
  * tab posts SKIP_WAITING and reloads once the new worker controls it. Nothing reloads on its own.
+ *
+ * The page itself can be older than the server without a worker waiting (a phone that kept it open, or a browser that
+ * restored a saved copy), so its own version is compared with the server's too: an older or newer page is the same offer.
  */
 
 /** How often a tab that becomes visible asks the browser to compare /sw.js with the installed worker. */
 export const APP_UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
+/** How often a tab that becomes visible asks the server for its version. */
+export const PAGE_VERSION_CHECK_INTERVAL_MS = 10 * 60 * 1000;
+/** How long a reload waits for the server to answer, and then for the newest worker to take over. */
+const RELOAD_STEP_TIMEOUT_MS = 15_000;
+/** The version this page's code was built as. */
+export const PAGE_VERSION = process.env.OMP_WEB_PUBLIC_APP_VERSION ?? "0.0.0";
+
+/** What there is to load: a worker waiting to take over, or only a page whose code is another version than the server. */
+export type AppUpdate = ServiceWorker | "page";
 
 let registering: Promise<ServiceWorkerRegistration | null> | null = null;
 let current: ServiceWorkerRegistration | null = null;
 const watched = new WeakSet<ServiceWorkerRegistration>();
 let waiting: ServiceWorker | null = null;
+let pageOutdated = false;
 const listeners = new Set<() => void>();
 let lastUpdateCheck = Number.NEGATIVE_INFINITY;
+let lastVersionCheck = Number.NEGATIVE_INFINITY;
 let applying: Promise<void> | null = null;
 let visibilityBound = false;
 
@@ -61,7 +75,9 @@ function watch(registration: ServiceWorkerRegistration): void {
 }
 
 function onVisible(): void {
-  if (document.visibilityState === "visible") void checkForAppUpdate();
+  if (document.visibilityState !== "visible") return;
+  void checkForAppUpdate();
+  void checkPageVersion();
 }
 
 /**
@@ -69,7 +85,13 @@ function onVisible(): void {
  * watches it for a waiting update. Null where workers are unsupported (insecure origin) or registration is refused.
  */
 export function ensureAppWorker(): Promise<ServiceWorkerRegistration | null> {
-  if (typeof navigator === "undefined" || !("serviceWorker" in navigator) || !window.isSecureContext) return Promise.resolve(null);
+  if (typeof navigator === "undefined" || typeof document === "undefined") return Promise.resolve(null);
+  // Also without worker support: the page's own version is still compared.
+  if (!visibilityBound) {
+    visibilityBound = true;
+    document.addEventListener("visibilitychange", onVisible);
+  }
+  if (!("serviceWorker" in navigator) || !window.isSecureContext) return Promise.resolve(null);
   registering ??= navigator.serviceWorker
     .register("/sw.js", { scope: "/" })
     .then((registration) => {
@@ -77,10 +99,6 @@ export function ensureAppWorker(): Promise<ServiceWorkerRegistration | null> {
       if (!watched.has(registration)) {
         watched.add(registration);
         watch(registration);
-      }
-      if (!visibilityBound) {
-        visibilityBound = true;
-        document.addEventListener("visibilitychange", onVisible);
       }
       return registration;
     })
@@ -98,21 +116,19 @@ export function subscribeAppUpdate(listener: () => void): () => void {
   };
 }
 
-/** The installed worker waiting to replace the active one, or null while the page runs the newest version. */
-export function readAppUpdate(): ServiceWorker | null {
-  return waiting;
+/** What a reload would bring, or null while the page runs the newest version. */
+export function readAppUpdate(): AppUpdate | null {
+  return waiting ?? (pageOutdated ? "page" : null);
 }
 
 /**
  * Applies a waiting update: asks it to activate, then reloads this tab once the new worker controls it. Other tabs keep
- * running until their own reload. With nothing waiting (another tab already applied it) a reload is what the user asked for.
+ * running until their own reload. With nothing waiting (another tab already applied it, or only the page is outdated) the
+ * newest worker is fetched first, so the same offer does not come back right after the reload.
  */
 export function applyAppUpdate(): Promise<void> {
   const pending = current?.waiting;
-  if (!pending) {
-    location.reload();
-    return Promise.resolve();
-  }
+  if (!pending) return takeNewestWorker().then(() => location.reload());
   // new Promise, not Promise.withResolvers: this runs in the browser, where that needs Safari 17.4.
   applying ??= new Promise<void>((resolve) => {
     const onChange = () => {
@@ -138,13 +154,91 @@ export async function checkForAppUpdate(): Promise<void> {
   }
 }
 
+/** Compares this page's version with the server's (at most once per PAGE_VERSION_CHECK_INTERVAL_MS). */
+export async function checkPageVersion(): Promise<void> {
+  if (Date.now() - lastVersionCheck < PAGE_VERSION_CHECK_INTERVAL_MS) return;
+  lastVersionCheck = Date.now();
+  try {
+    const response = await fetch("/api/app-info", { cache: "no-store" });
+    // Signed out, or a server from before this route: nothing to compare.
+    if (response.status >= 500) throw new Error(`HTTP ${response.status}`);
+    if (!response.ok) return;
+    const { version } = await response.json() as { version?: unknown };
+    const outdated = typeof version === "string" && version !== PAGE_VERSION;
+    if (outdated === pageOutdated) return;
+    pageOutdated = outdated;
+    listeners.forEach((listener) => listener());
+  } catch {
+    // Offline, or the server is restarting: the next visible tab asks again at once.
+    lastVersionCheck = Number.NEGATIVE_INFINITY;
+  }
+}
+
+/** Resolves once `done` holds, looking again at each state change of `worker`. */
+function workerState(worker: ServiceWorker, done: () => boolean): Promise<void> {
+  return new Promise((resolve) => {
+    const check = () => {
+      if (!done()) return;
+      worker.removeEventListener("statechange", check);
+      resolve();
+    };
+    worker.addEventListener("statechange", check);
+    check();
+  });
+}
+
+/** Fetches the newest service worker and lets it take over, within RELOAD_STEP_TIMEOUT_MS; then, or when that fails, the page can reload. */
+async function takeNewestWorker(): Promise<void> {
+  const take = async () => {
+    const registration = current ?? await ensureAppWorker();
+    if (!registration) return;
+    await registration.update();
+    const installing = registration.installing;
+    if (installing) await workerState(installing, () => installing.state !== "installing");
+    const next = registration.waiting;
+    if (!next) return;
+    next.postMessage({ type: "SKIP_WAITING" });
+    await workerState(next, () => next.state === "activated" || next.state === "redundant");
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<void>((resolve) => { timer = setTimeout(resolve, RELOAD_STEP_TIMEOUT_MS); });
+  // A failure leaves the worker as it is: the page is loaded again all the same.
+  await Promise.race([take().catch(() => {}), limit]);
+  clearTimeout(timer);
+}
+
+/**
+ * Loads the app from the server again, page, code and service worker, whatever copy of it the browser had kept. Drafts,
+ * settings, saved chats, unsent messages, the sign-in and notifications stay, and so does the copy for starting offline
+ * (the page that loads replaces it): the user can still refuse the reload, or the connection can drop before it.
+ * False, with nothing done, when the server does not answer.
+ */
+export async function reloadAppFromServer(): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), RELOAD_STEP_TIMEOUT_MS);
+  try {
+    // Also replaces the copy of this address in the browser's own cache.
+    const page = await fetch(location.href, { cache: "reload", signal: controller.signal });
+    if (!page.ok) return false;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+  await takeNewestWorker();
+  location.reload();
+  return true;
+}
+
 /** Forgets the registration and everything observed about it. */
 export function resetAppWorkerForTests(): void {
   registering = null;
   current = null;
   waiting = null;
+  pageOutdated = false;
   listeners.clear();
   lastUpdateCheck = Number.NEGATIVE_INFINITY;
+  lastVersionCheck = Number.NEGATIVE_INFINITY;
   applying = null;
   if (visibilityBound && typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisible);
   visibilityBound = false;

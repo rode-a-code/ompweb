@@ -21,7 +21,9 @@ const FILE_RESPONSE_HEADERS = {
   "Referrer-Policy": "no-referrer",
   "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
 };
-export const INDEX_CACHE = "private, no-cache, max-age=0, must-revalidate";
+// Never kept: a browser that restores a closed tab shows whatever copy it holds without asking, which would start an old
+// version of the app. The service worker has its own copy for when the server cannot be reached.
+export const INDEX_CACHE = "private, no-store";
 const COMPRESSIBLE = /^(text\/(?!event-stream)|application\/(json|javascript|manifest\+json|xml)|image\/svg\+xml)/;
 
 /** The reads behind opening a session: the transcript, its context and the run state. */
@@ -54,6 +56,8 @@ export function finalizeResponse(request: Request, response: Response): Response
     headers.set(name, value);
   }
   if (pathname === "/" || pathname === "/login") headers.set("Cache-Control", INDEX_CACHE);
+  // For the same reason an API answer that says nothing about caching is not kept either.
+  else if (pathname.startsWith("/api/") && !headers.has("cache-control") && !headers.has("etag") && !headers.has("last-modified")) headers.set("Cache-Control", "no-store");
   let body = response.body;
   const coding = contentCoding(request.headers.get("accept-encoding"));
   if (

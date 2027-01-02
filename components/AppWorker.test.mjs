@@ -169,6 +169,24 @@ test("a newer update after a dismissed one is offered again", async () => {
   assert.equal(shown(), true);
 });
 
+test("an outdated page is offered, and its worker arriving later is the same offer: dismissed stays dismissed", async (t) => {
+  const previousFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = previousFetch; });
+  globalThis.fetch = async () => Response.json({ version: "99.0.0" });
+  const registration = installWorker();
+  await mount();
+  assert.equal(shown(), true);
+  await press("Not now");
+  const newest = fakeWorker("installing");
+  registration.installing = newest;
+  await act(async () => { registration.dispatchEvent(new Event("updatefound")); });
+  registration.installing = null;
+  registration.waiting = newest;
+  await act(async () => { newest.become("installed"); });
+  await settle();
+  assert.equal(shown(), false);
+});
+
 test("the offer goes away when the update was applied from another tab", async () => {
   const waiting = fakeWorker("installed");
   const registration = installWorker({ waiting });

@@ -205,12 +205,12 @@ test("pages get the index, files their content, and anything else 404", async ()
   const index = await fetch(url("/"));
   assert.equal(index.status, 200);
   assert.match(index.headers.get("content-type") ?? "", /^text\/html/);
-  assert.equal(index.headers.get("cache-control"), "private, no-cache, max-age=0, must-revalidate");
+  assert.equal(index.headers.get("cache-control"), "private, no-store");
   assert.match(await index.text(), /<link rel="manifest" href="\/api\/manifest" crossorigin="use-credentials"><\/head>/);
 
   const page = await fetch(url("/some/page"));
   assert.equal(page.status, 200);
-  assert.equal(page.headers.get("cache-control"), "private, no-cache, max-age=0, must-revalidate");
+  assert.equal(page.headers.get("cache-control"), "private, no-store");
   assert.match(await page.text(), /<title>omp web<\/title>/);
   assert.equal((await fetch(url("/missing.js"))).status, 404);
   assert.equal((await fetch(url("/sw.js"))).headers.get("cache-control"), "no-cache");

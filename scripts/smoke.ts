@@ -144,13 +144,13 @@ try {
 
   if (started) {
     let html = "";
-    await step("GET / serves the SPA with no-cache", async () => {
+    await step("GET / serves the SPA, never kept by the browser", async () => {
       const response = await fetch(`${base}/`);
       html = await response.text();
       assert(response.status === 200, `status ${response.status}`);
       assert(response.headers.get("content-type")?.startsWith("text/html"), `content-type ${response.headers.get("content-type")}`);
       assert(html.includes('id="root"'), 'no id="root" in the page');
-      assert(response.headers.get("cache-control")?.includes("no-cache"), `cache-control ${response.headers.get("cache-control")}`);
+      assert(response.headers.get("cache-control")?.includes("no-store"), `cache-control ${response.headers.get("cache-control")}`);
     });
 
     await step("first /assets/*.js is immutable and gzipped", async () => {

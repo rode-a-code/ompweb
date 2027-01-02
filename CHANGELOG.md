@@ -4,6 +4,16 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ---
 
+## [v0.9.0-rode.35] - 2027-01-02
+
+### Fixed
+- **The installed app no longer starts an old version.** When Android had closed the app and you opened it again, the browser could show the page it had saved days before, without asking the server. New features were then missing, although Settings showed the newest version (that line is the server's).
+
+### Added
+- **"Reload app"** loads the newest version from the server, whatever old copy the browser kept: in the "…" menu at the top of the chat, in Settings → System, and in the command palette. Drafts, settings, saved chats, notifications and your sign-in stay. Without a connection it changes nothing and says so.
+- **Settings → System also shows which version this device runs**, and says so when it is not the server's.
+- **The app notices by itself that it is out of date**, when it opens and when you come back to it, and shows "A new version is ready".
+
 ## [v0.9.0-rode.34] - 2027-01-02
 
 ### Added

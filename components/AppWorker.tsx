@@ -3,7 +3,7 @@ import { readDismissedVersion, rememberDismissedVersion } from "@/components/App
 import { toast } from "@/components/ui/toast";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useAppUpdate, usePwaInstall } from "@/hooks/usePwa";
-import { ensureAppWorker } from "@/lib/app-worker";
+import { type AppUpdate, checkPageVersion, ensureAppWorker } from "@/lib/app-worker";
 import { translate } from "@/lib/i18n";
 
 const UPDATE_TOAST_ID = "app-worker-update";
@@ -70,12 +70,18 @@ export function AppWorker() {
   const isMobile = useIsMobile();
   const compact = useRef(isMobile);
   compact.current = isMobile;
+  const offered = useRef<AppUpdate | null>(null);
 
   useEffect(() => {
     void ensureAppWorker();
+    void checkPageVersion();
   }, []);
 
   useEffect(() => {
+    const before = offered.current;
+    offered.current = waiting;
+    // The worker of a version already offered as an outdated page: the same offer, open or dismissed.
+    if (waiting && before === "page") return;
     if (!waiting) {
       // Applied by another tab: the offer is gone. A dismissed one stays closed until a newer worker is waiting.
       toast.close(UPDATE_TOAST_ID);

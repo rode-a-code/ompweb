@@ -32,6 +32,7 @@ import { CommandPaletteMount } from "./CommandPaletteMount";
 import { Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, Command, Ellipsis, Folder, GitBranch, History, Images, Menu, PanelLeft, PanelRight, Server, Terminal, Wand2, Zap } from "lucide-react";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 import { FullscreenButton } from "./FullscreenButton";
+import { ReloadAppButton } from "./ReloadAppButton";
 import { RescanSessionsButton } from "./RescanSessionsButton";
 import { translate, useI18n } from "@/lib/i18n";
 import { formatApiError } from "@/lib/i18n/api-error";
@@ -2625,6 +2626,13 @@ export function AppShell({ appName }: { appName: string }) {
                 </button>
                 <FullscreenButton
                   onToggle={() => {
+                    if (!isMobile || !mobileToolsRef.current) return;
+                    mobileToolsRef.current.open = false;
+                    setActiveTopPanel(null);
+                  }}
+                />
+                <ReloadAppButton
+                  onStart={() => {
                     if (!isMobile || !mobileToolsRef.current) return;
                     mobileToolsRef.current.open = false;
                     setActiveTopPanel(null);

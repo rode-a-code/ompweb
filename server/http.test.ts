@@ -45,7 +45,13 @@ test("a config header overwrites the handler's, and redirects pass", () => {
   const redirect = finalize("/", Response.redirect("http://localhost/login", 307));
   assert.equal(redirect.status, 307);
   assert.equal(redirect.headers.get("location"), "http://localhost/login");
-  assert.equal(redirect.headers.get("cache-control"), "private, no-cache, max-age=0, must-revalidate");
+  assert.equal(redirect.headers.get("cache-control"), "private, no-store");
+});
+
+test("an API answer that names no cache policy is not kept, one that does keeps its own", () => {
+  assert.equal(finalize("/api/projects", Response.json({})).headers.get("cache-control"), "no-store");
+  assert.equal(finalize("/api/media/x", new Response("x", { headers: { "Cache-Control": "private, max-age=60" } })).headers.get("cache-control"), "private, max-age=60");
+  assert.equal(finalize("/api/sessions", Response.json({}, { headers: { ETag: 'W/"1"' } })).headers.get("cache-control"), null);
 });
 
 test("gzip applies to compressible 200 responses only", async () => {

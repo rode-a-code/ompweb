@@ -16,6 +16,7 @@ import { isRecord } from "@/lib/type-guards";
 import { Alert, ConfirmDialog } from "@/components/ui/field";
 import { ThemedSelect } from "@/components/ui/primitives";
 import { toast } from "@/components/ui/toast";
+import { PAGE_VERSION } from "@/lib/app-worker";
 import { useI18n } from "@/lib/i18n";
 import { isAgentToolChainDepth, MAX_AGENT_TOOL_CHAIN_DEPTH, MIN_AGENT_TOOL_CHAIN_DEPTH } from "@/lib/agent-tool-limits";
 import { useIsMobile } from "@/hooks/useIsMobile";
@@ -49,6 +50,7 @@ import { LoadTimingsSection } from "./LoadTimingsSection";
 import { SessionCategoryEditor } from "./SessionCategories";
 import type { GithubActionsOperation, GithubActionsPermission, GithubActionsPermissions } from "@/lib/web-settings";
 import { IntelligenceKeySetting } from "./IntelligenceKeySetting";
+import { ReloadAppButton } from "./ReloadAppButton";
 const SettingsTabLoading = () => {
   const { t } = useI18n();
   return <div role="status" style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-muted)", fontSize: "var(--text-sm)" }}>{t("settingsConfig.loadingSettings")}</div>;
@@ -2418,6 +2420,17 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
                       )}
                     </div>
                   )}
+                  {/* The line above is the server's version; this page can be an older copy the browser kept. */}
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, paddingTop: 10, borderTop: "1px solid var(--border)" }}>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 12 }}>
+                        {t("settingsConfig.pageVersion")} <span style={{ fontFamily: "var(--font-mono)" }}>v{PAGE_VERSION}</span>
+                        {appUpdate?.currentVersion && appUpdate.currentVersion !== PAGE_VERSION && <span style={{ color: "var(--accent)" }}> · {t("settingsConfig.pageVersionOutdated")}</span>}
+                      </div>
+                      <p style={{ margin: "3px 0 0", fontSize: 12, color: "var(--text-muted)", lineHeight: 1.4 }}>{t("settingsConfig.reloadAppHint")}</p>
+                    </div>
+                    <ReloadAppButton labelled />
+                  </div>
                   {appUpdateMessage && <Alert variant={appUpdateMessage.toLowerCase().includes("fail") || appUpdateMessage.toLowerCase().includes("error") ? "error" : "info"} description={appUpdateMessage} onDismiss={() => setAppUpdateMessage(null)} />}
                 </section>
 

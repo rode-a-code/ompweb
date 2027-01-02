@@ -1,7 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
-import { applyAppUpdate, readAppUpdate, subscribeAppUpdate } from "@/lib/app-worker";
+import { applyAppUpdate, type AppUpdate, readAppUpdate, subscribeAppUpdate } from "@/lib/app-worker";
 
 /** What the browser's install prompt can be asked after beforeinstallprompt fired (Chromium only; other browsers never fire it). */
 interface InstallPrompt {
@@ -67,8 +67,8 @@ export async function promptInstall(): Promise<InstallOutcome> {
   }
 }
 
-/** The worker waiting to replace the active one (null while the page runs the newest version); `reload` applies it. */
-export function useAppUpdate(): { waiting: ServiceWorker | null; reload: () => Promise<void> } {
+/** What a reload would bring (null while the page runs the newest version); `reload` applies it. */
+export function useAppUpdate(): { waiting: AppUpdate | null; reload: () => Promise<void> } {
   return { waiting: useSyncExternalStore(subscribeAppUpdate, readAppUpdate, readNone), reload: applyAppUpdate };
 }
 
