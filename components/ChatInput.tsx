@@ -18,7 +18,8 @@ import { formatCompactNumber, formatPercent } from "@/lib/format";
 import { getMenuBoundary } from "@/lib/menu-boundary";
 import { ContextDetailPanel } from "./ComposerPanels";
 import { PromptCacheControl, type PromptCacheControlHandle } from "./PromptCacheControl";
-import type { PromptCacheInfo } from "@/lib/prompt-cache";
+import { compareModelCosts, modelKey, type ChatCacheStats, type PromptCacheInfo } from "@/lib/prompt-cache";
+import type { ModelPrices } from "@/lib/models-cache";
 import { RecordingDeck } from "./RecordingDeck";
 import { beginDraftSubmission, clearDraft, consumeDraft, endDraftSubmission, getDraft, getDraftRevision, isSameDraft, markDraftEdited, mergeRecoveredText, moveDraftSubmissions, recoverDraft, requiresPromptMode, setDraft, subscribeDraftConsumption, subscribeDraftRecovery, type ChatDraft, type ChatDraftImage } from "@/lib/draft-store";
 import { expandWebSlashCommand } from "@/lib/web-slash-commands";
@@ -220,14 +221,21 @@ interface Props {
     name: string;
     provider: string;
     supportsFastMode?: boolean;
+    contextWindow?: number;
     releaseDate?: string;
     revision?: string;
     intelligence?: number;
     intelligenceByLevel?: Record<string, number>;
+    identity?: { class: string; family?: string };
+    cost?: ModelPrices;
   }[];
   modelError?: string | null;
   modelsLoading?: boolean;
   onModelChange?: (provider: string, modelId: string) => void;
+  /** `provider:modelId` of the most used models, most used first (`/api/models`). */
+  recentModels?: readonly string[];
+  /** The chat's cache statistics, for the cost lines in the model picker; null in a chat without an answer. */
+  cacheStats?: ChatCacheStats | null;
   fastModeEnabled?: boolean;
   fastModeActive?: boolean;
   /** omp's structured provider usage-limit state, shown as a warning chip. */
@@ -412,7 +420,7 @@ function AttachmentChip({ children }: { children: React.ReactNode }) {
 }
 
 export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatInput({
-  onSend, onPredictWord, onPredictWordFeedback, onAbort, onCloseOverlay, onSteer, onFollowUp, isStreaming, model, isAutoModelSelection, modelNames, modelList, modelError, modelsLoading, onModelChange, fastModeEnabled, fastModeActive, usageLimit, fastModeSupported, onFastModeChange, slowModeSupported, slowModeEnabled, slowModeScope, onSlowModeChange,
+  onSend, onPredictWord, onPredictWordFeedback, onAbort, onCloseOverlay, onSteer, onFollowUp, isStreaming, model, isAutoModelSelection, modelNames, modelList, recentModels = [], cacheStats = null, modelError, modelsLoading, onModelChange, fastModeEnabled, fastModeActive, usageLimit, fastModeSupported, onFastModeChange, slowModeSupported, slowModeEnabled, slowModeScope, onSlowModeChange,
   onAbortCompaction, isCompacting, compactResult,
   configuredThinkingLevel, observedThinkingLevel, thinkingLevelDisabled, useDraftThinkingDefault, onThinkingLevelChange, availableThinkingLevels, thinkingLevelMap, modelNameOverride,
   toolPreset, onToolPresetChange, sessionToolPreset, isNewSession,
@@ -2356,27 +2364,46 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   }, []);
 
   // Newest released first (lib/model-order.ts), whatever the server sent.
-  const modelOptions: ModelOption[] = React.useMemo(() => {
+  const allModelOptions: ModelOption[] = React.useMemo(() => {
     const sortOptions = (options: ModelOption[]) => sortModelEntries(options, { collator: modelCollator, keyOf: (option) => option.modelId });
     if (modelList && modelList.length > 0) {
-      return sortOptions(modelList
-        .map((m) => ({
-          provider: m.provider,
-          modelId: m.id,
-          name: m.name,
-          releaseDate: m.releaseDate,
-          revision: m.revision,
-          intelligence: m.intelligence,
-          intelligenceByLevel: m.intelligenceByLevel,
-        }))
-        .filter((m) => visibleModelKeys === null || visibleModelKeys.has(`${m.provider}:${m.modelId}`)));
+      return sortOptions(modelList.map((m) => ({
+        provider: m.provider,
+        modelId: m.id,
+        name: m.name,
+        releaseDate: m.releaseDate,
+        revision: m.revision,
+        intelligence: m.intelligence,
+        intelligenceByLevel: m.intelligenceByLevel,
+        contextWindow: m.contextWindow,
+        identity: m.identity,
+        cost: m.cost,
+      })));
     }
     return sortOptions(Object.entries(modelNames ?? {}).map(([modelId, name]) => ({
       provider: model?.provider ?? "unknown",
       modelId,
       name,
     })));
-  }, [modelList, modelNames, model?.provider, visibleModelKeys, modelCollator]);
+  }, [modelList, modelNames, model?.provider, modelCollator]);
+  // The ones the user did not hide from the picker.
+  const modelOptions = React.useMemo(
+    () => (visibleModelKeys === null ? allModelOptions : allModelOptions.filter((option) => visibleModelKeys.has(modelKey(option.provider, option.modelId)))),
+    [allModelOptions, visibleModelKeys],
+  );
+  // The cache panel also compares the selected and the base model when they are hidden; one the catalog no longer lists keeps its recorded name.
+  const panelModels = React.useMemo(() => {
+    const picks = [model, cacheStats?.base].filter((pick): pick is { provider: string; modelId: string } => pick != null);
+    const options = allModelOptions.filter((option) => picks.some((pick) => pick.provider === option.provider && pick.modelId === option.modelId)
+      || visibleModelKeys === null || visibleModelKeys.has(modelKey(option.provider, option.modelId)));
+    for (const pick of picks) {
+      const key = modelKey(pick.provider, pick.modelId);
+      if (!options.some((option) => option.provider === pick.provider && option.modelId === pick.modelId)) {
+        options.push({ provider: pick.provider, modelId: pick.modelId, name: modelNames?.[key] ?? pick.modelId });
+      }
+    }
+    return options;
+  }, [allModelOptions, visibleModelKeys, model, cacheStats, modelNames]);
 
   // Search results: name/id matches above provider-only matches, then newest first.
   const filteredModelOptions = React.useMemo(
@@ -2397,6 +2424,16 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   // loading chip, so "no models" can only appear after the fetch settled.
   const showModelsLoading = Boolean(modelsLoading) && !modelError;
   const modelSelectorDisabled = showModelsLoading && modelOptions.length === 0;
+  // The picker and the cache panel pick alike: the model already selected is set again only under automatic selection.
+  const pickModel = (provider: string, modelId: string) => {
+    setModelDropdownOpen(false);
+    if (provider !== model?.provider || modelId !== model?.modelId || isAutoModelSelection) onModelChange?.(provider, modelId);
+  };
+  // What each model costs in this chat, figured out only while the picker is open. The base may be hidden from it, yet the others stand against it.
+  const pickerCosts = React.useMemo(
+    () => (modelDropdownOpen && cacheStats ? compareModelCosts(cacheStats, panelModels, { now: Date.now(), running: isStreaming }) : null),
+    [modelDropdownOpen, cacheStats, panelModels, isStreaming],
+  );
 
   // Global shortcuts: Alt+M opens the model picker; Alt+I focuses the message box.
   useEffect(() => {
@@ -3950,7 +3987,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                       bottom: isMobile ? 8 : "calc(100% + 6px)",
                       ...(isMobile
                         ? { left: 8, right: 8, maxWidth: "calc(100vw - 16px)" }
-                        : { left: 0, width: "min(360px, calc(100vw - 32px))" }),
+                        : { left: 0, width: "min(420px, calc(100vw - 32px))" }),
                       zIndex: 500,
                       display: "flex",
                       flexDirection: "column",
@@ -3976,12 +4013,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                         searchInputRef={modelSearchInputRef}
                         showModelsLoading={showModelsLoading}
                         isMobile={isMobile}
-                        onSelectModel={(provider, modelId) => {
-                          setModelDropdownOpen(false);
-                          if (provider !== model?.provider || modelId !== model?.modelId || isAutoModelSelection) {
-                            onModelChange(provider, modelId);
-                          }
-                        }}
+                        modelCosts={pickerCosts}
+                        onSelectModel={pickModel}
                         onClose={() => setModelDropdownOpen(false)}
                         onOpenProviders={onOpenProviders ? () => {
                           setModelDropdownOpen(false);
@@ -4255,6 +4288,11 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                     modelName={promptCache.modelName}
                     isMobile={isMobile}
                     running={isStreaming}
+                    stats={cacheStats}
+                    models={panelModels}
+                    recentModels={recentModels}
+                    selected={model ?? null}
+                    onPickModel={onModelChange ? pickModel : undefined}
                     onOpenChange={(open) => { if (open) setContextOpen(false); }}
                   />
                 )}

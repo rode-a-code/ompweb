@@ -4,6 +4,16 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ---
 
+## [v0.9.0-rode.34] - 2027-01-02
+
+### Added
+- **See what switching the model costs in this chat.** Tap the cache timer: below the cost of the next message there is now a table of the models you work with. For each one it shows the cost of the first message after switching, the cost of each step after it, and from which step on switching is cheaper, if at all. Tap a model to switch to it. The numbers are estimates at API prices with an average answer.
+- **The model picker shows the same** under each model that has a price, for example "First $0.56 · Cheaper from step 18".
+
+### Changed
+- **The timer also shows "Not cached" when you pick a model of another provider** that has not read this chat yet, for example after going from Claude to GLM.
+- **The costs in the cache panel now include an average answer** and come from the price list instead of your past answers, so a chat's first answers no longer distort them.
+
 ## [v0.9.0-rode.33] - 2027-01-01
 
 ### Changed

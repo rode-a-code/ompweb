@@ -1,5 +1,7 @@
 import { modelMatchTier, sortModelEntries } from "@/lib/model-order";
 import { formatCompactNumber } from "@/lib/format";
+import type { ModelCost, ModelVerdict } from "@/lib/prompt-cache";
+import type { ModelPrices } from "@/lib/models-cache";
 
 export interface ModelOption {
   provider: string;
@@ -12,6 +14,11 @@ export interface ModelOption {
   intelligence?: number;
   /** Artificial Analysis Intelligence Index per thinking level. */
   intelligenceByLevel?: Record<string, number>;
+  contextWindow?: number;
+  /** omp `identity.class`/`identity.family`: the model's lineage. */
+  identity?: { class: string; family?: string };
+  /** omp's catalog prices, $ per million tokens, once they are prices. */
+  cost?: ModelPrices;
 }
 
 export const COMPOSER_MODELS_STORAGE_KEY = "omp-composer-models";
@@ -86,4 +93,32 @@ export function intelligenceForLevel(option: ModelOption | undefined, level: str
 
 export function formatTokenCount(tokens: number, locale: string): string {
   return formatCompactNumber(tokens, locale);
+}
+
+type Translate = (key: string, vars?: Record<string, string | number>) => string;
+
+/** Dollars with cents; anything under a cent says so instead of rounding up to one. */
+export function money(amount: number): string {
+  return amount < 0.01 ? "<$0.01" : `$${amount.toFixed(2)}`;
+}
+
+/** The verdict in words; the base's says whether it is the selected model. Null without one. */
+export function verdictText(t: Translate, verdict: ModelVerdict, baseIsSelected: boolean): string | null {
+  switch (verdict?.kind) {
+    case "base": return t(baseIsSelected ? "promptCache.currentModel" : "promptCache.usedSoFar");
+    case "now": return t("promptCache.cheaperNow");
+    case "never": return t("promptCache.notCheaper");
+    case "tooLong": return t("promptCache.tooLong");
+    case "from": return t("promptCache.cheaperFrom", { step: verdict.step });
+    case "until": return t("promptCache.cheaperUntil", { step: verdict.step });
+    default: return null;
+  }
+}
+
+/** The picker's second line for a model of the comparison: `First $0.55 · Cheaper from step 18`; a model that cannot hold the chat says only that. */
+export function costLine(t: Translate, cost: ModelCost | undefined, baseIsSelected: boolean): string | null {
+  if (!cost) return null;
+  const verdict = verdictText(t, cost.verdict, baseIsSelected);
+  if (cost.first === null) return verdict;
+  return verdict ? t("promptCache.pickerLine", { first: money(cost.first), verdict }) : t("promptCache.first", { first: money(cost.first) });
 }

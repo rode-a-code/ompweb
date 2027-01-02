@@ -1,3 +1,12 @@
+/** omp's catalog prices of a model, $ per million tokens. `longContext` prices the whole request above `inputThreshold` prompt tokens. */
+export interface ModelPrices {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  longContext?: { inputThreshold: number; input: number; output: number; cacheRead: number; cacheWrite: number };
+}
+
 /** One pickable model as `/api/models` lists it (lib/model-intelligence.ts adds the last four fields). */
 export interface ModelListEntry {
   id: string;
@@ -8,6 +17,8 @@ export interface ModelListEntry {
   supportsSlowMode?: boolean;
   contextWindow?: number;
   maxTokens?: number;
+  /** The catalog prices, once they are prices; free, contributor and unknown ones come as zeros and are left out. */
+  cost?: ModelPrices;
   /** omp `identity.revision`, `major.minor.patch`. */
   revision?: string;
   /** The thinking level omp asks this model for when none is chosen. */
@@ -39,6 +50,31 @@ interface ModelsCacheState {
 
 declare global {
   var __piModelsCacheState: ModelsCacheState | undefined;
+}
+
+type Rates = Pick<ModelPrices, "input" | "output" | "cacheRead" | "cacheWrite">;
+
+function isPrice(value: unknown, aboveZero = false): value is number {
+  return typeof value === "number" && Number.isFinite(value) && (aboveZero ? value > 0 : value >= 0);
+}
+
+/** Four rates that are prices, `input` and `output` above 0; null otherwise. */
+function ratesOf(source: Record<string, unknown>): Rates | null {
+  if (!isPrice(source.input, true) || !isPrice(source.output, true) || !isPrice(source.cacheRead) || !isPrice(source.cacheWrite)) return null;
+  return { input: source.input, output: source.output, cacheRead: source.cacheRead, cacheWrite: source.cacheWrite };
+}
+
+/** omp's catalog `cost` as the cache comparison reads it: undefined unless every number is a price. A malformed `longContext` alone is dropped. */
+export function parseModelPrices(value: unknown): ModelPrices | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const source = value as Record<string, unknown>;
+  const rates = ratesOf(source);
+  if (!rates) return undefined;
+  const tier = source.longContext;
+  if (typeof tier !== "object" || tier === null) return rates;
+  const longRates = ratesOf(tier as Record<string, unknown>);
+  const { inputThreshold } = tier as Record<string, unknown>;
+  return longRates && isPrice(inputThreshold) ? { ...rates, longContext: { inputThreshold, ...longRates } } : rates;
 }
 
 const MODELS_CACHE_TTL_MS = 60_000;

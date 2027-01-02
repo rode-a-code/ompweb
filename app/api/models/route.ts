@@ -1,7 +1,8 @@
 import { statSync } from "fs";
-import { invalidateModelsCache, loadModelsWithCache, withModelRuntimeError, withSafeModelLoadFailure, type ModelsData } from "@/lib/models-cache";
+import { invalidateModelsCache, loadModelsWithCache, parseModelPrices, withModelRuntimeError, withSafeModelLoadFailure, type ModelsData } from "@/lib/models-cache";
 import { withModelIntelligence } from "@/lib/model-intelligence";
 import { disposeUtilityRpc, runUtilityCommand, type OmpModel } from "@/lib/omp/rpc-utility";
+import { recentModelKeys } from "@/lib/recent-models";
 import { getModelsConfigPath } from "@/lib/omp/paths";
 import { readDisabledProviders } from "@/lib/omp/model-roles";
 import { readAnthropicSlowMode } from "@/lib/omp/settings-config";
@@ -88,6 +89,7 @@ async function loadModels(): Promise<ModelsData> {
       supportsSlowMode: SLOW_MODE_PROVIDERS[m.provider] === true,
       contextWindow: m.contextWindow ?? undefined,
       maxTokens: m.maxTokens ?? undefined,
+      cost: parseModelPrices(m.cost),
       revision: typeof m.identity?.revision === "string" ? m.identity.revision : undefined,
       identity: typeof m.identity?.class === "string"
         ? { class: m.identity.class, family: typeof m.identity.family === "string" ? m.identity.family : undefined }
@@ -151,9 +153,11 @@ export async function GET() {
   refreshModelsIfConfigChanged();
   // Outside the cache: `/slow` on a Claude model rewrites config.yml.
   const anthropicSlowMode = readAnthropicSlowMode();
+  // The recent models come from the usage database, outside the models cache.
+  const recentModels = recentModelKeys();
   try {
-    return Response.json({ ...withModelIntelligence(await loadModelsWithCache(MODELS_CACHE_KEY, () => loadModels())), anthropicSlowMode });
+    return Response.json({ ...withModelIntelligence(await loadModelsWithCache(MODELS_CACHE_KEY, () => loadModels())), anthropicSlowMode, recentModels });
   } catch {
-    return Response.json({ ...withSafeModelLoadFailure(EMPTY_MODELS), anthropicSlowMode });
+    return Response.json({ ...withSafeModelLoadFailure(EMPTY_MODELS), anthropicSlowMode, recentModels });
   }
 }

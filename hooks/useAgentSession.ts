@@ -633,6 +633,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const pendingHostToolControllersRef = useRef(new Map<string, AbortController>());
   const [modelNames, setModelNames] = useState<Record<string, string>>({});
   const [modelList, setModelList] = useState<ModelEntry[]>([]);
+  const [recentModels, setRecentModels] = useState<string[]>([]);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelError, setModelError] = useState<string | null>(null);
   /** Model-list requests in a row that never reached ompweb. */
@@ -5257,6 +5258,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       setModelThinkingLevelMaps(d.thinkingLevelMaps ?? {});
       const nextModelList = d.modelList ?? [];
       setModelList(nextModelList);
+      setRecentModels(Array.isArray(d.recentModels) ? d.recentModels.filter((key): key is string => typeof key === "string") : []);
       setAnthropicSlowMode(d.anthropicSlowMode === true);
       if (isNew) {
         const match = d.defaultModel
@@ -6013,7 +6015,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   return {
     // State
     data, loading, error, cacheState, cachedAt, activeLeafId, viewLeafId: confirmedViewRef.current.leafId, messages, entryIds, showPreCompactionHistory, historyViewLoad, streamState,
-    agentRunning, modelNames, modelList, modelsLoading, modelError, modelThinkingLevels, modelThinkingLevelMaps, newSessionModel, toolPreset, sessionToolPreset, thinkingLevel, fastModeEnabled, fastModeActive, slowModeSupported, slowModeEnabled, slowModeScope, usageLimit, scheduledPrompt, autoRetryEnabled, interruptMode, autoCompactionEnabled, steeringMode, followUpMode,
+    agentRunning, modelNames, modelList, recentModels, modelsLoading, modelError, modelThinkingLevels, modelThinkingLevelMaps, newSessionModel, toolPreset, sessionToolPreset, thinkingLevel, fastModeEnabled, fastModeActive, slowModeSupported, slowModeEnabled, slowModeScope, usageLimit, scheduledPrompt, autoRetryEnabled, interruptMode, autoCompactionEnabled, steeringMode, followUpMode,
     // A chat in the making shows its own level; a live session the one the user picked until omp confirms it; an
     // earlier branch keeps its own.
     configuredThinkingLevel: isNew && !sessionIdRef.current ? thinkingLevel

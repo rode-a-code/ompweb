@@ -11,6 +11,7 @@ import type {
   SessionTreeNode,
 } from "@/lib/types";
 import type { EventStream } from "@/lib/event-stream";
+import type { ModelPrices } from "@/lib/models-cache";
 import type { ThinkingModelMeta } from "@/lib/thinking-levels";
 import type { QueuedMessages, RpcAvailableSlashCommand, RpcGoalModeState, ScheduledPromptInfo, SlowModeScope, TodoPhase, UsageLimitState } from "@/lib/pi-types";
 import type {
@@ -533,6 +534,10 @@ export type ModelEntry = {
   intelligence?: number;
   /** Artificial Analysis Intelligence Index per thinking level. */
   intelligenceByLevel?: Record<string, number>;
+  /** omp `identity.class`/`identity.family`: the model's lineage. */
+  identity?: { class: string; family?: string };
+  /** omp's catalog prices, $ per million tokens, once they are prices. */
+  cost?: ModelPrices;
 };
 export type ModelsResponse = {
   models: Record<string, string>;
@@ -543,6 +548,8 @@ export type ModelsResponse = {
   modelError?: string;
   /** omp's `providers.anthropic.slowMode` is `auto` (read fresh per request). */
   anthropicSlowMode?: boolean;
+  /** `provider:modelId` of the most used models in the usage database, most used first. */
+  recentModels?: string[];
 };
 
 export type SlashCommandsResponse = {

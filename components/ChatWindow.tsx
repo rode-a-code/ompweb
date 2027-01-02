@@ -36,7 +36,7 @@ import { useSessionLoadProgress } from "@/lib/session-load-progress";
 import { BtwHistoryDialog, type BtwPanelProps } from "./BtwPanel";
 import OmpWebLogo from "./OmpWebLogo";
 import { CHAT_COLUMN_MAX_WIDTH, PROMPT_RAIL_WIDTH } from "@/lib/chat-layout";
-import { promptCacheInfo } from "@/lib/prompt-cache";
+import { chatCacheStats, promptCacheInfo } from "@/lib/prompt-cache";
 import { notificationLevelForSession } from "@/lib/notification-level-store";
 import type { MarkedPlace } from "@/lib/workspace-mark";
 import { WorkspaceState } from "./AppShell-layout";
@@ -580,7 +580,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
 
   const {
     data, loading, error, cacheState, cachedAt, viewLeafId, messages, entryIds, showPreCompactionHistory, historyViewLoad, streamState,
-    agentRunning, bashRunning, pendingBash, deferredBash, modelNames, modelList, modelsLoading, modelError, modelThinkingLevels, modelThinkingLevelMaps, configuredThinkingLevel, observedThinkingLevel, thinkingLevelDisabled, fastModeEnabled, fastModeActive, slowModeSupported, slowModeEnabled, slowModeScope, usageLimit, scheduledPrompt,
+    agentRunning, bashRunning, pendingBash, deferredBash, modelNames, modelList, recentModels, modelsLoading, modelError, modelThinkingLevels, modelThinkingLevelMaps, configuredThinkingLevel, observedThinkingLevel, thinkingLevelDisabled, fastModeEnabled, fastModeActive, slowModeSupported, slowModeEnabled, slowModeScope, usageLimit, scheduledPrompt,
     externalRunActive,
     toolPreset, sessionToolPreset,
     liveModelMeta,
@@ -626,10 +626,16 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
     if (!model || (!model.contextWindow && !model.maxTokens)) return null;
     return { contextWindow: model.contextWindow, maxTokens: model.maxTokens };
   }, [displayModelValue, modelList]);
-  // Whether the next message reads the provider's prompt cache. Nothing to tell while the context is rewritten,
-  // from an offline copy, or beside a subagent's transcript.
+  // What the transcript says about the provider caches holding this chat. Nothing to tell while the context is
+  // rewritten, from an offline copy, or beside a subagent's transcript.
+  const cacheStale = cacheState === "stale";
+  const cacheStats = useMemo(
+    () => (isCompacting || cacheStale || selectedSubagentId ? null : chatCacheStats(messages, contextUsage?.tokens ?? null)),
+    [messages, contextUsage?.tokens, isCompacting, cacheStale, selectedSubagentId],
+  );
+  // Whether the next message reads the provider's prompt cache.
   const promptCache = useMemo(() => {
-    if (isCompacting || cacheState === "stale" || selectedSubagentId || !displayModelValue) return null;
+    if (!cacheStats || !displayModelValue) return null;
     const { provider, modelId } = displayModelValue;
     const info = promptCacheInfo(messages, { provider, modelId }, contextUsage?.tokens ?? null);
     if (!info) return null;
@@ -639,7 +645,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
     return { info, modelName };
     // The model's identity, not the wrapper object a streaming frame re-creates.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [messages, displayModelValue?.provider, displayModelValue?.modelId, contextUsage?.tokens, modelList, modelNames, isCompacting, cacheState === "stale", selectedSubagentId]);
+  }, [cacheStats, messages, displayModelValue?.provider, displayModelValue?.modelId, contextUsage?.tokens, modelList, modelNames]);
 
   const providerUsageContext = useMemo<ProviderUsageContext | null>(
     () => displayModelValue ? { provider: displayModelValue.provider, modelId: displayModelValue.modelId } : null,
@@ -1363,6 +1369,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
       isAutoModelSelection={isAutoModelSelection}
       modelNames={modelNames}
       modelList={modelList}
+      recentModels={recentModels}
       modelsLoading={modelsLoading}
       modelError={modelError}
       onModelChange={handleModelChange}
@@ -1409,6 +1416,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
       onCompact={handleCompact}
       contextUsage={contextUsage}
       promptCache={promptCache}
+      cacheStats={cacheStats}
       sessionStats={sessionStats}
       modelCapacity={modelCapacity}
       generationSpeed={generationSpeed}

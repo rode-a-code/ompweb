@@ -1,11 +1,20 @@
 "use client";
 
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
-import { TimerOff } from "lucide-react";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
+import { Check, TimerOff } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { formatCompactNumber } from "@/lib/format";
 import { getMenuBoundary } from "@/lib/menu-boundary";
-import type { PromptCacheInfo } from "@/lib/prompt-cache";
+import {
+  compareModelCosts,
+  comparisonRows,
+  modelKey,
+  UNDECLARED_LIFETIME_MS,
+  type ChatCacheStats,
+  type PromptCacheInfo,
+  type PromptCacheModel,
+} from "@/lib/prompt-cache";
+import { money, verdictText, type ModelOption } from "./ChatInput-model-options";
 
 const MINUTE = 60_000;
 
@@ -22,14 +31,19 @@ export interface PromptCacheControlProps {
   isMobile: boolean;
   /** A run is active: omp may keep the entry alive in ways the transcript does not show, so it is never called expired. */
   running?: boolean;
+  /** The chat's cache statistics; with `models` they make the table. Null leaves the table out. */
+  stats: ChatCacheStats | null;
+  /** The models the table may list (`comparisonRows`): the priced ones the picker shows, and the selected and the base one. */
+  models: ModelOption[];
+  /** `provider:modelId` of the most used models, most used first. */
+  recentModels: readonly string[];
+  /** The composer's selected model; null under automatic selection. */
+  selected: PromptCacheModel | null;
+  /** Picks a model as the picker does; without it the rows only tell. */
+  onPickModel?: (provider: string, modelId: string) => void;
   /** Reports that the panel opened, so the composer can close its other panel. */
   onOpenChange?: (open: boolean) => void;
   ref?: Ref<PromptCacheControlHandle>;
-}
-
-/** Dollars with cents; anything under a cent says so instead of rounding up to one. */
-function money(amount: number): string {
-  return amount < 0.01 ? "<$0.01" : `$${amount.toFixed(2)}`;
 }
 
 /** Whole minutes an entry still shows: rounded up, and never fewer than one before it expires. */
@@ -38,13 +52,17 @@ function minutesLeft(expiresAt: number, now: number): number {
 }
 
 /**
- * The chip beside the context ring: whether the next message reads the provider's prompt cache.
- * Keeps its own clock, so only it re-renders when the shown minute turns or the entry expires.
+ * The chip beside the context ring: whether the next message reads the provider's prompt cache, and in its panel
+ * what the next message costs with each model. Keeps its own clock, so only it re-renders when the shown minute
+ * turns or an entry expires.
  */
-export function PromptCacheControl({ info, modelName, isMobile, running = false, onOpenChange, ref }: PromptCacheControlProps) {
+export function PromptCacheControl({ info, modelName, isMobile, running = false, stats, models, recentModels, selected, onPickModel, onOpenChange, ref }: PromptCacheControlProps) {
   const { t, locale } = useI18n();
   const [open, setOpen] = useState(false);
+  // The comparison's own clock, read as the panel opens: the chip's stops once its entry has expired.
+  const [comparedAt, setComparedAt] = useState(0);
   const setPanelOpen = useCallback((next: boolean) => {
+    if (next) setComparedAt(Date.now());
     setOpen(next);
     onOpenChange?.(next);
   }, [onOpenChange]);
@@ -70,6 +88,35 @@ export function PromptCacheControl({ info, modelName, isMobile, running = false,
       document.removeEventListener("visibilitychange", sync);
     };
   }, [expiresAt, now]);
+
+  const baseKey = stats ? modelKey(stats.base.provider, stats.base.modelId) : null;
+  // The comparison, only while open. An entry of the table that expires while it is open changes the numbers.
+  const rows = useMemo(
+    () => (open && stats ? comparisonRows(models, recentModels, stats, selected) : []),
+    [open, stats, models, recentModels, selected],
+  );
+  const costs = useMemo(
+    () => (open && stats ? compareModelCosts(stats, rows, { now: comparedAt, running }) : null),
+    [open, stats, rows, comparedAt, running],
+  );
+  useEffect(() => {
+    if (!open || !stats) return;
+    const sync = () => setComparedAt(Date.now());
+    let next: number | null = null;
+    for (const [key, entry] of stats.models) {
+      // A run keeps the base's entry alive.
+      if (entry.time === null || (running && key === baseKey)) continue;
+      const expiry = entry.time + (entry.lifetime ?? UNDECLARED_LIFETIME_MS);
+      if (expiry > comparedAt && (next === null || expiry < next)) next = expiry;
+    }
+    if (next === null) return;
+    const timer = setTimeout(sync, Math.max(0, next - Date.now()));
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, [open, stats, running, baseKey, comparedAt]);
 
   const wrapRef = useRef<HTMLDivElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
@@ -124,18 +171,31 @@ export function PromptCacheControl({ info, modelName, isMobile, running = false,
   // The warning word of a cold chip; null while the entry is alive.
   const stateWord = !entry ? t("promptCache.notCached") : expired ? t("promptCache.expired") : null;
   const label = stateWord ?? `${cachedWord} ${minutesText}`;
-  const costs = entry && info.withCache !== null && info.withoutCache !== null
-    ? { with: money(info.withCache), without: money(info.withoutCache) }
-    : null;
-  const sentence = !entry
-    ? t("promptCache.nextOtherModel", { model: modelName, tokens: formatCompactNumber(info.tokens, locale) })
+  const selectedKey = selected ? modelKey(selected.provider, selected.modelId) : null;
+  const selectedCost = costs && selectedKey !== null ? costs.get(selectedKey) : undefined;
+  const tokensText = formatCompactNumber(info.kind === "otherModel" ? info.tokens : stats?.size ?? 0, locale);
+  const tooLong = selectedCost?.verdict?.kind === "tooLong";
+  // The selected model's figures; without a price the sentence has no numbers and the table is left out.
+  const first = selectedCost?.first ?? null;
+  const fresh = selectedCost?.fresh ?? null;
+  const priced = first !== null && fresh !== null ? { first, fresh } : null;
+  const sentence = tooLong
+    ? t("promptCache.tooLong")
+    : !entry
+    ? (priced
+      ? t("promptCache.nextOtherModelCost", { model: modelName, tokens: tokensText, cost: money(priced.first) })
+      : t("promptCache.nextOtherModel", { model: modelName, tokens: tokensText }))
     : expired
-      ? (info.withoutCache !== null
-        ? t("promptCache.nextExpired", { without: money(info.withoutCache) })
+      ? (priced
+        ? t("promptCache.nextExpired", { without: money(priced.fresh) })
         : t("promptCache.nextExpiredNoCost"))
-      : (costs
-        ? t("promptCache.nextCached", { with: costs.with, without: costs.without })
+      : (priced
+        ? t("promptCache.nextCached", { with: money(priced.first), without: money(priced.fresh) })
         : t("promptCache.nextCachedNoCost"));
+  const table = priced !== null || tooLong;
+  const baseIsSelected = baseKey !== null && baseKey === selectedKey;
+  const baseEntry = baseKey !== null ? stats?.models.get(baseKey) : undefined;
+  const baseName = models.find((model) => modelKey(model.provider, model.modelId) === baseKey)?.name ?? stats?.base.modelId;
 
   return (
     <div ref={wrapRef} className={`prompt-cache-wrap${isMobile ? " is-phone" : ""}`}>
@@ -162,8 +222,8 @@ export function PromptCacheControl({ info, modelName, isMobile, running = false,
           style={{
             position: isMobile ? "fixed" : "absolute",
             ...(isMobile
-              ? { top: "calc(52px + var(--safe-top))", right: 8, width: "min(300px, calc(100vw - 16px))", maxHeight: "calc(100dvh - 68px - var(--safe-top))" }
-              : { bottom: "calc(100% + 8px)", right: 0, width: 300, maxWidth: "calc(100vw - 32px)", maxHeight }),
+              ? { top: "calc(52px + var(--safe-top))", right: 8, width: "min(340px, calc(100vw - 16px))", maxHeight: "calc(100dvh - 68px - var(--safe-top))" }
+              : { bottom: "calc(100% + 8px)", right: 0, width: 340, maxWidth: "calc(100vw - 32px)", maxHeight }),
             overflowY: "auto",
             zIndex: 60,
           }}
@@ -174,16 +234,58 @@ export function PromptCacheControl({ info, modelName, isMobile, running = false,
           </div>
           <div className="prompt-cache-body">
             <p>{sentence}</p>
-            {costs && (
-              <div className="prompt-cache-costs">
-                <span>{t("promptCache.withCache")}</span>
-                <b className={expired ? undefined : "on"}>{costs.with}</b>
-                <span>{t("promptCache.withoutCache")}</span>
-                <b className={expired ? "on is-cold" : undefined}>{costs.without}</b>
+            {table && (
+              <div className="prompt-cache-table">
+                <div className="prompt-cache-table-head" aria-hidden="true">
+                  <span />
+                  <span />
+                  <span>{t("promptCache.firstMessage")}</span>
+                  <span>{t("promptCache.eachStep")}</span>
+                </div>
+                {rows.map((row) => {
+                  const key = modelKey(row.provider, row.modelId);
+                  const rowCost = costs?.get(key);
+                  const isSelected = key === selectedKey;
+                  const verdict = verdictText(t, rowCost?.verdict ?? null, baseIsSelected);
+                  return (
+                    <button
+                      type="button"
+                      key={key}
+                      className="prompt-cache-row"
+                      data-active={isSelected}
+                      aria-current={isSelected ? "true" : undefined}
+                      disabled={!onPickModel}
+                      onClick={() => {
+                        // The selected row only closes.
+                        if (!isSelected) onPickModel?.(row.provider, row.modelId);
+                        close();
+                      }}
+                    >
+                      <span className="picker-check">{isSelected && <Check size={11} strokeWidth={2.4} aria-hidden="true" />}</span>
+                      {/* Spaces keep the cells apart in the row's name; the grid shows none of them. */}
+                      <span className="prompt-cache-row-main" data-wide={rowCost?.first == null || undefined}>
+                        <span className="prompt-cache-row-name">{row.name || row.modelId}</span>
+                        {" "}
+                        {verdict && <span className="prompt-cache-row-verdict">{verdict}</span>}
+                      </span>
+                      {rowCost?.first != null && rowCost.step !== null && (
+                        <>
+                          {" "}
+                          <b><span className="sr-only">{t("promptCache.firstMessage")}</span>{" "}{money(rowCost.first)}</b>
+                          {" "}
+                          <b><span className="sr-only">{t("promptCache.eachStep")}</span>{" "}{money(rowCost.step)}</b>
+                        </>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             )}
-            <p className="prompt-cache-note">{entry && !expired ? t("promptCache.staysCached", { minutes }) : t("promptCache.againAfter")}</p>
-            {costs && <p className="prompt-cache-note">{t("promptCache.priceNote")}</p>}
+            {!tooLong && <p className="prompt-cache-note">{entry && !expired ? t("promptCache.staysCached", { minutes }) : t("promptCache.againAfter")}</p>}
+            {table && <p className="prompt-cache-note">{t("promptCache.priceNote", { tokens: tokensText })}</p>}
+            {table && baseEntry && baseEntry.time !== null && baseEntry.lifetime === null && (
+              <p className="prompt-cache-note">{t("promptCache.noLifetime", { model: baseName ?? "" })}</p>
+            )}
           </div>
         </div>
       )}

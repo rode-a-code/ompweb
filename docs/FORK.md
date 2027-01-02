@@ -14,6 +14,7 @@ This fork tracks [ompweb-dev/ompweb](https://github.com/ompweb-dev/ompweb) and s
 - Running sessions: count in the sidebar's Host resources header, list inside it, under the host they run on. Not in upstream.
 - Opening a saved chat checks the copy by its content and loads only what is missing (`lib/saved-check.ts`, `lib/saved-session.ts`, `docs/specs/2027-01-01-saved-copy-check-design.md`); the saved session list is checked by its ETag. Not in upstream.
 - Tabs above the chat can be moved (`components/SessionTabs.tsx`), `show_image` takes a caption per image, compaction messages are folded. Not in upstream.
+- Cache comparison: the cache panel and the model picker show what each model would cost in this chat (`lib/prompt-cache.ts`, `lib/recent-models.ts`, `docs/specs/2027-01-02-cache-comparison-design.md`). Not in upstream.
 - Agent tools (sessions messaging each other, GitHub tools) on by default with a chain limit of 25. Upstream: off, 5. Settings files that still hold upstream's defaults are read as the fork's; a choice saved since v0.9.0-rode.18 is kept (`defaultsVersion` in `omp-web-settings.json`).
 
 ## Install and update

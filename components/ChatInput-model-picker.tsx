@@ -4,7 +4,8 @@ import React, { useMemo, useRef, useState } from "react";
 import { Brain, Check, ChevronLeft, ChevronRight, Plus, Search } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { providerInitials } from "./ModelsConfig-types";
-import { modelIntelligence, type IntelligenceSource, type ModelOption } from "./ChatInput-model-options";
+import { costLine, modelIntelligence, type IntelligenceSource, type ModelOption } from "./ChatInput-model-options";
+import type { ModelCost } from "@/lib/prompt-cache";
 
 export interface ProviderModelGroup {
   provider: string;
@@ -126,6 +127,8 @@ export interface ModelPickerPanelProps {
   searchInputRef?: React.RefObject<HTMLInputElement | null>;
   showModelsLoading?: boolean;
   isMobile?: boolean;
+  /** What each model costs in this chat (`compareModelCosts`), keyed `provider:modelId`; null without an answer in the chat. */
+  modelCosts?: ReadonlyMap<string, ModelCost> | null;
   onSelectModel: (provider: string, modelId: string) => void;
   onOpenProviders?: () => void;
   onClose?: () => void;
@@ -144,6 +147,7 @@ export function ModelPickerPanel({
   searchInputRef,
   showModelsLoading,
   isMobile,
+  modelCosts,
   onSelectModel,
   onOpenProviders,
   onClose,
@@ -174,6 +178,9 @@ export function ModelPickerPanel({
 
   const showProviderRail = !searching && (!isMobile || selectedProvider === null);
   const showModelPane = searching || !isMobile || selectedProvider !== null;
+  const creditsIntelligence = modelOptions.some((option) => option.intelligenceByLevel !== undefined);
+  // Said once for the list, when any row shows a cost.
+  const showsCosts = modelOptions.some((option) => modelCosts?.get(`${option.provider}:${option.modelId}`)?.first != null);
 
   const selectModel = (opt: ModelOption) => {
     onSelectModel(opt.provider, opt.modelId);
@@ -216,6 +223,8 @@ export function ModelPickerPanel({
       && opt.provider === currentModel?.provider;
     const tail = tails.get(opt);
     const intelligence = modelIntelligence(opt);
+    // Part of the row, so it is part of its name.
+    const line = costLine(t, modelCosts?.get(`${opt.provider}:${opt.modelId}`), isActive);
     return (
       <button
         className="picker-row"
@@ -227,12 +236,17 @@ export function ModelPickerPanel({
         onClick={() => selectModel(opt)}
       >
         <span className="picker-check">{isActive && <Check size={11} strokeWidth={2.4} aria-hidden="true" />}</span>
-        <span
-          style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-          title={tail ? opt.modelId : undefined}
-        >
-          {opt.name || opt.modelId}
-          {tail && <span style={{ color: "var(--text-dim)" }}> · {tail}</span>}
+        <span className="picker-row-main">
+          <span
+            style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+            title={tail ? opt.modelId : undefined}
+          >
+            {opt.name || opt.modelId}
+            {tail && <span style={{ color: "var(--text-dim)" }}> · {tail}</span>}
+          </span>
+          {/* The space keeps the line apart in the row's name; nothing shows it. */}
+          {" "}
+          {line && <span className="picker-row-cost">{line}</span>}
         </span>
         {(opts?.showProvider || intelligence !== null) && (
           <span className="picker-row-meta" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
@@ -352,14 +366,17 @@ export function ModelPickerPanel({
         </button>
       )}
 
-      {modelOptions.some((option) => option.intelligenceByLevel !== undefined) && (
+      {(creditsIntelligence || showsCosts) && (
         <div className="picker-panel-footer">
-          <span>
-            {t("chatInput.intelligenceCredit")}{" "}
-            <a href="https://artificialanalysis.ai/" target="_blank" rel="noopener noreferrer" style={{ color: "inherit", textDecoration: "underline" }}>
-              Artificial Analysis
-            </a>
-          </span>
+          {creditsIntelligence && (
+            <span>
+              {t("chatInput.intelligenceCredit")}{" "}
+              <a href="https://artificialanalysis.ai/" target="_blank" rel="noopener noreferrer" style={{ color: "inherit", textDecoration: "underline" }}>
+                Artificial Analysis
+              </a>
+            </span>
+          )}
+          {showsCosts && <span>{t("promptCache.pickerNote")}</span>}
         </div>
       )}
     </>
