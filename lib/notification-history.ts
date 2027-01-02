@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { isHidden } from "./lock-store";
+import { isHidden, isHiddenFolder } from "./lock-store";
 import type { NotificationEvent, NotificationHistoryEntry } from "./notification-events";
 import { isRecord } from "./type-guards";
 
@@ -34,6 +34,9 @@ function change(next: NotificationHistoryEntry[]) {
 
 const isEntry = (value: unknown): value is NotificationHistoryEntry =>
   isRecord(value) && typeof value.id === "string" && isRecord(value.event) && typeof value.event.sessionId === "string" && typeof value.event.type === "string" && typeof value.at === "number" && typeof value.read === "boolean";
+
+const hiddenEntry = (event: NotificationEvent): boolean =>
+  isHidden(event.sessionId) || (event.job !== undefined && isHiddenFolder(event.job.hostId, event.job.cwd));
 
 function send(query: string, init: RequestInit) {
   requestsInFlight++;
@@ -77,16 +80,16 @@ export const notificationHistory = {
       else void notificationHistory.load();
       return;
     }
-    if (isRecord(body) && Array.isArray(body.entries)) set(body.entries.filter((value): value is NotificationHistoryEntry => isEntry(value) && !isHidden(value.event.sessionId)));
+    if (isRecord(body) && Array.isArray(body.entries)) set(body.entries.filter((value): value is NotificationHistoryEntry => isEntry(value) && !hiddenEntry(value.event)));
   },
   /** A notification delivered to this tab, already recorded by the server. */
   add(event: NotificationEvent) {
-    const id = `${event.sessionId}:${event.type}`;
+    const id = event.type === "job" && event.job ? `job:${event.job.id}` : `${event.sessionId}:${event.type}`;
     change([{ id, event, at: Date.now(), read: false }, ...entries.filter((entry) => entry.id !== id)].slice(0, LIMIT));
   },
-  /** The session lock: entries of hidden sessions leave this browser's list; the server keeps them. */
+  /** The session lock: entries of hidden sessions or folders leave this browser's list; the server keeps them. */
   dropHidden() {
-    change(entries.filter((entry) => !isHidden(entry.event.sessionId)));
+    change(entries.filter((entry) => !hiddenEntry(entry.event)));
   },
   markRead(id: string) {
     if (!entries.some((entry) => entry.id === id && !entry.read)) return;

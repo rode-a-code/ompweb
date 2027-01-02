@@ -8,7 +8,7 @@ const { act, cleanup, render } = await import("@testing-library/react/pure.js");
 // can load a second copy of the module, whose list the component never sees.
 const { NotificationList } = await import("@/components/NotificationList");
 const { notificationHistory } = await import("@/lib/notification-history");
-const { OPEN_SESSION_EVENT } = await import("@/lib/notification-client");
+const { OPEN_SCHEDULED_EVENT, OPEN_SESSION_EVENT } = await import("@/lib/notification-client");
 
 before(() => {
   window.Element.prototype.setPointerCapture = () => {};
@@ -169,4 +169,36 @@ test("an entry without a session is not focusable or clickable", () => {
   const row = render(React.createElement(NotificationList)).container.querySelector("li");
   assert.equal(row.hasAttribute("tabindex"), false);
   assert.equal(row.style.cursor, "");
+});
+
+test("a job row without a session opens the scheduled page, and a failed job carries the error look", () => {
+  const opened = [];
+  const onOpen = (event) => opened.push(event.detail);
+  window.addEventListener(OPEN_SCHEDULED_EVENT, onOpen);
+  try {
+    act(() => {
+      notificationHistory.add({
+        type: "job", sessionId: "", sessionName: null, detail: "The build broke",
+        job: { id: "j1", name: "Nightly", failed: true, hostId: "local", cwd: "/srv/app" },
+      });
+      notificationHistory.add({
+        type: "job", sessionId: "job-session", sessionName: null, detail: "All green",
+        job: { id: "j2", name: "Morning", failed: false, hostId: "local", cwd: "/srv/app" },
+      });
+    });
+    const view = render(React.createElement(NotificationList));
+    const rows = [...view.container.querySelectorAll("li")];
+    const failedRow = rows.find((row) => row.querySelector(".display-serif").textContent === "Nightly");
+    const workedRow = rows.find((row) => row.querySelector(".display-serif").textContent === "Morning");
+    assert.match(failedRow.textContent, /Failed: The build broke/);
+    assert.equal(failedRow.querySelector("svg").style.color, "var(--accent-strong)");
+    assert.notEqual(workedRow.querySelector("svg").style.color, "var(--accent-strong)");
+    assert.equal(failedRow.tabIndex, 0);
+    act(() => failedRow.querySelector(".display-serif").click());
+    assert.deepEqual(opened, [{ jobId: "j1" }]);
+    assert.equal(notificationHistory.get().find((entry) => entry.id === "job:j1").read, true);
+    assert.equal(failedRow.style.cursor, "pointer");
+  } finally {
+    window.removeEventListener(OPEN_SCHEDULED_EVENT, onOpen);
+  }
 });

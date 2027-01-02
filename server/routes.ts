@@ -37,6 +37,8 @@ import * as hostsSessionsUnload from "@/app/api/hosts/sessions/unload/route";
 import * as hosts from "@/app/api/hosts/route";
 import * as hostsIdCluster from "@/app/api/hosts/[id]/cluster/route";
 import * as hostsIdUpdates from "@/app/api/hosts/[id]/updates/route";
+import * as jobs from "@/app/api/jobs/route";
+import * as jobsId from "@/app/api/jobs/[id]/route";
 import * as hostsIdMaintenance from "@/app/api/hosts/[id]/maintenance/route";
 import * as loadTimings from "@/app/api/load-timings/route";
 import * as lock from "@/app/api/lock/route";
@@ -163,6 +165,8 @@ export const ROUTE_MODULES: Record<string, RouteModule> = {
   "hosts/[id]/cluster": hostsIdCluster,
   "hosts/[id]/maintenance": hostsIdMaintenance,
   "hosts/[id]/updates": hostsIdUpdates,
+  "jobs": jobs,
+  "jobs/[id]": jobsId,
   "load-timings": loadTimings,
   "lock": lock,
   "manifest": manifest,

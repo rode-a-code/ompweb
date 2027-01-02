@@ -196,20 +196,25 @@ async function subscribeForPush(): Promise<boolean> {
 /** Window event (detail: session id) asking the app to open a notification's session. */
 export const OPEN_SESSION_EVENT = "omp-open-session";
 
+/** Window event (detail: `{ jobId }`) asking the app to open the Scheduled page on a job. */
+export const OPEN_SCHEDULED_EVENT = "omp:open-scheduled";
+
 /**
  * Show a system notification the same way the service worker shows pushes.
  * Returns false when the browser does not allow it, so the caller can fall back.
  */
 export async function showSystemNotification(notification: RenderedNotification, requestId?: string): Promise<boolean> {
   if (!("Notification" in window) || Notification.permission !== "granted") return false;
+  const job = notification.job ? { id: notification.job.id, hostId: notification.job.hostId, cwd: notification.job.cwd } : undefined;
   const options: NotificationOptions = {
     body: notification.body,
     icon: "/icon-192.png",
     badge: "/badge-96.png",
     tag: notification.tag,
     // A dismiss closes only the notification of the same request id, so a
-    // shown dialog must carry it too.
-    data: { url: notification.url, sessionId: notification.sessionId, ...(requestId ? { requestId } : {}) },
+    // shown dialog must carry it too. The job lets a click open the job and
+    // the lock close cards of a protected folder.
+    data: { url: notification.url, sessionId: notification.sessionId, ...(requestId ? { requestId } : {}), ...(job ? { job } : {}) },
   };
   try {
     const registration = "serviceWorker" in navigator ? await navigator.serviceWorker.getRegistration() : undefined;
@@ -222,7 +227,8 @@ export async function showSystemNotification(notification: RenderedNotification,
     fallback.onclick = () => {
       fallback.close();
       window.focus();
-      window.dispatchEvent(new CustomEvent(OPEN_SESSION_EVENT, { detail: notification.sessionId }));
+      if (notification.sessionId) window.dispatchEvent(new CustomEvent(OPEN_SESSION_EVENT, { detail: notification.sessionId }));
+      else if (job) window.dispatchEvent(new CustomEvent(OPEN_SCHEDULED_EVENT, { detail: { jobId: job.id } }));
     };
     return true;
   } catch {

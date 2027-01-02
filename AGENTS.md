@@ -132,6 +132,8 @@ app/api/
   sessions/[id]/local-file/route.ts GET ?uri=local://<file> → `{ path, sessionId }`: the absolute path of a file in the session's own local:// directory, resolved on the owning host's daemon, and the canonical session that owns it (a live alias resolves to its current id; the tab must store that, since the alias goes with its wrapper). The open_file host tool then reads it through /api/files with that `sessionId`; 400 `invalid_local_uri` / `not_a_file`, 404 `session_not_found` / `file_not_found`, 403 on a symlink out, 501 `workspace_unsupported` for a host daemon that predates `resolveLocalFile`
   sessions/[id]/usage/route.ts    GET the session's usage from its files whole (every branch and compaction, each helper transcript), read incrementally on the owning host's daemon (`session-usage.ts`); 404 until omp has written the file, 501 from a daemon that predates the op
   sessions/[id]/wakeups/route.ts POST { id, action: "cancel" | "now" } → `{ wakeups }` (still pending); 400 `invalid_wakeup_action`, 404 `wakeup_not_found`, 409 `wakeup_sending` / `agent_tools_disabled` (only for `now`)
+  jobs/route.ts                   GET { jobs (each with lastRun, activeRun), wakeups, wakeupsPaused, serverTimeZone, now } | POST a whole `JobInput`; 400 `invalid_job` with `field`, 409 `job_limit`
+  jobs/[id]/route.ts              GET { job, runs } | PATCH a whole `JobInput` | DELETE (409 `job_running`) | POST { action: run | stop | pause | resume } (409 `job_running` / `job_not_running`); hidden by the lock: 423
   agent/new/route.ts              POST { cwd, message, toolNames?, provider?, modelId? }
   agent/[id]/route.ts             GET state (?systemPrompt=0 drops the ~13 KB prompt; the state polls pass it) | POST any channel command
   events/route.ts                 GET multiplexed SSE | POST subscribe/unsubscribe channels
@@ -222,6 +224,7 @@ lib/
     watch-store.ts     `<agent dir>/omp-web/github-watches.sqlite` (WAL): watches, cursors, pending updates, posted comment ids, read grants; `removeSessionWatches`/`renameSession` do nothing when the file does not exist (a session delete never creates, or on Windows holds open, a store)
     watcher.ts         60 s poller: pending row, then a `prompt` outbox add, then the cursor on acceptance
     tools.ts           the five tools (`GITHUB_TOOL_NAMES`, `GITHUB_REPLAY_SAFE_TOOLS`), run after agent-tools' enabled and rate checks
+  jobs/                scheduled jobs (see "Scheduled jobs"): pure `types.ts`, `schedule.ts` (next slot in a zone), `input.ts` (validation), `result.ts` (the answer's result line), `format.ts` and `client.ts` (browser); server only `store.ts` (`<agent dir>/omp-web/jobs.sqlite`), `runner.ts`, `server-view.ts` (what the lock leaves visible)
   wakeups/             a session's own wake-ups (server only; the `wake_me` and `cancel_wakeup` agent tools)
     store.ts           `<agent dir>/omp-web/wakeups.sqlite` (WAL, 0600): one row per wake-up, pending until `sent_at`; claim before send (`CLAIM_MS`), stale claims and sent rows swept; list/delete/move never create the file
     runner.ts          one timer (`min(next due, 60 s)`): claims a due row and adds it to the session's outbox as a prompt with owner `WAKEUP_OUTBOX_OWNER`; `data_version` tells this server's pages of the other server's writes
@@ -346,6 +349,7 @@ components/
   NotificationBell.tsx desktop top-bar bell: unread badge + floating NotificationList popover
   ConnectionDiagnostics.tsx right-panel Connection tab: transport in use, status, latency stats (opt-in, Settings → Interface & Behavior)
   PromptTimeline.tsx  prompt timeline: sampled right rail (desktop), count/search panel, touch count handle; jumps through ChatWindow
+  scheduled/          the Scheduled page (`?view=scheduled[&job=<id>]`, over `<main>` like Settings): `ScheduledPage` (list, wake-ups), `JobDetails` (facts, past runs), `JobForm`
   MarkdownBody.tsx    markdown renderer
   ModelsConfig.tsx    modal for models/auth configuration
   McpConfig.tsx       project MCP server editor (Settings → MCP tab)
@@ -1590,6 +1594,15 @@ during the wait.
   only later, or when it failed or its host is away, is it a bubble. Stream connections
   opened for held messages (`connectEvents(sid, "connected")`) talk to omp only
   after `connected`, since any command would start a wrapper.
+
+### Scheduled jobs (lib/jobs/, docs/specs/2027-01-02-scheduled-jobs-design.md)
+- **One store for every server on the agent directory.** A due slot is admitted in one transaction; a run is held by a 90 s lease its server renews, and any server takes it over after that. Every write to a run carries the lease. Reading never creates the file.
+- **The prompt goes through the message outbox** under the entry id `job-<run id>` (owner `JOB_OUTBOX_OWNER`, origin `kind: "job"`), so a second add, after a restart or from another server, is answered from its receipt.
+- **`decideRun` alone ends a run**, from what one look saw: outbox entry, child state, transcript, cost. Frames only make the runner look. Put a new rule there, never in a frame handler.
+- **Stopping** (the user's Stop or a limit) aborts the turn and, when background work goes on, ends the session's omp process; the run ends only once that worked. A limit never aborts a turn the user started.
+- **Notifications:** a run tells once (`notified_at`), and `jobRunMutesSession` keeps the session's own completed/error notification silent for its session while it runs and a minute after. Questions always come through.
+- A `same` job waits while its session is busy, at most 60 min or until the next slot. New sessions are marked as workers (the sidebar's Workers row).
+- The result is the answer's last `Result:`, `No change:` or `Failed:` line, else its first line.
 
 ### Wake-ups (lib/wakeups/)
 - **A session wakes itself** with `wake_me { in | at, note }`; omp-web keeps the row in `<agent dir>/omp-web/wakeups.sqlite` and sends the note as a new turn of the same session at the time, also while its omp is stopped and after a web-server restart (`runner.ts`, started in `instrumentation.node.ts` after the outbox). A background `sleep` in a tool call is not a timer: it dies with the idle stop.

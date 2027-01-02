@@ -44,8 +44,9 @@ function nativeStatus(value: unknown, ids: readonly string[]): ClientMessageStat
 }
 
 /** The live child answering for `sessionId`; 409 only once its absence is established. A child another server started
- * is adopted here only after its daemon lists it, and an offline or unlisted host proves nothing: those are a retryable 503. */
-async function liveChild(sessionId: string) {
+ * is adopted here only after its daemon lists it, and an offline or unlisted host proves nothing: those are a retryable 503.
+ * Exported for the jobs runner too (lib/jobs/runner.ts), which reads a run's session the same way without starting omp. */
+export async function liveChild(sessionId: string) {
   let live = getRpcSession(sessionId);
   if (!live) {
     await Promise.all([LOCAL_HOST_ID, ...listHosts().map(({ id }) => id)].map((id) => adoptedChild(id, sessionId)));

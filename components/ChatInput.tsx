@@ -103,18 +103,19 @@ import { selectableThinkingLevels, DEFAULT_THINKING_LEVELS } from "@/lib/thinkin
 import type { ToolPreset } from "@/lib/tool-presets";
 import { getToolPresetToolCount } from "@/lib/tool-presets";
 
-/** The chip prefix before a queued message's text: its source, or `Wake-up ·` for a wake-up. */
+/** The chip prefix before a queued message's text: its source, `Wake-up ·` for a wake-up, or `Scheduled job · <name> ·` for a job run. */
 function queuedOriginPrefix(origin: MessageOrigin | null | undefined, t: (key: string) => string): string {
   if (!origin) return "";
   if (origin.kind === "session" && origin.session) return `[From ${origin.session.name?.trim() || "Untitled session"}] `;
   if (origin.kind === "github" && origin.github) return `[${origin.github.repo}#${origin.github.number}] `;
   if (origin.kind === "wakeup") return `${t("originMessage.wakeup")} · `;
+  if (origin.kind === "job") return `${t("originMessage.job")}${origin.job ? ` · ${origin.job.name}` : ""} · `;
   return "";
 }
 
-/** The queued message's text without a wake-up's bracketed header. */
+/** The queued message's text without a wake-up's or a job run's bracketed header. */
 function queuedOriginText(origin: MessageOrigin | null | undefined, text: string): string {
-  return origin?.kind === "wakeup" ? splitOriginHeader(text)?.body ?? text : text;
+  return origin?.kind === "wakeup" || origin?.kind === "job" ? splitOriginHeader(text)?.body ?? text : text;
 }
 
 function ThinkingGlyph({ level }: { level: string }) {
@@ -3466,6 +3467,10 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                         ) : entry.origin?.kind === "wakeup" ? (
                           <span style={{ flexShrink: 0, color: "var(--text-dim)", fontSize: 10 }}>
                             {t("originMessage.wakeup")}
+                          </span>
+                        ) : entry.origin?.kind === "job" ? (
+                          <span style={{ flexShrink: 0, color: "var(--text-dim)", fontSize: 10 }}>
+                            {entry.origin.job ? `${t("originMessage.job")} · ${entry.origin.job.name}` : t("originMessage.job")}
                           </span>
                         ) : null}
                         <span

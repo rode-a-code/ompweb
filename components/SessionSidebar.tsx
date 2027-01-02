@@ -24,12 +24,13 @@ import { initialSessionMatches } from "@/lib/initial-navigation";
 import { getCachedList, getCachedProjects, handlePasswordRequired, putCachedList, putCachedProjects, withTimeout, type CachedListAnswer, type CachedSessionList } from "@/lib/session-cache";
 import { markLoad } from "@/lib/load-timing-client";
 import { publishSessionList, readSessionList } from "@/lib/session-list-store";
+import { useJobsFailedDot } from "@/lib/jobs/client";
 import { applyLockFrame, isHidden, isHiddenFolder, isHiddenPlace, lockEpoch, matchLockAnswer, readLock, rereadLockedList, useLock } from "@/lib/lock-store";
 import type { LockStatus, LockSummary } from "@/lib/session-lock-types";
 import { LockButton } from "./LockButton";
 import type { SearchMatchTarget } from "./SessionSearchMatches";
 import { compileSearchQuery, scoreSearchFields, searchField, TITLE_WEIGHT } from "@/lib/session-search";
-import { Archive, ArrowDownUp, ArrowLeft, ArrowRight, Check, ChevronRight, FileUp, Loader2, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, X } from "lucide-react";
+import { Archive, ArrowDownUp, ArrowLeft, ArrowRight, CalendarClock, Check, ChevronRight, FileUp, Loader2, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, X } from "lucide-react";
 import { publishSessionsChanged } from "@/lib/session-change-bus";
 import { openEventStream } from "@/lib/event-stream";
 import {
@@ -187,6 +188,10 @@ interface Props extends SubagentRowsProps {
   };
   /** True when settings full-page view is currently open. */
   settingsOpen?: boolean;
+  /** True when the Scheduled page is open. */
+  scheduledOpen?: boolean;
+  /** The Scheduled footer row. */
+  onToggleScheduled?: () => void;
   /** Mobile full-screen drawer only: shows a top-left close control. */
   onClose?: () => void;
   /** The trimmed search query ("" while no search runs): the chat highlights its hits. */
@@ -217,10 +222,56 @@ function loadCollapsedHosts(): Set<string> {
   }
 }
 
-export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, subagent, onSelectSubagent, optimisticSession, onSelectSession, onNewSession, initialSessionId, initialSessionHostId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, selectedHostId: selectedHostIdProp, selectedLogicalProjectKey, onCwdChange, onWorkspaceOptionsChange, onWorktreeContextChange, addProjectOpen, addProjectHostId = LOCAL_HOST_ID, setAddProjectOpen, hostResourcesVisible = true, usageVisible = true, onOpenSettings, onOpenArchive, navigation, updateAvailable, settingsOpen = false, onClose, onSearchQueryChange, onOpenSearchMatch }: Props) {
+/** A pinned row at the foot of the sidebar. */
+function FooterRow({ className, label, active, onClick, icon, trailing }: {
+  className: string;
+  label: string;
+  active: boolean;
+  onClick?: () => void;
+  icon: React.ReactNode;
+  trailing?: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      className={className}
+      data-active={active}
+      onClick={onClick}
+      title={label}
+      aria-label={label}
+      style={{
+        width: "100%",
+        height: 36,
+        boxSizing: "border-box",
+        display: "flex",
+        alignItems: "center",
+        gap: 9,
+        padding: "0 12px",
+        background: active ? "var(--bg-selected)" : "none",
+        border: "none",
+        color: active ? "var(--text)" : "var(--text-muted)",
+        cursor: "pointer",
+        textAlign: "left",
+        transition: SIDEBAR_BUTTON_TRANSITION,
+      }}
+      onMouseEnter={(e) => { e.currentTarget.style.background = active ? "var(--bg-selected)" : "var(--bg-hover)"; e.currentTarget.style.color = "var(--text)"; }}
+      onMouseLeave={(e) => { e.currentTarget.style.background = active ? "var(--bg-selected)" : "none"; e.currentTarget.style.color = active ? "var(--text)" : "var(--text-muted)"; }}
+    >
+      <span style={{ position: "relative", display: "inline-flex", flexShrink: 0, color: "var(--accent)" }}>{icon}</span>
+      <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 12, fontWeight: 500 }}>
+        {label}
+      </span>
+      {trailing}
+      <ChevronRight size={13} strokeWidth={2} style={{ flexShrink: 0, color: "var(--text-dim)" }} aria-hidden="true" />
+    </button>
+  );
+}
+
+export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, subagent, onSelectSubagent, optimisticSession, onSelectSession, onNewSession, initialSessionId, initialSessionHostId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, selectedHostId: selectedHostIdProp, selectedLogicalProjectKey, onCwdChange, onWorkspaceOptionsChange, onWorktreeContextChange, addProjectOpen, addProjectHostId = LOCAL_HOST_ID, setAddProjectOpen, hostResourcesVisible = true, usageVisible = true, onOpenSettings, onOpenArchive, navigation, updateAvailable, settingsOpen = false, scheduledOpen = false, onToggleScheduled, onClose, onSearchQueryChange, onOpenSearchMatch }: Props) {
   const subagentRows = useMemo(() => ({ subagent, onSelectSubagent }), [subagent, onSelectSubagent]);
   const viewedSessionId = subagent ? null : selectedSessionId;
   const { t } = useI18n();
+  const jobFailed = useJobsFailedDot();
   const [allSessions, setAllSessions] = useState<SessionInfo[]>([]);
   // Pinned session ids in sidebar order (server-side, shared by every device).
   // The ref mirrors every write so the optimistic toggle can read the current
@@ -2635,47 +2686,34 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       {/* Remounted by a lock or unlock: what it polled before names sessions of the other state. */}
       {hostResourcesVisible && <HostResourcesBar key={lock.locked ? "locked" : "open"} running={runningSessions} onOpenSession={handleSelectSessionFromList} />}
       {usageVisible && <ProviderUsageBar />}
-      {/* Pinned footer: Settings */}
+      {/* Pinned footer: Scheduled, Settings */}
       <div style={{ borderTop: "1px solid var(--border)", flexShrink: 0 }}>
-        <button
+        <FooterRow
+          className="sidebar-scheduled-row"
+          label={t("scheduled.title")}
+          active={scheduledOpen}
+          onClick={onToggleScheduled}
+          icon={<CalendarClock size={14} strokeWidth={2} aria-hidden="true" />}
+          trailing={jobFailed && !scheduledOpen ? <span className="sidebar-scheduled-dot" role="status" aria-label={t("scheduled.jobFailed")} /> : null}
+        />
+        <FooterRow
           className="sidebar-settings-row"
-          data-active={settingsOpen}
+          label={t("chatInput.settings")}
+          active={settingsOpen}
           onClick={onOpenSettings}
-          title={t("chatInput.settings")}
-          aria-label={t("chatInput.settings")}
-          style={{
-            width: "100%",
-            height: 36,
-            boxSizing: "border-box",
-            display: "flex",
-            alignItems: "center",
-            gap: 9,
-            padding: "0 12px",
-            background: settingsOpen ? "var(--bg-selected)" : "none",
-            border: "none",
-            color: settingsOpen ? "var(--text)" : "var(--text-muted)",
-            cursor: "pointer",
-            textAlign: "left",
-            transition: SIDEBAR_BUTTON_TRANSITION,
-          }}
-          onMouseEnter={(e) => { e.currentTarget.style.background = settingsOpen ? "var(--bg-selected)" : "var(--bg-hover)"; e.currentTarget.style.color = "var(--text)"; }}
-          onMouseLeave={(e) => { e.currentTarget.style.background = settingsOpen ? "var(--bg-selected)" : "none"; e.currentTarget.style.color = settingsOpen ? "var(--text)" : "var(--text-muted)"; }}
-        >
-          <span style={{ position: "relative", display: "inline-flex", flexShrink: 0, color: "var(--accent)" }}>
-            <Settings2 size={14} strokeWidth={2} aria-hidden="true" />
-            {updateAvailable && (
-              <span
-                aria-label={t("skillsConfig.updateAvailable")}
-                role="status"
-                style={{ position: "absolute", top: -3, right: -4, width: 6, height: 6, borderRadius: "50%", background: "var(--accent)", border: "1px solid var(--bg-panel)" }}
-              />
-            )}
-          </span>
-          <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 12, fontWeight: 500 }}>
-            {t("chatInput.settings")}
-          </span>
-          <ChevronRight size={13} strokeWidth={2} style={{ flexShrink: 0, color: "var(--text-dim)" }} aria-hidden="true" />
-        </button>
+          icon={(
+            <>
+              <Settings2 size={14} strokeWidth={2} aria-hidden="true" />
+              {updateAvailable && (
+                <span
+                  aria-label={t("skillsConfig.updateAvailable")}
+                  role="status"
+                  style={{ position: "absolute", top: -3, right: -4, width: 6, height: 6, borderRadius: "50%", background: "var(--accent)", border: "1px solid var(--bg-panel)" }}
+                />
+              )}
+            </>
+          )}
+        />
       </div>
     </div>
   );

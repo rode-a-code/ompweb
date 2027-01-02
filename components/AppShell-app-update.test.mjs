@@ -101,7 +101,7 @@ test("closing and reopening a stalled update keeps its admission lock until term
     setAppUpdateError: () => assert.fail("a stalled attempt must not be discarded"),
     discardAppUpdatePlan: () => assert.fail("a stalled attempt must not be discarded"),
     resetAppUpdateVisibleStage: () => assert.fail("a stalled attempt must not be discarded"),
-    setSettingsTab: () => {},
+    setOverlay: () => {},
     monitorAppUpdate: (attemptId, targetVersion) => { monitored = { attemptId, targetVersion }; },
     window: { requestAnimationFrame: (run) => run() },
   };

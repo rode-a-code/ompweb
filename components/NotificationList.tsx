@@ -3,7 +3,7 @@
 import { BellOff, CheckCheck, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "@/lib/i18n";
-import { OPEN_SESSION_EVENT } from "@/lib/notification-client";
+import { OPEN_SCHEDULED_EVENT, OPEN_SESSION_EVENT } from "@/lib/notification-client";
 import { renderNotification, type NotificationHistoryEntry } from "@/lib/notification-events";
 import { notificationHistory, useNotificationHistory, useUnreadNotificationCount } from "@/lib/notification-history";
 import { ClampedDescription, createSwipeTracker, descriptionBaseStyle, dismissButtonStyle, DRAG_SLOP_PX, KindIcon, useDragClickGuard, type SwipeTracker } from "./ui/toast";
@@ -82,10 +82,14 @@ function NotificationRow({ entry }: { entry: NotificationHistoryEntry }) {
   const { t, locale } = useI18n();
   const { title, body } = renderNotification(entry.event, t);
   const { sessionId } = entry.event;
+  const jobId = entry.event.type === "job" ? entry.event.job?.id : undefined;
   // Following a notification is reading it.
   const open = sessionId ? () => {
     notificationHistory.markRead(entry.id);
     window.dispatchEvent(new CustomEvent(OPEN_SESSION_EVENT, { detail: sessionId }));
+  } : jobId ? () => {
+    notificationHistory.markRead(entry.id);
+    window.dispatchEvent(new CustomEvent(OPEN_SCHEDULED_EVENT, { detail: { jobId } }));
   } : undefined;
   const clickGuard = useDragClickGuard();
   const drag = useRef<{ id: number; x: number; y: number; claimed: boolean; tracker: SwipeTracker } | null>(null);
@@ -182,7 +186,7 @@ function NotificationRow({ entry }: { entry: NotificationHistoryEntry }) {
       <span style={{ width: 8, flexShrink: 0, display: "flex", justifyContent: "center", paddingTop: 6 }}>
         {!entry.read && <span role="img" aria-label={t("appShell.notificationUnread")} style={{ width: 8, height: 8, borderRadius: "50%", background: "var(--accent)" }} />}
       </span>
-      <KindIcon kind={entry.event.type === "error" ? "error" : "info"} />
+      <KindIcon kind={entry.event.type === "error" || (entry.event.type === "job" && entry.event.job?.failed) ? "error" : "info"} />
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{ display: "flex", gap: 8, alignItems: "baseline" }}>
           <span className="display-serif" style={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: 1.4, overflowWrap: "anywhere", color: entry.read ? "var(--text-muted)" : "var(--text)", fontWeight: entry.read ? 400 : 600 }}>{title}</span>

@@ -15,7 +15,9 @@ function hiddenEntryIds(view: LockView | null): Set<string> {
   const hidden = new Set<string>();
   if (!view) return hidden;
   for (const entry of listHistory()) {
-    if (view.session(entry.event.sessionId) || (entry.event.aliases ?? []).some((alias) => view.session(alias))) hidden.add(entry.id);
+    const { event } = entry;
+    if (view.session(event.sessionId) || (event.aliases ?? []).some((alias) => view.session(alias))
+      || (event.job !== undefined && view.path(event.job.hostId, event.job.cwd))) hidden.add(entry.id);
   }
   return hidden;
 }

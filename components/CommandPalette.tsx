@@ -3,7 +3,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Command } from "cmdk";
-import { Check, MessageSquare, Monitor, Moon, Plus, RotateCw, Sparkles, Sun } from "lucide-react";
+import { CalendarClock, Check, MessageSquare, Monitor, Moon, Plus, RotateCw, Sparkles, Sun } from "lucide-react";
 import type { SessionInfo } from "@/lib/types";
 import { useI18n } from "@/lib/i18n";
 import { ALL_THEMES, useTheme } from "@/hooks/useTheme";
@@ -86,6 +86,7 @@ export const CommandPalette = memo(function CommandPalette({ onSelectSession, on
           </Command.Group>
           <Command.Group heading={t("commandPalette.actions")}>
             <Command.Item value={t("commandPalette.newSession")} onSelect={() => choose(onNewSession)} style={{ display: "flex", gap: 10, padding: "9px 10px", borderRadius: "var(--radius-control)", color: "var(--text)", cursor: "pointer" }}><Plus size={15} color="var(--accent)" />{t("commandPalette.newSession")}</Command.Item>
+            <Command.Item value={t("commandPalette.scheduled")} onSelect={() => choose(() => window.dispatchEvent(new CustomEvent("omp:open-scheduled", { detail: { jobId: null } })))} style={{ display: "flex", gap: 10, padding: "9px 10px", borderRadius: "var(--radius-control)", color: "var(--text)", cursor: "pointer" }}><CalendarClock size={15} color="var(--accent)" />{t("commandPalette.scheduled")}</Command.Item>
             <Command.Item value={t("commandPalette.toggleTheme")} onSelect={() => choose(toggleTheme)} style={{ display: "flex", gap: 10, padding: "9px 10px", borderRadius: "var(--radius-control)", color: "var(--text)", cursor: "pointer" }}>{isDark ? <Sun size={15} color="var(--accent)" /> : <Moon size={15} color="var(--accent)" />}{t("commandPalette.toggleTheme")}</Command.Item>
             <Command.Item value={t("pwa.reloadApp")} onSelect={() => choose(() => void reloadApp())} style={{ display: "flex", gap: 10, padding: "9px 10px", borderRadius: "var(--radius-control)", color: "var(--text)", cursor: "pointer" }}><RotateCw size={15} color="var(--accent)" />{t("pwa.reloadApp")}</Command.Item>
           </Command.Group>

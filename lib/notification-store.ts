@@ -248,10 +248,10 @@ export function listHistory(): NotificationHistoryEntry[] {
   });
 }
 
-/** A reused id (`<sessionId>:<type>`) replaces its entry: it is a new notification, unread unless `read` says it was seen. */
+/** A reused id (`<sessionId>:<type>`, or `job:<job id>`) replaces its entry: it is a new notification, unread unless `read` says it was seen. */
 export function recordHistory(event: NotificationEvent, { at = Date.now(), read = false }: { at?: number; read?: boolean } = {}): NotificationHistoryEntry {
   const database = db();
-  const id = `${event.sessionId}:${event.type}`;
+  const id = event.type === "job" && event.job ? `job:${event.job.id}` : `${event.sessionId}:${event.type}`;
   transaction(database, () => {
     database.prepare("DELETE FROM history WHERE id = ?").run(id);
     database.prepare("INSERT INTO history (id, event, at, read) VALUES (?, ?, ?, ?)").run(id, JSON.stringify(event), at, read ? 1 : 0);

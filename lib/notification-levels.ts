@@ -72,8 +72,8 @@ export function effectiveLevel(
 /**
  * Whether a device with notifications enabled gets `type` at `level`. A level
  * replaces the device's own types: `all` lets everything through, `attention`
- * questions and errors, `off` nothing; `test` and `resetUsed` ignore levels. A
- * device with `enabled: false` is filtered out before this.
+ * questions and errors, `off` nothing; `test`, `resetUsed` and `job` ignore
+ * levels. A device with `enabled: false` is filtered out before this.
  */
 export function levelAllows(
   level: NotificationLevel | null | undefined,
@@ -81,7 +81,7 @@ export function levelAllows(
   deviceTypes: Readonly<Partial<Record<NotificationType, boolean>>>,
 ): boolean {
   if (type === "test") return true;
-  if (type === "resetUsed") return deviceTypes.resetUsed === true;
+  if (type === "resetUsed" || type === "job") return deviceTypes[type] === true;
   switch (level) {
     case "all":
       return true;
@@ -95,9 +95,9 @@ export function levelAllows(
 }
 
 /** Whether the level itself drops this type: the event stays in the bell list,
- *  already read, and is not counted as new. */
+ *  already read, and is not counted as new. `job` and `resetUsed` ignore levels. */
 export function levelSilences(level: NotificationLevel | null | undefined, type: NotificationType | "test"): boolean {
-  if (!level || type === "test" || type === "resetUsed") return false;
+  if (!level || type === "test" || type === "resetUsed" || type === "job") return false;
   return level === "off" || (level === "attention" && type !== "input" && type !== "error");
 }
 

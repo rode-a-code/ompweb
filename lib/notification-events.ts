@@ -5,7 +5,7 @@ import { isRecord } from "./type-guards";
  * browser (in-app toasts, in-page system notifications, settings).
  */
 
-export const NOTIFICATION_TYPES = ["completed", "input", "error", "modelSwitch", "resetUsed"] as const;
+export const NOTIFICATION_TYPES = ["completed", "input", "error", "modelSwitch", "resetUsed", "job"] as const;
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
 
 /** One question of an `ask` dialog, reduced to what a notification can answer. */
@@ -53,6 +53,17 @@ export interface NotificationEvent {
   dialog?: NotificationDialog;
   /** `resetUsed` only: the saved limit reset ompweb spent by itself because it was about to expire (lib/expiring-resets.ts). */
   reset?: NotificationReset;
+  /** `job` only: the scheduled job (lib/jobs/) whose run ended. `failed` paints it as an error. */
+  job?: NotificationJob;
+}
+
+/** A scheduled job run that ended and is worth telling about. */
+export interface NotificationJob {
+  id: string;
+  name: string;
+  failed: boolean;
+  hostId: string;
+  cwd: string;
 }
 
 /** A saved limit reset ompweb spent by itself, or could not spend in time. It belongs to no session: `sessionId` is empty. */
@@ -67,7 +78,7 @@ export interface NotificationReset {
   reason?: string;
 }
 
-/** One entry of the persisted notification history; `id` is the replace-tag `<sessionId>:<type>`. */
+/** One entry of the persisted notification history; `id` is the replace-tag `<sessionId>:<type>`, or `job:<job id>` for a job. */
 export interface NotificationHistoryEntry {
   id: string;
   event: NotificationEvent;
@@ -86,7 +97,7 @@ export interface NotificationPrefs {
 
 export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
   enabled: false,
-  types: { completed: true, input: true, error: true, modelSwitch: false, resetUsed: true },
+  types: { completed: true, input: true, error: true, modelSwitch: false, resetUsed: true, job: true },
   whenActive: "toast",
   locale: "en",
 };
@@ -113,6 +124,8 @@ export interface RenderedNotification {
   url: string;
   tag: string;
   sessionId: string;
+  /** A `job` event's payload: its push body paints a failed run red and its click opens the job without a session. */
+  job?: NotificationJob;
 }
 
 type Translate = (key: string, vars?: Record<string, string | number>) => string;
@@ -149,6 +162,7 @@ function dialogBody(dialog: NotificationDialog | undefined): string | undefined 
 export function renderNotification(event: NotificationEvent, t: Translate): RenderedNotification {
   const dialogDetail = event.type === "input" ? dialogBody(event.dialog) : undefined;
   const detail = dialogDetail || (event.detail ? clip(event.detail) : "");
+  const job = event.type === "job" ? event.job : undefined;
   let body: string;
   let title = (event.sessionName && clip(event.sessionName, MAX_TITLE)) || t("notifications.untitledSession");
   switch (event.type) {
@@ -187,13 +201,21 @@ export function renderNotification(event: NotificationEvent, t: Translate): Rend
       }
       break;
     }
+    case "job": {
+      const payload = job!;
+      title = clip(payload.name, MAX_TITLE);
+      if (payload.failed) body = detail ? t("notifications.jobFailedBody", { detail }) : t("notifications.jobFailedBodyNoDetail");
+      else body = detail || t("notifications.jobBodyNoDetail");
+      break;
+    }
   }
   return {
     title,
     body,
-    url: event.sessionId ? `/?session=${encodeURIComponent(event.sessionId)}` : "/",
-    tag: `${event.sessionId}:${event.type}`,
+    url: event.sessionId ? `/?session=${encodeURIComponent(event.sessionId)}` : job ? `/?view=scheduled&job=${encodeURIComponent(job.id)}` : "/",
+    tag: job ? `job:${job.id}` : `${event.sessionId}:${event.type}`,
     sessionId: event.sessionId,
+    ...(job ? { job } : {}),
   };
 }
 

@@ -2,7 +2,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
 import { translate } from "@/lib/i18n";
 import { openEventStream } from "@/lib/event-stream";
-import { isHidden, readLock, subscribeLock } from "@/lib/lock-store";
+import { isHidden, isHiddenFolder, readLock, subscribeLock } from "@/lib/lock-store";
 import { DEFAULT_NOTIFICATION_PREFS, renderNotification, type NotificationEvent, type RenderedNotification } from "@/lib/notification-events";
 import { notificationHistory } from "@/lib/notification-history";
 import { isRecord } from "@/lib/type-guards";
@@ -12,6 +12,7 @@ import {
   getNotificationPrefs,
   hasStoredNotificationPrefs,
   notificationClientId,
+  OPEN_SCHEDULED_EVENT,
   OPEN_SESSION_EVENT,
   showSystemNotification,
   subscribeNotificationPrefs,
@@ -26,13 +27,16 @@ const ACTIVITY_EVENTS = ["pointerdown", "keydown", "wheel", "touchstart", "focus
 /** Orders this page's presence reports; it outlives effect re-runs, so a session switch never restarts it. */
 let presenceSeq = 0;
 
-/** Take the system notifications of hidden sessions off the screen. */
+/** Take the system notifications of hidden sessions and folders off the screen. */
 async function closeHiddenCards() {
   try {
     const registration = "serviceWorker" in navigator ? await navigator.serviceWorker.getRegistration() : undefined;
     for (const notification of await registration?.getNotifications() ?? []) {
       const data: unknown = notification.data;
-      if (isRecord(data) && typeof data.sessionId === "string" && isHidden(data.sessionId)) notification.close();
+      if (!isRecord(data)) continue;
+      const hidden = (typeof data.sessionId === "string" && isHidden(data.sessionId))
+        || (isRecord(data.job) && typeof data.job.hostId === "string" && typeof data.job.cwd === "string" && isHiddenFolder(data.job.hostId, data.job.cwd));
+      if (hidden) notification.close();
     }
   } catch {
     // A closing registration has no cards left to take down.
@@ -132,35 +136,42 @@ export function useNotifications({ sessionId, locale, onOpenSession }: { session
     // Request id of the toast each tag currently shows. A retraction names the
     // request it closes, so a toast replaced by the next dialog of that tag stays.
     const toastRequests = new Map<string, string | undefined>();
-    // Session of the toast each tag shows, so a lock can close the hidden ones.
+    // Session of the toast each tag shows, and the folder of a job's, so a lock can close the hidden ones.
     const toastSessions = new Map<string, string>();
-    const showToast = (rendered: RenderedNotification, type: NotificationEvent["type"], requestId?: string) => {
-      const show = type === "error" ? toast.error : toast.info;
+    const toastJobs = new Map<string, { hostId: string; cwd: string }>();
+    const showToast = (rendered: RenderedNotification, failed: boolean, requestId?: string) => {
+      const show = failed ? toast.error : toast.info;
       const target = rendered.sessionId;
+      const jobId = rendered.job?.id;
       toastRequests.set(rendered.tag, requestId);
       if (target) toastSessions.set(rendered.tag, target);
-      // The whole card opens the session (click, tap, or Enter on the focused card); following it is reading it.
+      if (rendered.job) toastJobs.set(rendered.tag, { hostId: rendered.job.hostId, cwd: rendered.job.cwd });
+      // The whole card opens the session or the scheduled job (click, tap, or Enter on the focused card); following it is reading it.
       show(rendered.title, rendered.body, {
         id: rendered.tag,
         onClick: target ? () => {
           notificationHistory.markRead(rendered.tag);
           openSession(target);
+        } : jobId ? () => {
+          notificationHistory.markRead(rendered.tag);
+          window.dispatchEvent(new CustomEvent(OPEN_SCHEDULED_EVENT, { detail: { jobId } }));
         } : undefined,
       });
     };
     const deliver = (kind: "toast" | "os", event: NotificationEvent) => {
       // Sent before the server knew of the lock.
-      if (isHidden(event.sessionId)) return;
+      if (isHidden(event.sessionId) || (event.job !== undefined && isHiddenFolder(event.job.hostId, event.job.cwd))) return;
       // The server has already recorded it.
       notificationHistory.add(event);
       const rendered = renderNotification(event, translate);
+      const failed = event.type === "error" || (event.type === "job" && event.job?.failed === true);
       if (kind === "toast") {
-        showToast(rendered, event.type, event.requestId);
+        showToast(rendered, failed, event.requestId);
         return;
       }
       // Permission withdrawn or never granted: the toast is the only way left to tell the user.
       void showSystemNotification(rendered, event.requestId).then((shown) => {
-        if (!shown) showToast(rendered, event.type, event.requestId);
+        if (!shown) showToast(rendered, failed, event.requestId);
       });
     };
     // The dialog was answered, cancelled or expired elsewhere. Close only the
@@ -197,6 +208,10 @@ export function useNotifications({ sessionId, locale, onOpenSession }: { session
       if (!isRecord(data)) return;
       if (data.type === "omp-open-session" && typeof data.sessionId === "string") {
         openSession(data.sessionId);
+        return;
+      }
+      if (data.type === "omp-open-scheduled" && typeof data.jobId === "string" && data.jobId) {
+        window.dispatchEvent(new CustomEvent(OPEN_SCHEDULED_EVENT, { detail: { jobId: data.jobId } }));
         return;
       }
       // A push the service worker showed while this tab was open: the server recorded it; fetch the list.
@@ -238,6 +253,9 @@ export function useNotifications({ sessionId, locale, onOpenSession }: { session
       notificationHistory.dropHidden();
       for (const [tag, session] of toastSessions) {
         if (isHidden(session)) toast.close(tag);
+      }
+      for (const [tag, job] of toastJobs) {
+        if (isHiddenFolder(job.hostId, job.cwd)) toast.close(tag);
       }
       void closeHiddenCards();
     });

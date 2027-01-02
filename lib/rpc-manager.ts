@@ -35,6 +35,7 @@ import type { BranchUpdate } from "./git-types";
 import { isClientMessageId, readQueueSnapshot } from "./client-message-ids";
 import { createNotificationDetector, DIALOG_UI_METHODS, isNotificationAnswerable } from "./notification-events";
 import { publishNotification, publishNotificationDismiss, publishNotificationForgotten } from "./notification-hub";
+import { jobRunMutesSession } from "./jobs/store";
 import { eventWithToolResultImageUrls } from "./media-cache";
 import type {
   BashResultInfo,
@@ -1434,7 +1435,13 @@ export class AgentSessionWrapper {
     if (notifications.length === 0) return;
     const ids = this._sessionId ? [this._sessionId, ...this.movedFromIds] : [...this.movedFromIds];
     const level = this.notificationLevelForSession(ids);
+    // A job run's own completed/error frames are the job's to report: while a run
+    // of this session has begun and not ended, or ended within the last minute,
+    // they stay quiet. Questions still come through, as before a run has begun.
+    const muted = notifications.some((notification) => notification.type === "completed" || notification.type === "error")
+      && ids.some((id) => jobRunMutesSession(id, Date.now()));
     for (const notification of notifications) {
+      if (muted && (notification.type === "completed" || notification.type === "error")) continue;
       // Remember the id it is published under: a later move changes
       // `_sessionId`, and the retraction must still name the same tag.
       if (notification.type === "input" && notification.requestId) {
@@ -2964,6 +2971,19 @@ export class AgentSessionWrapper {
     }).finally(() => { this.taintRead = null; });
     this.taintRead = read;
     return read;
+  }
+
+  /** omp's own account of whether the session is quiet, for a reader that decides nothing by itself (lib/jobs/runner.ts):
+   * `isSettled` and `hasPendingAsyncWork` as omp reports them (absent on an omp without them), beside streaming, compaction and
+   * the queue. A plain status read: a timeout rejects and leaves the child alone; it never recycles one. */
+  readSettlement(): Promise<{ isSettled?: boolean; hasPendingAsyncWork?: boolean; isStreaming: boolean; isCompacting: boolean; queuedMessageCount: number }> {
+    return this.withPendingCommand(() => this.getStateWithTimeout()).then((state) => ({
+      ...(typeof state.isSettled === "boolean" ? { isSettled: state.isSettled } : {}),
+      ...(state.hasPendingAsyncWork === true ? { hasPendingAsyncWork: true } : {}),
+      isStreaming: state.isStreaming === true,
+      isCompacting: state.isCompacting === true,
+      queuedMessageCount: state.queuedMessageCount ?? 0,
+    }));
   }
 
   /** The outbox supplies its persisted pre-dispatch boundary; direct writes reuse this same proof below. */

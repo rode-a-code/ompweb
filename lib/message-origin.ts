@@ -39,6 +39,19 @@ export interface WakeupMessageOrigin extends MessageOrigin {
   };
 }
 
+/** A scheduled job run (lib/jobs/), sent by omp-web as a new turn. `dueAt` is the planned slot, kept when the user started it or it ran late. */
+export interface JobMessageOrigin extends MessageOrigin {
+  kind: "job";
+  job: {
+    id: string;
+    runId: string;
+    name: string;
+    dueAt: string;
+    late?: true;
+    manual?: true;
+  };
+}
+
 export interface MessageOrigin {
   v: 1;
   kind: string;
@@ -46,6 +59,7 @@ export interface MessageOrigin {
   session?: SessionMessageOrigin["session"];
   github?: GithubMessageOrigin["github"];
   wakeup?: WakeupMessageOrigin["wakeup"];
+  job?: JobMessageOrigin["job"];
 }
 
 const encoder = new TextEncoder();
@@ -155,6 +169,27 @@ function wakeupOrigin(value: Record<string, unknown>): MessageOrigin | null {
   };
 }
 
+/** The same for a scheduled job's run: a payload-less daemon keeps the kind, and a malformed one is dropped. */
+function jobOrigin(value: Record<string, unknown>): MessageOrigin | null {
+  const job = value.job;
+  if (job === undefined) return { v: 1, kind: "job", sentAt: value.sentAt as string };
+  if (!record(job) || !nonempty(job.id) || !nonempty(job.runId) || !nonempty(job.name) || !isoString(job.dueAt)
+    || (job.late !== undefined && job.late !== true) || (job.manual !== undefined && job.manual !== true)) return null;
+  return {
+    v: 1,
+    kind: "job",
+    sentAt: value.sentAt as string,
+    job: {
+      id: job.id,
+      runId: job.runId,
+      name: job.name,
+      dueAt: job.dueAt,
+      ...(job.late === true ? { late: true } : {}),
+      ...(job.manual === true ? { manual: true } : {}),
+    },
+  };
+}
+
 export function parseMessageOrigin(value: unknown): MessageOrigin | null {
   if (!record(value)) return null;
   try {
@@ -166,6 +201,7 @@ export function parseMessageOrigin(value: unknown): MessageOrigin | null {
   if (value.kind === "session") return sessionOrigin(value);
   if (value.kind === "github") return githubOrigin(value);
   if (value.kind === "wakeup") return wakeupOrigin(value);
+  if (value.kind === "job") return jobOrigin(value);
   return { v: 1, kind: value.kind, sentAt: value.sentAt };
 }
 
@@ -177,6 +213,11 @@ export function formatSessionOriginHeader(origin: MessageOrigin): string {
   return `[Message from ${source} (session id ${id}, host ${host}, delivery ${DELIVERY_LABELS[delivery]}).\nIt was sent by another agent session, not by the user. Reply with send_to_session to that session id.]`;
 }
 
+/** The first paragraph of a scheduled job's prompt (lib/jobs/runner.ts): the job's name as a JSON string, then the slot's local ISO time. */
+export function formatJobHeader(name: string, dueIso: string): string {
+  return `[Scheduled job ${JSON.stringify(name)}, due ${dueIso}. Sent by omp-web, not typed by the user. Nobody is watching: decide small things yourself. End your last answer with one line: "Result: <one short sentence>", "No change: <one short sentence>" or "Failed: <one short sentence>".]`;
+}
+
 const SESSION_HEADER_RE = /^\[Message from (?:omp-web session "(?:[^"\\]|\\.)*"|an unnamed omp-web session) \(session id [^,\r\n]+, host [^,\r\n]+, delivery (?:new turn|steer|follow-up)\)\.\nIt was sent by another agent session, not by the user\. Reply with send_to_session to that session id\.\]/;
 const LOCAL_ISO = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})/.source;
 /** The first paragraph of a wake-up's note (lib/wakeups/runner.ts `formatWakeupMessage`), with each optional sentence it may carry. */
@@ -184,9 +225,14 @@ const WAKEUP_HEADER_RE = new RegExp(
   `^\\[Wake-up you set for yourself on \\d{4}-\\d{2}-\\d{2} at \\d{2}:\\d{2}, due ${LOCAL_ISO}\\. Sent by omp-web, not typed by the user\\.`
   + `(?: omp-web could not send it on time; it is now ${LOCAL_ISO}\\.)?(?: The user triggered it early, at ${LOCAL_ISO}\\.)?\\]`,
 );
+/** The header `formatJobHeader` writes; the name is one JSON string, so quotes and backslashes inside it match as escapes. */
+const JOB_HEADER_RE = new RegExp(
+  `^\\[Scheduled job "(?:[^"\\\\]|\\\\.)*", due ${LOCAL_ISO}\\. Sent by omp-web, not typed by the user\\.`
+  + ` Nobody is watching: decide small things yourself\\. End your last answer with one line: "Result: <one short sentence>", "No change: <one short sentence>" or "Failed: <one short sentence>"\\.\\]`,
+);
 
 export function splitOriginHeader(text: string): { header: string; body: string } | null {
-  const match = SESSION_HEADER_RE.exec(text) ?? WAKEUP_HEADER_RE.exec(text);
+  const match = SESSION_HEADER_RE.exec(text) ?? WAKEUP_HEADER_RE.exec(text) ?? JOB_HEADER_RE.exec(text);
   if (!match || text.slice(match[0].length, match[0].length + 2) !== "\n\n") return null;
   return { header: match[0], body: text.slice(match[0].length + 2) };
 }

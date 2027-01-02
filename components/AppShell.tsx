@@ -101,6 +101,7 @@ import type { ChatInputHandle } from "./ChatInput";
 import type { SessionStatsInfo, GenerationSpeedInfo } from "@/lib/pi-types";
 import type { SettingsTab } from "./SettingsTabs";
 import { SettingsConfig } from "./SettingsConfig";
+import type { ScheduledController } from "./scheduled/ScheduledPage";
 import {
   AppUpdateDialog,
   getAppUpdateStageIndex,
@@ -124,6 +125,8 @@ import { firstMessageLabel } from "@/lib/session-title";
 const RightPanel = dynamic(() => import("./RightPanel").then((m) => m.RightPanel), {
   loading: () => null,
 });
+
+const ScheduledPage = dynamic(() => import("./scheduled/ScheduledPage").then((m) => m.ScheduledPage));
 
 const TOOL_CALLS_COLLAPSED_STORAGE_KEY = "omp-web:tool-calls-collapsed";
 const HIDE_TOOL_ACTIVITY_STORAGE_KEY = "omp-web:hide-tool-activity";
@@ -160,6 +163,8 @@ type AutoNameStatus =
   | { kind: "success" }
   | { kind: "error"; message: string };
 type TimerHandle = NodeJS.Timeout;
+
+type Overlay = { kind: "settings"; tab: SettingsTab } | { kind: "scheduled"; jobId: string | null } | null;
 
 export function AppShell({ appName }: { appName: string }) {
   const router = useRouter();
@@ -239,9 +244,36 @@ export function AppShell({ appName }: { appName: string }) {
   const [sessionKey, setSessionKey] = useState(0);
   const [explorerRefreshKey, setExplorerRefreshKey] = useState(0);
   const [explorerRefreshing, setExplorerRefreshing] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
+  /** The full page over the chat: Settings or Scheduled. */
+  const [overlay, setOverlay] = useState<Overlay>(() => (searchParams.get("view") === "scheduled" ? { kind: "scheduled", jobId: searchParams.get("job") } : null));
+  const overlayOpen = overlay !== null;
+  const settingsTab = overlay?.kind === "settings" ? overlay.tab : null;
   const settingsOpen = settingsTab !== null;
-  const closeSettings = useCallback(() => setSettingsTab(null), []);
+  const scheduledOpen = overlay?.kind === "scheduled";
+  const scheduledJobId = overlay?.kind === "scheduled" ? overlay.jobId : null;
+  const openSettings = useCallback((tab: SettingsTab) => setOverlay({ kind: "settings", tab }), []);
+  const closeOverlay = useCallback(() => setOverlay(null), []);
+  const selectScheduled = useCallback((jobId: string | null) => {
+    setOverlay((current) => (current?.kind === "scheduled" ? { kind: "scheduled", jobId } : current));
+  }, []);
+  const scheduledRef = useRef<ScheduledController | null>(null);
+  /** Leaving the Scheduled page by a click: an unsaved form asks first. */
+  const leaveScheduled = useCallback((proceed: () => void) => {
+    if (!scheduledRef.current?.guard(proceed)) proceed();
+  }, []);
+  // The URL names the Scheduled page, so a reload comes back to it; `session` and `host` stay as they are.
+  useEffect(() => {
+    const url = new URLSearchParams(window.location.search);
+    const before = url.toString();
+    url.delete("view");
+    url.delete("job");
+    if (scheduledOpen) {
+      url.set("view", "scheduled");
+      if (scheduledJobId) url.set("job", scheduledJobId);
+    }
+    const after = url.toString();
+    if (after !== before) router.replace(after ? `?${after}` : "/");
+  }, [scheduledOpen, scheduledJobId, searchParams, router]);
   // The sidebar stays mounted behind Settings, so closing it revalidates the lists once, however it was closed.
   const settingsWasOpenRef = useRef(settingsOpen);
   useEffect(() => {
@@ -252,6 +284,18 @@ export function AppShell({ appName }: { appName: string }) {
   const [modelsRefreshKey, setModelsRefreshKey] = useState(0);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileSidebarReady, setMobileSidebarReady] = useState(false);
+  const openScheduled = useCallback((jobId: string | null) => {
+    leaveScheduled(() => {
+      setOverlay({ kind: "scheduled", jobId });
+      if (isMobile) setSidebarOpen(false);
+    });
+  }, [leaveScheduled, isMobile]);
+  // The command palette, a toast or a notification asks for the page.
+  useEffect(() => {
+    const onOpen = (event: Event) => openScheduled((event as CustomEvent<{ jobId: string | null } | undefined>).detail?.jobId ?? null);
+    window.addEventListener("omp:open-scheduled", onOpen);
+    return () => window.removeEventListener("omp:open-scheduled", onOpen);
+  }, [openScheduled]);
   const [sidebarWidth, setSidebarWidth] = useState<number>(SIDEBAR_DEFAULT_WIDTH);
   const [toolCallsDefaultCollapsed, setToolCallsDefaultCollapsed] = useState(true);
   const [hideToolActivity, setHideToolActivity] = useState(true);
@@ -536,7 +580,7 @@ export function AppShell({ appName }: { appName: string }) {
             action={binary ? undefined : {
               label: translate("settingsConfig.appUpdateAction"),
               onClick: () => {
-                setSettingsTab("system");
+                leaveScheduled(() => openSettings("system"));
                 toast.close(`app-update-available:${version}`);
               },
             }}
@@ -546,7 +590,7 @@ export function AppShell({ appName }: { appName: string }) {
       }
     }
     return data;
-  }, []);
+  }, [leaveScheduled, openSettings]);
 
   const acknowledgeAppUpdate = useCallback((attemptId: string): Promise<boolean> => {
     const existing = appUpdateAcknowledgementsRef.current.get(attemptId);
@@ -829,7 +873,7 @@ export function AppShell({ appName }: { appName: string }) {
   }, [discardAppUpdatePlan, resetAppUpdateVisibleStage]);
 
   const requestAppUpdateFromSettings = useCallback(() => {
-    setSettingsTab(null);
+    setOverlay(null);
     if (appUpdateStalledRef.current !== null) {
       checkStalledAppUpdate();
       window.requestAnimationFrame(() => setAppUpdateDialogOpen(true));
@@ -896,16 +940,16 @@ export function AppShell({ appName }: { appName: string }) {
   const activeSessionTargetRef = useRef<{ id: string; hostId?: string } | null>(
     activeSelectedSessionId ? { id: activeSelectedSessionId, hostId: activeSelectedSessionHostId } : null,
   );
-  const activeSettingsTabRef = useRef(settingsTab);
+  const overlayOpenRef = useRef(overlayOpen);
   const childIdRef = useRef(childId);
   const archiveRetryTimerRef = useRef<TimerHandle | undefined>(undefined);
   useEffect(() => () => clearTimeout(archiveRetryTimerRef.current), []);
   useLayoutEffect(() => {
     activeSessionIdRef.current = activeSelectedSessionId;
     activeSessionTargetRef.current = activeSelectedSessionId ? { id: activeSelectedSessionId, hostId: activeSelectedSessionHostId } : null;
-    activeSettingsTabRef.current = settingsTab;
+    overlayOpenRef.current = overlayOpen;
     childIdRef.current = childId;
-  }, [activeSelectedSessionId, activeSelectedSessionHostId, settingsTab, childId]);
+  }, [activeSelectedSessionId, activeSelectedSessionHostId, overlayOpen, childId]);
   const handleSessionStatsChange = useCallback((stats: SessionStatsInfo | null) => {
     setSessionStats(stats);
   }, []);
@@ -1205,7 +1249,7 @@ export function AppShell({ appName }: { appName: string }) {
   const [activityHost, setActivityHost] = useState<HTMLDivElement | null>(null);
   // Stable ref callback: RightPanel memoizes on its props, and the host must not detach per render.
   const activityHostRef = useCallback((element: HTMLDivElement | null) => setActivityHost(element), []);
-  const activityPanelOpen = rightPanelOpen && rightView === "activity" && !settingsTab;
+  const activityPanelOpen = rightPanelOpen && rightView === "activity" && !overlayOpen;
   // Closes an open message box or an armed Stop in the Activity tab; says whether there was one.
   const activityEscapeRef = useRef<(() => boolean) | null>(null);
   // Back and Escape (the compact right panel's dialog) let an open message box or armed Stop in the Activity tab take the
@@ -1228,14 +1272,14 @@ export function AppShell({ appName }: { appName: string }) {
   useEffect(() => {
     if (!isMobile) setRightView((view) => view === "notifications" ? "explorer" : view);
   }, [isMobile]);
-  // Settings covers the top bar: its popover and dropdowns must not linger over it or take its Escape.
+  // A full page covers the top bar: its popover and dropdowns must not linger over it or take its Escape.
   useEffect(() => {
-    if (isMobile || settingsTab) setNotificationsOpen(false);
-    if (settingsTab) setActiveTopPanel(null);
-  }, [isMobile, settingsTab]);
+    if (isMobile || overlayOpen) setNotificationsOpen(false);
+    if (overlayOpen) setActiveTopPanel(null);
+  }, [isMobile, overlayOpen]);
   // Unread entries stay highlighted while the notifications are shown and
   // become read once the user leaves them (switches tab, closes the panel or popover).
-  const viewingNotifications = (notificationsOpen || (rightPanelOpen && rightView === "notifications")) && !settingsTab;
+  const viewingNotifications = (notificationsOpen || (rightPanelOpen && rightView === "notifications")) && !overlayOpen;
   const wasViewingNotificationsRef = useRef(false);
   // Layout effect: marks read before a notification arriving after the close can join the list.
   useLayoutEffect(() => {
@@ -1255,7 +1299,7 @@ export function AppShell({ appName }: { appName: string }) {
   // it would drop focus from the opener (e.g. a file link in the chat) before
   // the dialog records it, and closing could not return focus there.
   const [rightPanelMounted, setRightPanelMounted] = useState(false);
-  const rightPanelIsModal = isCompactOverlay && rightPanelMounted && rightPanelOpen && !settingsTab;
+  const rightPanelIsModal = isCompactOverlay && rightPanelMounted && rightPanelOpen && !overlayOpen;
   const rightPanelRef = useModalDialog<HTMLDivElement>({
     onClose: closePanelWithActivityEscape,
     active: rightPanelIsModal,
@@ -1269,7 +1313,8 @@ export function AppShell({ appName }: { appName: string }) {
     leftOpen: sidebarOpen,
     rightOpen: rightPanelOpen,
     onLeftOpenChange: setSidebarOpen,
-    onRightOpenChange: setRightPanelOpen,
+    // The file panel is not shown with the Scheduled page, so a swipe there must not open it for later.
+    onRightOpenChange: scheduledOpen ? () => {} : setRightPanelOpen,
   });
   const pendingRightPanelWidthRef = useRef<number | null>(null);
   const rightResizeHandlersRef = useRef<{ onMove: (ev: MouseEvent) => void; onUp: () => void; cancelFrame: () => void } | null>(null);
@@ -1458,12 +1503,14 @@ export function AppShell({ appName }: { appName: string }) {
 
   /** The session a lock closed, opened again at the unlock unless something else was opened meanwhile. */
   const lockedSessionRef = useRef<SessionInfo | null>(null);
-  const handleSelectSession = useCallback((session: SessionInfo, isRestore = false, subagentId?: string) => {
+  const handleSelectSession = useCallback(function select(session: SessionInfo, isRestore = false, subagentId?: string) {
+    if (!isRestore && scheduledRef.current?.guard(() => select(session, isRestore, subagentId))) return;
     // Re-picking the already-open session (sidebar double-click, palette
     // re-select, notification click) must not bump sessionKey: that remounts
     // ChatWindow, reconnects SSE, and drops the mid-run streaming view.
     lockedSessionRef.current = null;
-    setSettingsTab(null);
+    // Restoring the last session at start leaves a Scheduled page the URL asked for.
+    setOverlay((current) => (isRestore && current?.kind === "scheduled" ? current : null));
     // Re-picking the current conversation still closes/rearms the drawer,
     // without remounting the chat or disturbing its draft.
     if (isMobile && !isRestore) {
@@ -1499,10 +1546,11 @@ export function AppShell({ appName }: { appName: string }) {
     }
   }, [router, isMobile, selectedSession, childId]);
 
-  const selectChild = useCallback((subagent: SubagentInfo | null) => {
+  const selectChild = useCallback(function choose(subagent: SubagentInfo | null) {
     if (!selectedSession) return;
+    if (scheduledRef.current?.guard(() => choose(subagent))) return;
     setActiveTopPanel(null);
-    setSettingsTab(null);
+    setOverlay(null);
     if (isCompactOverlay) {
       setSidebarOpen(false);
       // The overlay would cover the transcript the subagent opens in.
@@ -1525,9 +1573,10 @@ export function AppShell({ appName }: { appName: string }) {
     setOpenSessionTabs((prev) => moveSessionTab(prev, key, beforeKey));
   }, []);
 
-  const handleNewSession = useCallback((creationId: string, cwd: string | null, hostId?: string, project?: ManagedProject, initialization?: string) => {
+  const handleNewSession = useCallback(function create(creationId: string, cwd: string | null, hostId?: string, project?: ManagedProject, initialization?: string) {
+    if (scheduledRef.current?.guard(() => create(creationId, cwd, hostId, project, initialization))) return;
     lockedSessionRef.current = null;
-    setSettingsTab(null);
+    setOverlay(null);
     setSelectedSession(null);
     const target = project ?? (cwd === activeCwd ? activePoolProject : null);
     setNewSessionCreation({ id: creationId || randomUUID(), initialization });
@@ -1729,8 +1778,8 @@ export function AppShell({ appName }: { appName: string }) {
       .catch(() => window.location.assign(sessionUrl));
   }, [handleSelectSession, handleNewSession, activeCwd, activeHostId, activePoolProject, isCompactOverlay]);
 
-  // Full-page Settings and a subagent view hide the chat, so its session counts as not viewed.
-  useNotifications({ sessionId: settingsTab || childId ? null : selectedSession?.id ?? null, locale, onOpenSession: openSessionById });
+  // A full page (Settings, Scheduled) and a subagent view hide the chat, so its session counts as not viewed.
+  useNotifications({ sessionId: overlayOpen || childId ? null : selectedSession?.id ?? null, locale, onOpenSession: openSessionById });
 
   const handleAutoName = useCallback(async () => {
     if (!activeSelectedSessionId || autoNameStatus.kind === "naming") return;
@@ -1933,8 +1982,8 @@ export function AppShell({ appName }: { appName: string }) {
     if (pendingCrossHostToolsRef.current.has(key)) return;
     const controller = new AbortController();
     pendingCrossHostToolsRef.current.set(key, controller);
-    // Full-page Settings and a shown subagent hide the chat, so its session counts as not viewed.
-    const viewing = () => call.sessionId === activeSessionIdRef.current && !activeSettingsTabRef.current && !childIdRef.current;
+    // A full page and a shown subagent hide the chat, so its session counts as not viewed.
+    const viewing = () => call.sessionId === activeSessionIdRef.current && !overlayOpenRef.current && !childIdRef.current;
 
     try {
       const { text, isError } = await runHostTool(call.toolName, call.arguments, {
@@ -2272,8 +2321,12 @@ export function AppShell({ appName }: { appName: string }) {
     setSidebarOpen,
     panelOpen: rightPanelIsModal || workPanelClose !== null,
     closePanel: workPanelClose ?? closePanelWithActivityEscape,
-    settingsOpen,
-    closeSettings,
+    // With the phone drawer over the Scheduled page, the drawer is the base: Back leaves from it as from the chat.
+    overlayOpen: settingsOpen || (scheduledOpen && !(isMobile && sidebarOpen)),
+    closeOverlay: () => {
+      if (scheduledRef.current?.back()) return false;
+      setOverlay(null);
+    },
     url: searchParams.toString(),
   });
   useEffect(() => {
@@ -2336,8 +2389,15 @@ export function AppShell({ appName }: { appName: string }) {
       setAddProjectOpen={openAddProject}
       hostResourcesVisible={hostResourcesVisible}
       usageVisible={providerUsageVisible}
-      settingsOpen={Boolean(settingsTab)}
-      onOpenSettings={() => setSettingsTab((prev) => prev ? null : "general")}
+      settingsOpen={settingsOpen}
+      onOpenSettings={() => leaveScheduled(() => setOverlay((current) => (current?.kind === "settings" ? null : { kind: "settings", tab: "general" })))}
+      scheduledOpen={scheduledOpen}
+      onToggleScheduled={() => {
+        // From the phone drawer the row shows the page; on a wider screen it also closes it, as Settings does.
+        if (!scheduledOpen) openScheduled(null);
+        else if (isMobile) setSidebarOpen(false);
+        else leaveScheduled(closeOverlay);
+      }}
       onOpenArchive={() => setArchiveBrowserOpen(true)}
       navigation={sidebarNavigation}
       updateAvailable={Boolean(appUpdate?.updateAvailable)}
@@ -2370,9 +2430,11 @@ export function AppShell({ appName }: { appName: string }) {
         onConfirm={() => {
           if (pendingOpen?.kind === "url") window.open(pendingOpen.target, "_blank", "noopener,noreferrer");
           else if (pendingOpen) {
-            // The file panel is hidden behind full-page Settings.
-            setSettingsTab(null);
-            handleOpenFile(pendingOpen.target, pendingOpen.name, pendingOpen.source);
+            // The file panel is hidden behind a full page.
+            leaveScheduled(() => {
+              setOverlay(null);
+              handleOpenFile(pendingOpen.target, pendingOpen.name, pendingOpen.source);
+            });
           }
           dismissPendingOpen();
         }}
@@ -2557,14 +2619,31 @@ export function AppShell({ appName }: { appName: string }) {
             appUpdate={appUpdate}
             onRefreshAppUpdate={refreshAppUpdate}
             onRequestAppUpdate={requestAppUpdateFromSettings}
-            onSelectTab={setSettingsTab}
-            onClose={closeSettings}
+            onSelectTab={openSettings}
+            onClose={closeOverlay}
           />
         </div>
         )}
-        {/* Stays mounted behind Settings, so closing it reloads nothing and a run keeps streaming.
+        {scheduledOpen && (
+        <div style={{ position: "absolute", inset: 0, zIndex: 1, display: "flex", flexDirection: "column" }}>
+          <ScheduledPage
+            selected={scheduledJobId}
+            onSelect={selectScheduled}
+            onClose={closeOverlay}
+            controllerRef={scheduledRef}
+            onOpenSession={openSessionById}
+            projects={workspaceOptions.projects}
+            currentWorkspace={activeCwd ? { hostId: activeHostId ?? LOCAL_HOST_ID, cwd: activeCwd } : null}
+            hosts={hosts}
+            isMobile={isMobile}
+            sidebarOpen={sidebarOpen}
+            onToggleSidebar={handleSidebarToggle}
+          />
+        </div>
+        )}
+        {/* Stays mounted behind a full page, so closing it reloads nothing and a run keeps streaming.
             visibility, not display, keeps the transcript's scroll position. */}
-        <div inert={settingsOpen ? true : undefined} style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0, visibility: settingsOpen ? "hidden" : undefined }}>
+        <div inert={overlayOpen ? true : undefined} style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0, visibility: overlayOpen ? "hidden" : undefined }}>
         {/* Top bar: 3-zone segmented control bar */}
         <div ref={topBarRef} className="shell-topbar" style={{
           position: "relative",
@@ -3044,7 +3123,7 @@ export function AppShell({ appName }: { appName: string }) {
               key={sessionKey}
               session={selectedSession}
               selectedSubagentId={childId}
-              covered={settingsOpen}
+              covered={overlayOpen}
               onSelectSubagent={selectChild}
               onSubagentsChange={onSubagentsChange}
               activityHost={activityPanelOpen ? activityHost : null}
@@ -3167,7 +3246,7 @@ export function AppShell({ appName }: { appName: string }) {
               onSessionStatsPanelOpen={openSessionStatsPanel}
               sessionInfoContainer={sessionInfoContainer}
               onGenerationSpeedChange={handleGenerationSpeedChange}
-              onOpenProviders={() => setSettingsTab("providers")}
+              onOpenProviders={() => openSettings("providers")}
               toolCallsDefaultCollapsed={toolCallsDefaultCollapsed}
               hideToolActivity={hideToolActivity}
               processDetails={processDetails}
@@ -3249,7 +3328,7 @@ export function AppShell({ appName }: { appName: string }) {
           onClick={closeRightPanel}
         />
       )}
-      {!settingsTab && rightPanelHasOpened && (
+      {!overlayOpen && rightPanelHasOpened && (
         <RightPanel
         fileTabs={fileTabs}
         activeFileTabId={activeFileTabId}

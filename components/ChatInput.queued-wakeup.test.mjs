@@ -42,6 +42,30 @@ test("the expanded queue list names a wake-up without its bracketed header", () 
   assert.match(document.body.textContent, /ordinary follow-up/);
 });
 
+const JOB_HEADER = `[Scheduled job "Nightly deploy", due 2027-01-02T08:00:00+01:00. Sent by omp-web, not typed by the user. Nobody is watching: decide small things yourself. End your last answer with one line: "Result: <one short sentence>", "No change: <one short sentence>" or "Failed: <one short sentence>".]`;
+const JOB_TEXT = `${JOB_HEADER}\n\nRun the deploy`;
+const JOB_ORIGIN = { v: 1, kind: "job", sentAt: "2027-01-02T07:00:00.000Z", job: { id: "j1", runId: "r1", name: "Nightly deploy", dueAt: "2027-01-02T08:00:00+01:00", manual: true } };
+
+test("the expanded queue list names a scheduled job without its bracketed header", () => {
+  render(React.createElement(ChatInput, {
+    draftKey: KEY,
+    async onSend() { return { status: "accepted" }; },
+    onAbort() {},
+    isStreaming: true,
+    queuedMessages: {
+      followUp: [JOB_TEXT, "ordinary follow-up"],
+      steering: [],
+      messageOrigins: { followUp: [JOB_ORIGIN, null], steering: [] },
+    },
+  }));
+  fireEvent.click(screen.getByText(translate("chatInput.expandQueued")));
+  assert.match(document.body.textContent, /Scheduled job/);
+  assert.match(document.body.textContent, /Nightly deploy/);
+  assert.match(document.body.textContent, /Run the deploy/);
+  assert.doesNotMatch(document.body.textContent, /\[Scheduled job/);
+  assert.match(document.body.textContent, /ordinary follow-up/);
+});
+
 test("a steer on its way into omp's queue has its row at once, without actions, and is never listed twice", () => {
   const arriving = { id: "steer-1", mode: "steer", message: "please also check the phone", state: "sending", createdAt: 1, local: true };
   const strip = (props) => {

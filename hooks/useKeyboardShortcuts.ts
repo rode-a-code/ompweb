@@ -222,12 +222,12 @@ export function useGlobalKeyboardShortcuts(
     const handler = (e: KeyboardEvent): void => {
       if (e.target instanceof Element && e.target.closest(".themed-select-trigger, .themed-select-list")) return;
       const inDialog = e.target instanceof Element && !!e.target.closest("dialog, [role='dialog']");
-      const settingsOpen = !!document.querySelector(".settings-view");
+      const covered = !!document.querySelector(".settings-view, .scheduled-page");
       if (!inDialog && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229) {
         // ---- Alt+M / Alt+I: open the model picker / focus the message box ----
         // By physical code: Option+M and Option+I type characters on macOS.
-        // Settings covers the composer, so both shortcuts wait until it closes.
-        if (!settingsOpen && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        // A full page (Settings, Scheduled) covers the composer, so both shortcuts wait until it closes.
+        if (!covered && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
           if (e.code === "KeyM") {
             e.preventDefault();
             window.dispatchEvent(new Event(OPEN_MODEL_PICKER_EVENT));

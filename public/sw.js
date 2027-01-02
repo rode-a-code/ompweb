@@ -44,8 +44,11 @@ self.addEventListener("push", (event) => {
   const requestId = typeof data.requestId === "string"
     ? data.requestId
     : typeof data.dialog?.requestId === "string" ? data.dialog.requestId : "";
+  const job = data.job && typeof data.job === "object" && typeof data.job.id === "string" && data.job.id
+    ? { id: data.job.id, hostId: data.job.hostId || "", cwd: data.job.cwd || "" }
+    : null;
   const shown = {
-    type: data.type === "error" ? "error" : "info",
+    type: data.type === "error" || (data.type === "job" && Boolean(data.job?.failed)) ? "error" : "info",
     title: data.title || "omp web",
     body: data.body || "",
     tag: data.tag || "",
@@ -59,7 +62,7 @@ self.addEventListener("push", (event) => {
         badge: "/badge-96.png",
         tag: shown.tag || undefined,
         renotify: Boolean(shown.tag),
-        data: { url: data.url || "/", sessionId: shown.sessionId, ...(requestId ? { requestId } : {}) },
+        data: { url: data.url || "/", sessionId: shown.sessionId, ...(requestId ? { requestId } : {}), ...(job ? { job } : {}) },
       });
       // Open tabs list it in their Notifications tab, like a notification the page showed itself.
       const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
@@ -70,7 +73,7 @@ self.addEventListener("push", (event) => {
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const { url = "/", sessionId = "" } = event.notification.data || {};
+  const { url = "/", sessionId = "", job = null } = event.notification.data || {};
   event.waitUntil(
     (async () => {
       const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
@@ -78,11 +81,12 @@ self.addEventListener("notificationclick", (event) => {
       if (client) {
         try {
           await client.focus();
-          // The app selects the session in place, keeping its live state. Any
+          // The app selects the session or job in place, keeping its live state. Any
           // other page (the sign-in screen after the cookie expired) loads the
           // session URL, which the sign-in screen carries through as `next`.
           if (new URL(client.url).pathname === "/") {
             if (sessionId) client.postMessage({ type: "omp-open-session", sessionId });
+            else if (job && typeof job.id === "string" && job.id) client.postMessage({ type: "omp-open-scheduled", jobId: job.id });
           } else {
             await client.navigate(url);
           }

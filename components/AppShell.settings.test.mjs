@@ -60,6 +60,7 @@ async function fetchStub(url, init = {}) {
     if (!projects) return Response.json({ error: "not yet" }, { status: 503 });
     return Response.json({ projects });
   }
+  if (method === "GET" && u.pathname === "/api/jobs") return Response.json({ jobs: [], wakeups: [], wakeupsPaused: false, serverTimeZone: "UTC", now: Date.now() });
   if (method === "GET" && u.pathname === "/api/hosts") {
     return Response.json({ hosts: [{ id: "local", label: "This machine", status: "online", ompVersion: "18.4.4", ompwebVersion: "0.9.0", platform: "linux", lastSeenAt: null, hostVersion: 2, serverVersion: 2, serverPlatform: "linux", daemonManaged: false }], pools: [] });
   }
@@ -215,6 +216,34 @@ test("on a phone, closing Settings opened from the drawer lands on the open conv
   await click(view, ".sidebar-settings-row");
   await click(view, ".settings-back");
   assert.ok(parts(view).sidebar.classList.contains("sidebar-closed"));
+});
+
+test("the Scheduled page lies over the chat beside the sidebar, names itself in the URL and closes on Escape", async () => {
+  const view = await mount();
+  const before = parts(view);
+  await click(view, ".sidebar-scheduled-row");
+  await waitFor(() => assert.ok(view.container.querySelector(".scheduled-page"), "the page is open"));
+  assert.equal(before.sidebar.style.display, "flex");
+  assert.ok(before.transcript.closest("[inert]"), "the covered chat takes no input");
+  assert.equal(new URLSearchParams(window.location.search).get("view"), "scheduled");
+  assert.equal(new URLSearchParams(window.location.search).get("session"), "s1");
+
+  await act(async () => { fireEvent.keyDown(document.body, { key: "Escape" }); });
+  await settle();
+  assert.equal(view.container.querySelector(".scheduled-page"), null);
+  assert.ok(parts(view).transcript === before.transcript, "the chat stayed mounted");
+  assert.equal(before.transcript.closest("[inert]"), null);
+  assert.equal(window.location.search, "?session=s1&host=local");
+});
+
+test("a reload with the page in the URL keeps it over the restored session, and Settings takes its place", async () => {
+  window.history.replaceState(null, "", "?session=s1&host=local&view=scheduled");
+  const view = await mount();
+  await waitFor(() => assert.ok(view.container.querySelector(".scheduled-page")));
+  await click(view, ".sidebar-settings-row");
+  assert.equal(view.container.querySelector(".scheduled-page"), null);
+  assert.ok(parts(view).settings);
+  assert.equal(new URLSearchParams(window.location.search).get("view"), null);
 });
 
 test("Get Started waits for the workspaces and shows only when there are none", async () => {

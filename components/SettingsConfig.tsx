@@ -257,6 +257,7 @@ const SETTING_INDEX: SettingIndexEntry[] = [
   { id: "notifications-error", tab: "notifications", sectionKey: "notifications.title", labelKey: "notifications.typeError", descKey: "notifications.typeErrorDesc", fallbackSection: "Notifications", fallbackLabel: "Run failed", fallbackDesc: "A run stops with an error after retries and fallbacks, or the omp process exits.", scope: "UI" },
   { id: "notifications-modelSwitch", tab: "notifications", sectionKey: "notifications.title", labelKey: "notifications.typeModelSwitch", descKey: "notifications.typeModelSwitchDesc", fallbackSection: "Notifications", fallbackLabel: "Model switched automatically", fallbackDesc: "omp switches models on its own: a fallback after a refusal, rate limit, or usage limit, or a prewalk / plan hand-off.", scope: "UI" },
   { id: "notifications-resetUsed", tab: "notifications", sectionKey: "notifications.title", labelKey: "notifications.typeResetUsed", descKey: "notifications.typeResetUsedDesc", fallbackSection: "Notifications", fallbackLabel: "Saved reset used", fallbackDesc: "A saved limit reset was used by itself before it expired, or could not be used in time.", scope: "UI" },
+  { id: "notifications-job", tab: "notifications", sectionKey: "notifications.title", labelKey: "notifications.typeJob", descKey: "notifications.typeJobDesc", fallbackSection: "Notifications", fallbackLabel: "Scheduled jobs", fallbackDesc: "A scheduled job finishes or fails. Failed runs show as errors; skipped runs tell nothing.", scope: "UI" },
   { id: "notifications-when-active", tab: "notifications", sectionKey: "notifications.title", labelKey: "notifications.whenActive", descKey: "notifications.whenActiveDesc", fallbackSection: "Notifications", fallbackLabel: "When I'm using omp-web in another tab", fallbackDesc: "Nothing is shown for the session you are viewing.", scope: "UI" },
 ];
 
@@ -897,6 +898,7 @@ const NOTIFICATION_TYPE_LABELS: Record<NotificationType, { label: string; desc: 
   error: { label: "notifications.typeError", desc: "notifications.typeErrorDesc" },
   modelSwitch: { label: "notifications.typeModelSwitch", desc: "notifications.typeModelSwitchDesc" },
   resetUsed: { label: "notifications.typeResetUsed", desc: "notifications.typeResetUsedDesc" },
+  job: { label: "notifications.typeJob", desc: "notifications.typeJobDesc" },
 };
 
 const NOTIFICATION_STATUS_KEYS: Record<Exclude<NotificationSupport, "push" | "no-push">, string> = {

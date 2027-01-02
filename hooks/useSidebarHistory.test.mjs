@@ -112,7 +112,7 @@ function browserHistory({ prior = true, standalone = false } = {}) {
   return result;
 }
 
-async function mount({ open = false, strict = false, active = true, panel = false, panelLayers = 0 } = {}) {
+async function mount({ open = false, strict = false, active = true, panel = false, panelLayers = 0, overlaySteps = 0 } = {}) {
   const hook = renderHook(({ url }) => {
     const [sidebarOpen, setSidebarOpen] = React.useState(open);
     const [panelOpen, setPanelOpen] = React.useState(panel);
@@ -122,8 +122,12 @@ async function mount({ open = false, strict = false, active = true, panel = fals
       setPanelOpen(false);
     }, []);
     const [settingsOpen, setSettingsOpen] = React.useState(false);
-    const closeSettings = React.useCallback(() => setSettingsOpen(false), []);
-    const navigation = useSidebarHistory({ active, ready: true, sidebarOpen, setSidebarOpen, panelOpen, closePanel, settingsOpen, closeSettings, url });
+    const steps = React.useRef(overlaySteps);
+    const closeSettings = React.useCallback(() => {
+      if (steps.current > 0) return (steps.current -= 1, false);
+      setSettingsOpen(false);
+    }, []);
+    const navigation = useSidebarHistory({ active, ready: true, sidebarOpen, setSidebarOpen, panelOpen, closePanel, overlayOpen: settingsOpen, closeOverlay: closeSettings, url });
     return { ...navigation, sidebarOpen, setSidebarOpen, panelOpen, setPanelOpen, settingsOpen, setSettingsOpen };
   }, {
     initialProps: { url: "first" },
@@ -190,6 +194,24 @@ test("Back closes Settings first and keeps the conversation; the next Back opens
     world.nativeBack();
     await world.flush();
     assert.equal(shell.api.sidebarOpen, true);
+    assert.equal(world.departed, false);
+  } finally { await shell.unmount(); }
+});
+
+test("Back steps inside a full page before it closes it", async () => {
+  const world = browserHistory();
+  const shell = await mount({ overlaySteps: 1 });
+  try {
+    world.activate();
+    await act(() => shell.api.setSettingsOpen(true));
+    world.nativeBack();
+    await world.flush();
+    assert.equal(shell.api.settingsOpen, true);
+    assert.equal(world.departed, false);
+    world.nativeBack();
+    await world.flush();
+    assert.equal(shell.api.settingsOpen, false);
+    assert.equal(shell.api.sidebarOpen, false);
     assert.equal(world.departed, false);
   } finally { await shell.unmount(); }
 });

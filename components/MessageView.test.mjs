@@ -28,6 +28,31 @@ test("held messages name every delivery leg and only offer Delete before dispatc
   }
 });
 
+test("a held job run shows its title, name, flags and plain prompt, never the bracketed header", () => {
+  const header = `[Scheduled job "Nightly deploy", due 2027-01-02T08:00:00+01:00. Sent by omp-web, not typed by the user. Nobody is watching: decide small things yourself. End your last answer with one line: "Result: <one short sentence>", "No change: <one short sentence>" or "Failed: <one short sentence>".]`;
+  const message = `${header}\n\nRun **the deploy**\nagain.`;
+  const origin = { v: 1, kind: "job", sentAt: "2027-01-02T07:00:00.000Z", job: { id: "j1", runId: "r1", name: "Nightly deploy", dueAt: "2027-01-02T08:00:00+01:00", late: true } };
+  const html = renderToStaticMarkup(React.createElement(HeldMessageView, {
+    held: { id: "held-job", mode: "prompt", message, origin, createdAt: Date.now(), local: false, state: "held" },
+    onDelete() {},
+  }));
+  assert.match(html, /Scheduled job/);
+  assert.match(html, /Nightly deploy/);
+  assert.match(html, /ran late/);
+  assert.match(html, /lucide-calendar-clock/);
+  assert.match(html, /Run \*\*the deploy\*\*/);
+  assert.match(html, /again\./);
+  assert.doesNotMatch(html, /<strong>the deploy<\/strong>/, "the prompt is plain text");
+  assert.doesNotMatch(html, /\[Scheduled job/);
+  const withoutPayload = renderToStaticMarkup(React.createElement(HeldMessageView, {
+    held: { id: "held-job-2", mode: "prompt", message, origin: { v: 1, kind: "job", sentAt: "2027-01-02T07:00:00.000Z" }, createdAt: Date.now(), local: false, state: "held" },
+  }));
+  assert.match(withoutPayload, /Scheduled job/);
+  assert.match(withoutPayload, /Run \*\*the deploy\*\*/);
+  assert.doesNotMatch(withoutPayload, /ran late/);
+  assert.doesNotMatch(withoutPayload, /\[Scheduled job/);
+});
+
 test("a held wake-up shows its title, set time and plain note, never the bracketed header", () => {
   const header = "[Wake-up you set for yourself on 2026-12-30 at 19:31, due 2026-12-30T23:50:00+01:00. Sent by omp-web, not typed by the user.]";
   const message = `${header}\n\nCheck **the deploy**\nagain.`;

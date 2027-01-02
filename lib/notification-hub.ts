@@ -13,7 +13,7 @@ import {
 import { dropDeviceSubscription, getDevice, getVapidKeys, listDevices, markHistoryRead, recordHistory, type NotificationDevice } from "./notification-store";
 import { levelAllows, levelSilences, type NotificationLevel } from "./notification-levels";
 import { isOwnerUnlocked, unlockRemainingMs } from "./session-lock";
-import { protectsSession } from "./session-lock-view";
+import { protectsPath, protectsSession } from "./session-lock-view";
 
 /**
  * Server side of notifications: presence of open tabs, per-device preferences
@@ -144,9 +144,11 @@ function isOnScreen(event: NotificationEvent, presence: NotificationPresence[]):
   return presence.some((tab) => tab.visible && tab.sessionId !== null && viewedAs.has(tab.sessionId));
 }
 
-/** A protected session may only reach devices whose browser owner is unlocked. */
+/** A protected session or a job run in a protected folder may only reach devices whose browser owner is unlocked. */
 function isProtectedEvent(event: NotificationEvent): boolean {
-  if (!event.sessionId || event.type === "test" || event.type === "resetUsed") return false;
+  if (event.type === "test" || event.type === "resetUsed") return false;
+  if (event.job && protectsPath(event.job.hostId, event.job.cwd)) return true;
+  if (!event.sessionId) return false;
   return protectsSession(event.sessionId) || (event.aliases ?? []).some((id) => protectsSession(id));
 }
 
@@ -251,7 +253,7 @@ async function sendPush(device: NotificationDevice, event: NotificationEvent, re
         ...(event.dialog ? { dialog: event.dialog } : {}),
       }), {
         TTL: ttl,
-        urgency: event.type === "input" || event.type === "error" ? "high" : "normal",
+        urgency: event.type === "input" || event.type === "error" || (event.type === "job" && event.job?.failed === true) ? "high" : "normal",
         timeout: PUSH_TIMEOUT_MS,
         vapidDetails: { subject: VAPID_SUBJECT, publicKey, privateKey },
       });

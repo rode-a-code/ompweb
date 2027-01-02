@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { AlarmClock, Bot, CornerUpLeft, GitFork, GitPullRequest, MessagesSquare } from "lucide-react";
+import { AlarmClock, Bot, CalendarClock, CornerUpLeft, GitFork, GitPullRequest, MessagesSquare } from "lucide-react";
 import type { ImageContent, UserMessage } from "@/lib/types";
 import { splitOriginHeader, type GithubMessageOrigin } from "@/lib/message-origin";
 import { formatWakeupClock, formatWakeupWhen } from "@/lib/work-summary";
@@ -64,7 +64,7 @@ export function OriginMessageView({
   const origin = message.origin!;
   const raw = messageText(message);
   const images = messageImages(message);
-  const split = origin.kind === "session" || origin.kind === "wakeup" ? splitOriginHeader(raw) : null;
+  const split = origin.kind === "session" || origin.kind === "wakeup" || origin.kind === "job" ? splitOriginHeader(raw) : null;
   const body = split?.body ?? raw;
   const [showRaw, setShowRaw] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -77,13 +77,16 @@ export function OriginMessageView({
   }, [entryId]);
   const github = origin.kind === "github" ? origin.github : undefined;
   const wakeup = origin.kind === "wakeup" ? origin.wakeup : undefined;
+  const job = origin.kind === "job" ? origin.job : undefined;
   const wakeupTitle = origin.kind === "wakeup";
-  const title = session ? "Session message" : github ? "GitHub update" : wakeupTitle ? t("originMessage.wakeup") : "Automated message";
-  const Icon = session ? MessagesSquare : github ? GitPullRequest : wakeupTitle ? AlarmClock : Bot;
+  const jobTitle = origin.kind === "job";
+  const title = session ? "Session message" : github ? "GitHub update" : wakeupTitle ? t("originMessage.wakeup") : jobTitle ? t("originMessage.job") : "Automated message";
+  const Icon = session ? MessagesSquare : github ? GitPullRequest : wakeupTitle ? AlarmClock : jobTitle ? CalendarClock : Bot;
   const label = session
     ? `Message from session ${session.name?.trim() || "Untitled session"} on ${session.hostLabel}`
     : github ? `Automated GitHub update for ${github.repo}#${github.number}`
-      : wakeupTitle ? t("originMessage.wakeupLabel") : "Automated message from omp-web";
+      : wakeupTitle ? t("originMessage.wakeupLabel")
+        : jobTitle ? t("originMessage.jobLabel") : "Automated message from omp-web";
   return (
     <article aria-label={label} style={{ marginBottom: 18, paddingRight: 6 }}>
       <div className="chat-message-card" style={{ width: "100%", minWidth: 0, border: "1px solid var(--border)", borderLeft: "3px solid var(--accent)", borderRadius: "var(--radius-card)", background: "var(--bg)", overflow: "hidden" }}>
@@ -93,6 +96,7 @@ export function OriginMessageView({
           {session && <><span>From <SessionLink session={session} /></span><span>{session.hostLabel} · {session.delivery === "followUp" ? "Follow-up" : session.delivery === "prompt" ? "New turn" : "Steer"}</span></>}
           {github && <a href={github.url} target="_blank" rel="noopener noreferrer" aria-label={`Open ${github.repo}#${github.number} on GitHub`} style={{ color: "var(--accent)", fontWeight: 600 }}>{github.repo}#{github.number}</a>}
           {wakeup && <span>{t("originMessage.wakeupSetAt", { time: formatWakeupWhen(Date.parse(wakeup.setAt), Date.parse(origin.sentAt), locale, "") })}</span>}
+          {job && <><span>{job.name}</span>{job.late && <span>{t("originMessage.jobLate")}</span>}{job.manual && <span>{t("originMessage.jobManual")}</span>}</>}
           <time dateTime={origin.sentAt} title={new Date(origin.sentAt).toLocaleString()} style={{ marginLeft: "auto" }}>{formatWakeupClock(Date.parse(origin.sentAt), locale)}</time>
         </div>
         <div ref={bodyRef} data-selection-scope="message" tabIndex={-1} style={{ maxHeight: 300, overflowY: "auto", padding: "8px 12px", color: "var(--text)", fontSize: "var(--chat-user-font-size)", lineHeight: "var(--chat-line-height)", overflowWrap: "anywhere" }}>
@@ -103,7 +107,7 @@ export function OriginMessageView({
             </div>
           )}
           <div data-message-text data-entry-id={entryId}>
-            {wakeupTitle
+            {wakeupTitle || jobTitle
               ? <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{showRaw ? raw : body}</div>
               : <MarkdownBody className="markdown-user-message" cwd={cwd} onOpenFile={onOpenFile} sourceSessionId={sessionId}>{showRaw ? raw : body}</MarkdownBody>}
           </div>

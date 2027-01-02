@@ -362,6 +362,8 @@ export const LOCK_ROUTES: Record<string, LockRouteRule> = {
   },
   "hosts/[id]/maintenance": "filtered",
   "hosts/[id]/updates": "open",
+  "jobs/[id]": "filtered",
+  "jobs": "filtered",
   "load-timings": "open",
   "lock": "open",
   "manifest": "open",

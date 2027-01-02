@@ -4,6 +4,16 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ---
 
+## [v0.9.0-rode.36] - 2027-01-02
+
+### Added
+- **Scheduled jobs: ompweb does things on its own at set times.** "Scheduled" is a new row above Settings in the sidebar. Give a job a name and say what it should do and when: every day, on chosen weekdays, every few hours, or once. It works in a new session each time, or goes on in the same one.
+- **Every run is kept with its result** in one line, how long it took and what it cost. Tap a run to open its session. "Run now", "Pause" and "Stop" are there as well.
+- **You choose what it tells you**: always, only when something changed, only when it failed, or never. A job sends one notification with its result instead of the session's own.
+- **A job cannot run away**: it stops after 30 minutes or $2, which you can change for each job. Stopping also ends the subagents it left working.
+- **If the server was off** at the set time, the job runs once when it is back, or is skipped, as you choose.
+- The page also lists the wake-ups your sessions set for themselves.
+
 ## [v0.9.0-rode.35] - 2027-01-02
 
 ### Fixed

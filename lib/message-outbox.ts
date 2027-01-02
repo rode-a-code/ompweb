@@ -35,6 +35,8 @@ export const MAX_OUTBOX_BYTES = 16 * 1024 * 1024;
 export const GITHUB_WATCH_OUTBOX_OWNER = "omp-web:github-watch";
 /** A session's own wake-up (lib/wakeups/): stored with the session's advisor flag, sent as a prompt. */
 export const WAKEUP_OUTBOX_OWNER = "omp-web:wakeup";
+/** A scheduled job's prompt (lib/jobs/runner.ts): never with the advisor, sent as a prompt whatever Agent tools' setting. */
+export const JOB_OUTBOX_OWNER = "omp-web:job";
 const MAX_GLOBAL_OUTBOX_BYTES = 256 * 1024 * 1024;
 const MAX_GLOBAL_OUTBOX_ENTRIES = 1000;
 
@@ -248,6 +250,14 @@ export function outboxUsesUpload(id: string): boolean {
 
 function row(id: string): Row | null {
   return db().prepare(`SELECT ${COLUMNS} FROM entries WHERE id = ?`).get(id) as Row | null;
+}
+
+/** One entry by id, whatever its session: what a server that did not add it needs to follow its delivery (lib/jobs/runner.ts). Null without one. */
+export function outboxEntryState(id: string): { state: OutboxEntry["state"]; error: string | null; mayHaveBeenSent: boolean; sessionId: string; settlement: "native" | "none" | "uncorrelated" } | null {
+  const entry = row(id);
+  if (!entry) return null;
+  // A delivered entry's settlement tells omp's own receipt (the message reached the session) from a removal without one.
+  return { state: entry.state, error: entry.error, mayHaveBeenSent: entry.may_have_been_sent === 1, sessionId: entry.session_id, settlement: entry.settlement === "native" || entry.settlement === "none" ? entry.settlement : "uncorrelated" };
 }
 
 function storedOrigin(value: string | null): MessageOrigin | undefined {
@@ -927,11 +937,11 @@ async function deliver(entry: Row): Promise<Outcome> {
     // The host's sweep has removed the staged files by now (spec O3): never send the message without them.
     return fail(entry, "The attached files are gone: attach them again", false);
   }
-  // A wake-up can wait here while the user switches the advisor: a live child keeps its own flag, and the stored one (from when
-  // `wake_me` ran) only decides a cold start. Any other entry carries its chat's flag at Send, as before.
+  // A wake-up can wait here while the user switches the advisor, and a job's prompt meets the session's child as it runs:
+  // a live child keeps its own flag, and the stored one only decides a cold start. Any other entry carries its chat's flag at Send, as before.
   const advisor = (held: Row): boolean => {
     const live = getRpcSession(sessionId);
-    return held.owner === WAKEUP_OUTBOX_OWNER && live?.isAlive() ? live.advisorSpawned : held.advisor === 1;
+    return (held.owner === WAKEUP_OUTBOX_OWNER || held.owner === JOB_OUTBOX_OWNER) && live?.isAlive() ? live.advisorSpawned : held.advisor === 1;
   };
   // Start (or join) the session's omp first, as any command would, so the echo watch is on the wrapper that gets it.
   const priorWrapper = getRpcSession(sessionId);
